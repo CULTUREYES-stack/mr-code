@@ -39,6 +39,9 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **He says what he left out.** The closing report names what was skipped, what nobody tried, and what was found and not repaired.
 - A reading by the advisors that was cut off is no longer told as "nothing further". Main hears that nobody has spoken, and they read it again.
 - Stopping a command in the background yourself starts no new turn.
+- **Mr. Code's own messages to the models are short.** Finished tasks are one line, repaired faults are not told again, and a task's details are told once. Long lists of servers and plugins are counted, not named.
+- An older copy of a study, design or plan no longer goes along once a newer whole one was sent.
+- A long check output reaches Main as its start and end, with the rest in a file (`check_output_kb`).
 
 ## 1.7.0
 

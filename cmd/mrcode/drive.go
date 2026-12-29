@@ -44,6 +44,25 @@ func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider
 	return history, guard, nil
 }
 
+// toldOnce leaves a task's scope and files out of the board when this turn's
+// conversation already holds them. The board that told them stays as it was
+// sent, so nothing is sent again for it.
+func toldOnce(messages []provider.Message, from int, board, details string) string {
+	for i := len(messages) - 1; i >= from; i-- {
+		if messages[i].Summary {
+			break
+		}
+		if !messages[i].Note || !strings.Contains(messages[i].Content, details) {
+			continue
+		}
+		if strings.Contains(messages[i].Content, strings.TrimSpace(board)) {
+			return board
+		}
+		return strings.Replace(board, details, "Its scope and files: as told above.\n", 1)
+	}
+	return board
+}
+
 // labeled is one line of the card, or nothing when there is nothing to say.
 func labeled(name string, items []string) string {
 	if len(items) == 0 {
@@ -107,10 +126,14 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	justRan, ranAt := "", 0
 	heard := newOwnerHeard()
 	dataRead := false
+	turnFrom, details := -1, ""
 	work.Part = func() string { return task.ID }
 	work.Progress = func(ctx context.Context, messages []provider.Message) (string, bool, error) {
 		if !work.Drive {
 			return "", false, nil
+		}
+		if turnFrom < 0 {
+			turnFrom = len(messages)
 		}
 		if ranAt == 0 {
 			ranAt = len(messages)
@@ -169,8 +192,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		m.weighRest(plan, board)
 		if board.Pending {
-			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\n%s%s%sExact check: %s\n%s",
-				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
+			details = fmt.Sprintf("Scope: %s\nAllowed files: %s\n", task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "))
+			report += fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
+				task.ID, task.Name, details, labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
 			if m.coderModel == "" {
 				// Main builds it: told once a task, as a Coder is.
 				if usersFor != task.ID {
@@ -219,6 +243,9 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				still = "Still open: " + m.openGap(board.Open) + ".\n"
 			}
 			report = strings.Replace(report, "Still open: "+board.Open+"\n", still, 1)
+		}
+		if board.Pending {
+			report = toldOnce(messages, turnFrom, report, details)
 		}
 		return report, board.Pending, nil
 	}
@@ -1144,7 +1171,7 @@ func (m *model) checkRoom(among int) int {
 	if checkOutputKB > 0 {
 		return room
 	}
-	return max(4<<10, room/max(1, among))
+	return min(16<<10, max(4<<10, room/max(1, among)))
 }
 
 func tail(text string, limit int) string {

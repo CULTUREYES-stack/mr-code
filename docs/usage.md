@@ -755,7 +755,7 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 | `file_kb` | 4096 | largest picture a read opens and largest file a search looks in; a longer text is read in parts |
 | `edit_kb` | 2048 | largest file an edit rewrites |
 | `command_output_kb` | 0 (as much as the model has room for) | how much of a command's output is kept |
-| `check_output_kb` | 0 (as much as the model has room for) | how much of a failed check's output the model is shown |
+| `check_output_kb` | 0 (up to 16; a longer one is kept in a file) | how much of a failed check's output the model is shown |
 | `update_minutes` | 10; 0 = never remind | during work, remind the model when the owner has not heard from it this long |
 | `list_shown` | 400 | paths a listing shows before it groups the rest by folder |
 | `search_matches` | 0 (as much as the model has room for) | matches one search returns |

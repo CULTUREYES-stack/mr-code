@@ -1200,8 +1200,10 @@ func ResultRoom(ctx context.Context, ownKB int) int {
 // capResult keeps a tool result small when it is made: a longer one is saved
 // whole to a file, and the conversation keeps its start, its end and where the
 // rest is. Reading that file is paged, so it can never loop.
-func (a *Agent) capResult(content string) string {
-	resultBytes := a.resultRoom()
+func (a *Agent) capResult(content string) string { return a.Shorten(content, a.resultRoom()) }
+
+// Shorten is capResult with a size of the caller's choosing.
+func (a *Agent) Shorten(content string, resultBytes int) string {
 	if len(content) <= resultBytes {
 		return content
 	}

@@ -961,13 +961,15 @@ func (m *model) serversNote(discussing, setUp bool) string {
 		}
 		names[label] = append(names[label], entry.name)
 	}
-	room := 8 << 10
+	// A long list is only counted: every request carries this note.
+	room := 400
+	named := map[bool]string{true: "mcp_servers list names them", false: "the owner sees them in /mcp"}[setUp]
 	for _, label := range order {
 		list := names[label]
 		slices.Sort(list)
 		line := fmt.Sprintf("Not connected · %s (%d): %s", label, len(list), strings.Join(list, ", "))
 		if len(line) > room {
-			line = fmt.Sprintf("Not connected · %s: %d more; mcp_servers list names them", label, len(list))
+			line = fmt.Sprintf("Not connected · %s: %d; %s", label, len(list), named)
 		}
 		room -= len(line)
 		lines = append(lines, line)
@@ -984,8 +986,8 @@ func (m *model) serversNote(discussing, setUp bool) string {
 		slices.Sort(plugins)
 		plugins = slices.Compact(plugins)
 		line := fmt.Sprintf("Plugins installed (%d): %s", len(plugins), strings.Join(plugins, ", "))
-		if len(line) > 6<<10 {
-			line = fmt.Sprintf("Plugins installed: %d; mcp_servers list names them", len(plugins))
+		if len(line) > 400 {
+			line = fmt.Sprintf("Plugins installed: %d; %s", len(plugins), named)
 		}
 		lines = append(lines, line)
 	}

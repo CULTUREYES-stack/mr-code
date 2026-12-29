@@ -730,14 +730,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				m.sawHandoff(task.ID, coderID, err == nil && !result.IsError)
 			}
+			said := work.Shorten(result.Content, m.checkRoom(1))
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
-					return agent.ToolResult{Content: report + "\nMr. Code's check: " + err.Error() + "\n" + result.Content, IsError: true}, nil
+					return agent.ToolResult{Content: report + "\nMr. Code's check: " + err.Error() + "\n" + said, IsError: true}, nil
 				}
 				fatal = fmt.Errorf("Main could not verify task %s: %w", task.ID, err)
-				return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content}, fatal
+				return agent.ToolResult{Content: report + "\nMr. Code's check: " + said}, fatal
 			}
-			return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content, IsError: result.IsError}, nil
+			return agent.ToolResult{Content: report + "\nMr. Code's check: " + said, IsError: result.IsError}, nil
 		}
 		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- A repair: say what was found and where, not the whole task again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.\n- files: a file the task needs beyond its list, separated by commas. The owner is asked for you.", []string{"task_id", "instructions?", "model_id?", "files?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,6 +226,32 @@ func TestARefusalLeavesOnlyBetweenTurns(t *testing.T) {
 	}
 	if len(stillTrue(history, 2)) != 4 || len(stillTrue(history, 4)) != 2 {
 		t.Fatalf("mid-turn %d, next turn %d", len(stillTrue(history, 2)), len(stillTrue(history, 4)))
+	}
+}
+
+// A plan sent whole again leaves its older copy out of the next turns. Changes
+// sent later never do: the whole one is still needed.
+func TestAnOlderCopyOfAPlanLeaves(t *testing.T) {
+	long := strings.Repeat("a line of the plan. ", 400)
+	step := func(id, field string) []provider.Message {
+		args, _ := json.Marshal(map[string]string{field: id + long})
+		return []provider.Message{{Role: "assistant", Replay: &provider.Replay{}, ToolCalls: []provider.ToolCall{{ID: id, Name: "propose_plan", Arguments: args}}}, {Role: "tool", ToolCallID: id, Content: "saved"}}
+	}
+	history := slices.Concat(step("first", "plan"), step("second", "plan"), step("third", "changes"))
+	sent := stillTrue(history, len(history))
+	if len(sent) != 6 || strings.Contains(string(sent[0].ToolCalls[0].Arguments), long) || sent[0].Replay != nil {
+		t.Fatalf("the older copy still goes along: %d", len(sent))
+	}
+	for _, i := range []int{2, 4} {
+		if !strings.Contains(string(sent[i].ToolCalls[0].Arguments), long) {
+			t.Fatalf("message %d lost what is still needed", i)
+		}
+	}
+	if !strings.Contains(string(history[0].ToolCalls[0].Arguments), long) {
+		t.Fatal("the saved chat was changed")
+	}
+	if same := stillTrue(history, 0); !strings.Contains(string(same[0].ToolCalls[0].Arguments), long) {
+		t.Fatal("it changed in the middle of a turn")
 	}
 }
 

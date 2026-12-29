@@ -72,7 +72,7 @@ var settings = func() []setting {
 		{"file_kb", "largest picture a read opens and largest file a search looks in; a longer text is read in parts", &tools.Limits.FileKB, 0, ""},
 		{"edit_kb", "largest file an edit rewrites", &tools.Limits.EditKB, 0, ""},
 		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, byModel},
-		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, byModel},
+		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, "up to 16 KB"},
 		{"update_minutes", "during work, remind the model when the owner has not heard from it this long", &updateMinutes, 0, "never remind"},
 		{"list_shown", "paths a listing shows before it groups the rest by folder", &tools.Limits.ListShown, 0, ""},
 		{"search_matches", "matches one search returns", &tools.Limits.SearchMatches, 0, byModel},

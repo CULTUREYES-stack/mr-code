@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -104,6 +105,7 @@ type taskRow struct {
 	Tries  int
 	Why    string   // what the last failed check said
 	Seen   []string // what Mr. Code saw of it beside its check
+	Mended []string // the faults it was repaired of, as /proof tells them
 }
 
 // Count is the short count every screen shows: built while the work runs,
@@ -349,7 +351,11 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Details += "Still open: " + board.Open + "\n"
 	}
 	for _, cause := range m.causes(s.ID) {
-		board.Details += "Task " + cause.Task + " · the fault was in " + strings.TrimSpace(faultPlaces[cause.Where].named+" "+cause.Line) + ": " + ansi.Strip(sentence(cause.Shown)) + "\n"
+		line := "Task " + cause.Task + " · the fault was in " + strings.TrimSpace(faultPlaces[cause.Where].named+" "+cause.Line) + ": " + ansi.Strip(sentence(cause.Shown)) + "\n"
+		board.Details += line
+		if i := slices.IndexFunc(board.Rows, func(row taskRow) bool { return row.ID == cause.Task && row.Passed }); i >= 0 {
+			board.Rows[i].Mended = append(board.Rows[i].Mended, line)
+		}
 	}
 	return board, nil
 }
@@ -380,14 +386,27 @@ func (m *model) refreshBoard(ctx context.Context) {
 // Receipts written before these checks were unified cannot establish proof.
 const currentProofVersion = 2
 
-// brief is the board a model works from: number, name and state of each task.
-// The check of the task at hand is told beside it.
+// brief is the board a model works from: number, name and state of each open
+// task, and the numbers of the finished ones, whose names are in the plan.
+// What they were repaired of stays in /proof. The check of the task at hand is
+// told beside it.
 func (b taskBoard) brief() string {
 	details := b.Details
+	var done []string
 	for _, row := range b.Rows {
+		if row.Passed {
+			done = append(done, row.ID)
+			for _, gone := range append(row.Mended, rowLine(row)+"\n") {
+				details = strings.Replace(details, gone, "", 1)
+			}
+			continue
+		}
 		short := row
 		short.Check, short.Seen = "", nil
 		details = strings.Replace(details, rowLine(row)+"\n", rowLine(short)+"\n", 1)
+	}
+	if len(done) > 0 {
+		details = "✓ Finished: " + strings.Join(done, ", ") + "\n" + details
 	}
 	return details
 }

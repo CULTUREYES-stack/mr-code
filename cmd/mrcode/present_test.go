@@ -213,11 +213,52 @@ func TestMainHearsWhenManyStepsChangeNothing(t *testing.T) {
 	}
 }
 
+// A task's scope and files are told once in a turn, and again after a summary.
+func TestATaskIsToldOnce(t *testing.T) {
+	const details = "Scope: the login page\nAllowed files: a.js\n"
+	board := func(state string) string {
+		return "Recorded proof:\n" + state + "\n" + details + "Exact check: npm test\n"
+	}
+	note := func(text string) provider.Message {
+		return provider.Message{Role: "user", Note: true, Content: "[Mr. Code] " + strings.TrimSpace(text)}
+	}
+	earlier := []provider.Message{note(board("0/2"))}
+	if got := toldOnce(earlier, 1, board("0/2"), details); got != board("0/2") {
+		t.Fatalf("an earlier turn's board is not sent any more: %q", got)
+	}
+	told := append(earlier, note(board("0/2")))
+	if got := toldOnce(told, 1, board("0/2"), details); got != board("0/2") {
+		t.Fatalf("the same board would be sent again: %q", got)
+	}
+	short := toldOnce(told, 1, board("1/2"), details)
+	if strings.Contains(short, "a.js") || !strings.Contains(short, "1/2") || !strings.Contains(short, "npm test") {
+		t.Fatalf("told again: %q", short)
+	}
+	if got := toldOnce(append(told, note(short)), 1, board("1/2"), details); got != short {
+		t.Fatalf("the short board does not hold: %q", got)
+	}
+	if got := toldOnce(append(told, provider.Message{Role: "user", Note: true, Summary: true}), 1, board("1/2"), details); got != board("1/2") {
+		t.Fatalf("lost with the summary: %q", got)
+	}
+}
+
 // The board a model works from says number, name and state, never the checks.
 func TestTheBoardInHandIsShort(t *testing.T) {
 	row := taskRow{ID: "1", Name: "Orders page", State: "open", Check: "npm test", Seen: []string{"same result"}}
 	b := taskBoard{Rows: []taskRow{row}, Details: rowLine(row) + "\nStill open: R2\n"}
 	if got := b.brief(); got != "▸ 1 Orders page · open\nStill open: R2\n" {
 		t.Fatalf("%q", got)
+	}
+	// Finished tasks are one line, and what they were repaired of is not said again.
+	mended := "Task 2 · the fault was in the code: It read too late.\n"
+	built := taskRow{ID: "2", Name: "Login", State: "built", Passed: true, Check: "npm test", Mended: []string{mended}}
+	also := taskRow{ID: "3", Name: "Search", State: "built", Passed: true}
+	open := "Task 1 · the fault was in the check: It never fails.\n"
+	b = taskBoard{Rows: []taskRow{row, built, also}, Details: rowLine(row) + "\n" + rowLine(built) + "\n" + rowLine(also) + "\n" + mended + open}
+	if got := b.brief(); got != "✓ Finished: 2, 3\n▸ 1 Orders page · open\n"+open {
+		t.Fatalf("%q", got)
+	}
+	if !strings.Contains(b.Details, mended) {
+		t.Fatal("/proof lost it")
 	}
 }
