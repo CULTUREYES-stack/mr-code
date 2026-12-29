@@ -345,8 +345,7 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 	if m.specCard.Kind != "" {
 		return m.approveBegin()
 	}
-	open, _, _, _ := m.openPlan()
-	fault := m.lockFault(string(m.specCard.blueprint), open)
+	fault := m.lockFault(string(m.specCard.blueprint), m.replacedBy(m.specCard.blueprint))
 	if err := m.approveSpec(m.specCard.blueprint); err != nil {
 		m.specReview = false
 		if fault == "" || m.launch {
@@ -775,6 +774,26 @@ func (m *model) cardWithChoices(lines []string, width int, card specCard) []stri
 	return []string{screenBox(strings.Join(lines, "\n"), width, colAccent)}
 }
 
+// isNext is whether this plan takes the place of the open one, by the owner's
+// choice, and does not change it.
+func (m *model) isNext(blueprint []byte) bool {
+	if m.wayBeside() != fullPlanKind {
+		return false
+	}
+	sent, _ := os.ReadFile(m.beginPath("plan" + nextDraft))
+	own, _ := m.ownDraft()
+	return string(sent) == string(blueprint) || !fileReadable(own)
+}
+
+// replacedBy is the open plan this one is held to, or none.
+func (m *model) replacedBy(blueprint []byte) string {
+	if m.isNext(blueprint) {
+		return ""
+	}
+	open, _, _, _ := m.openPlan()
+	return open
+}
+
 // approveSpec locks the reviewed bytes through the same path for the card and /lock.
 func (m *model) approveSpec(blueprint []byte) error {
 	if m.launch {
@@ -783,7 +802,10 @@ func (m *model) approveSpec(blueprint []byte) error {
 	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
 		return err
 	}
-	if fault := m.lockFault(string(blueprint), m.planBefore()); fault != "" {
+	if m.isNext(blueprint) && m.correcting() {
+		return errors.New("A correction of the open plan comes first. Answer it, or type /plan cancel to leave that plan as it is; then approve this one.")
+	}
+	if fault := m.lockFault(string(blueprint), m.replacedBy(blueprint)); fault != "" {
 		return errors.New("This plan cannot be locked: " + fault + ".")
 	}
 	guard, err := m.lockWork()
@@ -801,12 +823,9 @@ func (m *model) approveSpec(blueprint []byte) error {
 	way := m.wayBeside()
 	draft, work := m.ownDraft()
 	work = work && fileReadable(draft)
-	next, asked := false, spec.Parse(string(blueprint)).ID
-	if way == fullPlanKind {
-		sent, _ := os.ReadFile(m.beginPath("plan" + nextDraft))
-		if next = string(sent) == string(blueprint) || !fileReadable(draft); next {
-			draft = m.beginPath("plan" + nextDraft)
-		}
+	next, asked := m.isNext(blueprint), spec.Parse(string(blueprint)).ID
+	if next {
+		draft = m.beginPath("plan" + nextDraft)
 	}
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""

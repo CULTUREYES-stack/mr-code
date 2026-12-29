@@ -1166,15 +1166,18 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
 		begin := mainTools[start]
 		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-			result, err := begin.Call(ctx, json.RawMessage("{}"))
+			var args struct {
+				ID           string `json:"task_id"`
+				Instructions string
+			}
+			plan, unread := m.readSpec(), json.Unmarshal(raw, &args)
+			ask := json.RawMessage("{}")
+			if _, known := plan.Task(args.ID); known {
+				ask = json.RawMessage(`{"open_plan":true}`) // one of its tasks is named
+			}
+			waiting := m.ownWaits()
+			result, err := begin.Call(ctx, ask)
 			if err == nil && !result.IsError {
-				var args struct {
-					ID           string `json:"task_id"`
-					Instructions string
-				}
-				_, waiting := m.waitingDraft()
-				plan := m.readSpec()
-				unread := json.Unmarshal(raw, &args)
 				if _, known := plan.Task(args.ID); unread == nil && known && !waiting && strings.TrimSpace(args.Instructions) != "" {
 					if m.keptWords == nil {
 						m.keptWords = map[string]string{}

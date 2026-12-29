@@ -958,8 +958,13 @@ func TestWhatComesNextNeverHoldsTheOpenWork(t *testing.T) {
 		if card, waits := m.waitingDraft(); !waits || !card.Next || m.revisedPlanWaits() || m.ownWaits() {
 			t.Fatalf("%s: waits %v, next %v, holds the work %v", kind, waits, card.Next, m.revisedPlanWaits())
 		}
-		started := false
-		if got := callTool(t, m.startWorkTool(func() { started = true }, func() {}), map[string]string{}); got.IsError || !started {
+		// A plain yes opens the card; asked for by name, the open plan's work starts.
+		started, opened := false, false
+		start := m.startWorkTool(func() { started = true }, func() { opened = true })
+		if callTool(t, start, map[string]string{}); started || !opened {
+			t.Fatalf("%s: a yes to its card started the open plan's work", kind)
+		}
+		if got := callTool(t, start, map[string]bool{"open_plan": true}); got.IsError || !started {
 			t.Fatalf("%s holds the open plan's work: %s", kind, got.Content)
 		}
 		ownKept(t, m, "with a "+kind+" waiting")
@@ -970,5 +975,39 @@ func TestWhatComesNextNeverHoldsTheOpenWork(t *testing.T) {
 		if want := map[string]string{"design": "design", "plan": ""}[kind]; !waits || card.Next || card.Kind != want {
 			t.Fatalf("%s: lost as the open plan closed: %v %+v", kind, waits, card.Kind)
 		}
+	}
+}
+
+// A study for the next plan leaves the open one free to be corrected, and the
+// open plan's conditions are not asked of the one that takes its place.
+func TestTheNextPlanAndTheOpenOneAreHeldApart(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	// What waits for the next plan leaves the open one free to change.
+	waitsFor(t, m, "study", sampleStudy+"\n- more")
+	changed := map[string]string{"plan": strings.Replace(fullPlan(twoTasks), "the second note", "a longer note", 1), "why": "It is longer."}
+	m.working = true
+	if got := callTool(t, m.proposePlanTool(func(int) {}), changed); strings.Contains(got.Content, "has not answered") {
+		t.Fatalf("a study for the next plan holds the open one's correction: %s", got.Content)
+	}
+	m.working = false
+	m.cancelStart()
+	m.cancelStart()
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatal(got)
+	}
+	other := []byte(strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1))
+	if err := m.keepDraft(string(other)); err != nil {
+		t.Fatal(err)
+	}
+	if !m.isNext(other) || m.replacedBy(other) != "" {
+		t.Fatal("the next plan is held to the open one")
+	}
+	if err := m.approveSpec(other); err != nil {
+		t.Fatal(err)
 	}
 }

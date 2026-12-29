@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,13 @@ func (m *model) waitingBegin() (specCard, bool) {
 		}
 	}
 	return specCard{}, false
+}
+
+// beginWaits is whether a study or a design waits that holds the plan sent now.
+// One for what comes next never holds what the open plan's work corrects.
+func (m *model) beginWaits() bool {
+	card, waiting := m.waitingBegin()
+	return waiting && !(card.Next && m.working)
 }
 
 // waits names what the card holds, in plain words.
@@ -456,8 +464,8 @@ func (m *model) dropNextPlan() {
 // the work at hand, once the open plan closed before it.
 func (m *model) keepNextDrafts() error {
 	to := map[string]string{"study": m.beginPath("study.draft.md"), "design": m.beginPath("design.draft.md")}
-	if m.sessionPath != "" {
-		to["plan"] = m.sessionPath + ".draft.md"
+	if chat := cmp.Or(m.beginText("next.chat"), filepath.Base(m.sessionPath)); m.sessionPath != "" && filepath.Base(chat) == chat {
+		to["plan"] = filepath.Join(filepath.Dir(m.sessionPath), chat+".draft.md") // in the chat that sent it
 	}
 	for kind, path := range to {
 		if text := m.beginText(kind + nextDraft); text != "" {
@@ -907,7 +915,7 @@ func (m *model) builtOn(body string, plan spec.Spec) string {
 // wayToPlan reports why a plan cannot be sent yet, or "" when it can. straight
 // is the model's one-line reason for going without a map and design.
 func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, body string, judged changeSize, ask bool) (string, error) {
-	if _, waiting := m.waitingBegin(); waiting {
+	if m.beginWaits() {
 		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
 	switch stage := m.beginStage(); {

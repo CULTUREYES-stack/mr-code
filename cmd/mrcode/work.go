@@ -89,12 +89,17 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "start_work",
-			Description: "Start or go on with the approved plan, when the owner asks for it in any words. A plan that waits: this opens its card.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+			Description: "Start or go on with the approved plan, when the owner asks for it in any words. What waits for their yes: this opens its card.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"open_plan":{"type":"boolean","description":"Only when something for the next plan waits, and the owner asks for the work on the plan that is open already"}}}`),
 		},
-		Run: func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
-			// What comes next waits beside the open plan's work, not before it.
-			if card, waiting := m.waitingDraft(); waiting && !card.Next {
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			var args struct {
+				OpenPlan bool `json:"open_plan"`
+			}
+			_ = json.Unmarshal(raw, &args)
+			// A plain yes is to the card. What comes next holds the open plan's
+			// work only until the owner asks for that work.
+			if card, waiting := m.waitingDraft(); waiting && !(card.Next && args.OpenPlan) {
 				review()
 				then := "the work then starts"
 				if card.Kind != "" {
@@ -344,7 +349,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			if _, waiting := m.waitingBegin(); way != "" && (waiting || unstudied && straightWhy == "" || way == notChosen) {
+			if way != "" && (m.beginWaits() || unstudied && straightWhy == "" || way == notChosen) {
 				// What comes before the plan: its own words wait for it.
 				return unsaved(way + ".")
 			}
@@ -425,7 +430,8 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 func (m *model) keepDraft(body string) error {
 	path := m.sessionPath + ".draft.md"
 	if m.forNext("plan") {
-		return writeState(m.beginPath("plan"+nextDraft), []byte(body), false)
+		return errors.Join(writeState(m.beginPath("next.chat"), []byte(filepath.Base(m.sessionPath)), false),
+			writeState(m.beginPath("plan"+nextDraft), []byte(body), false))
 	}
 	if _, open, _, ok := m.openPlan(); ok {
 		before, work := m.ownDraft()

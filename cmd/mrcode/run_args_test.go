@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -611,5 +612,42 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				t.Fatal("the facts are not on record")
 			}
 		})
+	}
+}
+
+// In a run without a screen, a study for what comes next is not taken for a yes
+// to the open plan's work; asked for, that work runs to its end, and the study
+// then waits as the work at hand.
+func TestHeadlessBesideAnOpenPlan(t *testing.T) {
+	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	m, root := projectWithPlan(t, plan)
+	if err := errors.Join(m.setNextWay(judgedWay), writeState(m.beginPath("study"+nextDraft), []byte(sampleStudy), false)); err != nil {
+		t.Fatal(err)
+	}
+	model := localModel(t, func(n int, body string) []frame {
+		switch {
+		case n == 1:
+			return callsTool("s", "start_work", frame{})
+		case n == 2:
+			return callsTool("s2", "start_work", frame{"open_plan": true})
+		case n == 3:
+			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+		case n == 5:
+			return triesFile()
+		}
+		return saysText("Done.")
+	})
+	out := runProgram(t, root, model, nil, "run", "--trusted", "yes")
+	if _, err := os.Stat(filepath.Join(root, "a.txt")); out.code != 4 || err == nil || !strings.Contains(out.stderr, "waits for your approval") {
+		t.Fatalf("a yes to the study: %+v", out)
+	}
+	if out = runProgram(t, root, model, nil, "-c", "run", "--trusted", "go on with the open plan"); out.code != 0 {
+		t.Fatalf("the open plan's work: %+v", out)
+	}
+	if _, _, _, open := m.openPlan(); open {
+		t.Fatal("the proven plan did not close")
+	}
+	if card, waits := m.waitingBegin(); !waits || card.Next || card.Kind != "study" {
+		t.Fatalf("the study was lost as the plan closed: %v %+v", waits, card.Kind)
 	}
 }

@@ -610,7 +610,7 @@ func (m *model) openPlanWay() string {
 	if m.planOutdated() {
 		return "\n- " + followDesign
 	}
-	const itsWork = "\n- The owner asks for the open plan's work: start_work. What comes next stays for after it."
+	const itsWork = "\n- The owner asks for the open plan's work: start_work with open_plan. What comes next stays for after it."
 	switch way := m.nextWay(); {
 	case way == fixPlanKind:
 		return fixIntoPlan + itsWork
