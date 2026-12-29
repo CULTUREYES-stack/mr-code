@@ -437,7 +437,9 @@ func (m *model) cardParts(card specCard) (parts []cardPart) {
 		know = append(know, line)
 	}
 	add("Before you say yes", strings.Join(know, "\n"), true)
-	add("Replaces the open plan", card.Replaces, true)
+	if card.Kind != "study" { // after a study, the owner still chooses
+		add("Replaces the open plan", card.Replaces, true)
+	}
 	return parts
 }
 

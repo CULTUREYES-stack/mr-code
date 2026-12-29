@@ -63,7 +63,7 @@ func (m *model) startWork(text string) tea.Cmd {
 // ownSettled ends a correction of the open plan that nothing waits for any more,
 // as its work goes on.
 func (m *model) ownSettled() {
-	if !m.draftWaits() && !m.planOutdated() {
+	if !m.working && !m.draftWaits() && !m.planOutdated() {
 		_ = os.Remove(m.beginPath(ownFile))
 	}
 }
@@ -184,6 +184,9 @@ func (m *model) keepSent(kind string, sent sentPiece) {
 // it, or the last one with only some words changed.
 func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) (string, error) {
 	_, open, _, _ := m.openPlan()
+	if m.nextWay() == fullPlanKind {
+		open.ID += "/next" // another plan's pieces, never the open one's
+	}
 	if strings.TrimSpace(whole) == "" && len(changes) > 0 {
 		whole = m.lastPiece(kind, open.ID)
 		if whole == "" {
@@ -287,11 +290,22 @@ func (m *model) lastPiece(kind, open string) string {
 	if sent := m.sentHere(kind, open); sent != "" {
 		return sent
 	}
+	way := m.nextWay()
 	if kind != "plan" {
-		return cmp.Or(m.beginText(kind+".draft.md"), m.beginText(kind+".md"), m.beginText(kind+".before.md"))
+		waits := m.beginText(kind + ".draft.md")
+		if way != "" {
+			waits = cmp.Or(waits, m.beginText(kind+nextPart))
+		}
+		if waits != "" || way == fullPlanKind {
+			return waits
+		}
+		return cmp.Or(m.beginText(kind+".md"), m.beginText(kind+".before.md"))
 	}
 	if draft, err := os.ReadFile(m.draftPath()); err == nil && len(draft) > 0 {
 		return string(draft)
+	}
+	if way == fullPlanKind {
+		return ""
 	}
 	text, _, _, _ := m.openPlan()
 	return text

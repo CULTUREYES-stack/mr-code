@@ -651,6 +651,9 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 				if m.launch {
 					return refuse(noFolderYet)
 				}
+				if kind == "study" && !m.working && m.beginText("study.draft.md") == "" {
+					_ = os.Remove(m.beginPath(ownFile)) // a study sent from the talk is of something new
+				}
 				text := strings.TrimSpace(args.Text)
 				note := ""
 				if form := m.beginFault(part, text); form != nil && onlyNoted(form) && (kind == "study" || m.projectKind() != "") {
@@ -960,6 +963,8 @@ func (m *model) approveBegin() tea.Cmd {
 				return fail(err)
 			}
 			_ = os.Remove(m.beginPath("design" + nextPart))
+			_ = os.Remove(m.beginPath("design.draft.md")) // drawn for the study before this one
+			m.forgetAdvised("design")
 			_ = os.Remove(m.beginPath(nextSkipped))
 		} else if was = m.beginText("design.md"); was != "" {
 			if open && !m.planOutdated() {

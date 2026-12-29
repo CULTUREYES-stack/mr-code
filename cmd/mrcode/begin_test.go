@@ -844,3 +844,37 @@ func TestSkippingBesideAnOpenPlan(t *testing.T) {
 		t.Fatal("something of what was cancelled still waits")
 	}
 }
+
+// A correction the work sent, a study made again and a change to what was sent
+// each keep to their own plan.
+func TestNothingOfTheNextPlanLandsOnTheOpenOne(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	// The work's correction was answered long ago, and nothing waits for it.
+	if err := writeState(m.beginPath(ownFile), []byte("work"), false); err != nil {
+		t.Fatal(err)
+	}
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	ownKept(t, m, "with an old correction's mark")
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatal(got)
+	}
+	// Judged again, the choice stays.
+	if judged(t, m); m.nextWay() != fullPlanKind {
+		t.Fatalf("judging again undid the owner's choice: %q", m.nextWay())
+	}
+	// A change is made in what comes next, also in a chat that never sent it.
+	if m.lastPiece("design", "") != "" || m.lastPiece("plan", "") != "" || m.lastPiece("study", "") != strings.TrimSpace(sampleStudy) {
+		t.Fatal("a change would be made in the open plan's own words")
+	}
+	// The study is made again while the design for the first one still waits.
+	if err := writeState(m.beginPath("design.draft.md"), []byte(sampleDesign), false); err != nil {
+		t.Fatal(err)
+	}
+	yes(t, m, "study", sampleStudy+"\n")
+	ownKept(t, m, "after a second study")
+	if m.beginStage() != "choose" {
+		t.Fatalf("stage %q", m.beginStage())
+	}
+}

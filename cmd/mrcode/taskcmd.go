@@ -56,7 +56,11 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 				m.addBlock("notice", "Plan", err.Error())
 			} else {
 				m.specCard, m.draftReady, m.specReview = nil, false, false
-				m.addBlock("notice", "Straight to the plan", "No study and no design this time. Say what you want and Mr. Code sends the plan.")
+				said := "No study and no design this time. Say what you want and Mr. Code sends the plan."
+				if _, _, _, open := m.openPlan(); open {
+					said += " Once you approve it, it takes the place of the open one; until then nothing of that changes."
+				}
+				m.addBlock("notice", "Straight to the plan", said)
 			}
 			return m, nil
 		}
