@@ -72,16 +72,16 @@ func TestABackupAtAnotherProviderGoesOnInTheSameTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := agent.Agent{Provider: m.provider(), Tools: tools, Model: m.modelName, ContextBytes: roomFor(200000, 0)}
+	work := agent.Agent{Provider: m.provider(), Tools: tools, Model: m.modelName, ContextBytes: roomFor(200000)}
 	result, err := work.RunTurn(context.Background(), history, "go on")
 	if err != nil || len(bodies) != 2 {
 		t.Fatalf("err=%v requests=%d", err, len(bodies))
 	}
-	if len(bodies[0]) > roomFor(16000, 0) {
+	if len(bodies[0]) > roomFor(16000) {
 		t.Fatalf("the summary request is %d bytes, more than the model takes", len(bodies[0]))
 	}
 	last := bodies[1]
-	if !strings.HasPrefix(last, "small/next") || !strings.Contains(last, "SUMMARY of what was decided") || !strings.Contains(last, "go on") || len(last) > roomFor(16000, 0) {
+	if !strings.HasPrefix(last, "small/next") || !strings.Contains(last, "SUMMARY of what was decided") || !strings.Contains(last, "go on") || len(last) > roomFor(16000) {
 		t.Fatalf("the next model was sent %d bytes: %.300s", len(last), last)
 	}
 	if result.Messages[len(result.Messages)-1].Content != "done" {
@@ -381,7 +381,7 @@ func TestAMemberElsewhereHasItsOwnRoom(t *testing.T) {
 	m.baseURL = "https://first.test/v1"
 	m.contextLimits = map[string]int{"near": 50000, "far": 1000}
 	m.teamPlaces = map[string]backupModel{"far": {BaseURL: "https://other.test/v1", Context: 200000}}
-	if m.orchestraBudget("far") != roomFor(200000, 0) || m.orchestraBudget("near") != roomFor(50000, 0) {
+	if m.orchestraBudget("far") != roomFor(200000) || m.orchestraBudget("near") != roomFor(50000) {
 		t.Fatalf("far %d, near %d", m.orchestraBudget("far"), m.orchestraBudget("near"))
 	}
 }

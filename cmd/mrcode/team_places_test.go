@@ -247,7 +247,7 @@ func TestMembersAndBackupsFollowTheirProvidersList(t *testing.T) {
 	m.teamPlaces = map[string]backupModel{"coder": {BaseURL: place, Model: "coder", Context: 8000}}
 	m.backupList = []backupModel{{BaseURL: place, Model: "next", Context: 8000, Off: true}}
 	m.useFacts(factsMsg{place: place, models: []openai.Model{{ID: "coder", ContextLength: 1000000, MaxOutput: 64000}, {ID: "next", ContextLength: 500000}}})
-	if got := m.orchestraBudget("coder"); got != roomFor(1000000, 64000) {
+	if got := m.orchestraBudget("coder"); got != roomFor(1000000) {
 		t.Errorf("the Coder has %d bytes", got)
 	}
 	if got := m.backupList[0]; got.Context != 500000 || !got.Off {
@@ -303,9 +303,9 @@ func TestAMemberElsewhereAnswersAtFullLength(t *testing.T) {
 func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
 	useHome(t.Setenv, t.TempDir())
 	t.Cleanup(func() { contextTokensMost, settingsRead = 0, time.Time{}; delete(chosen, "context_tokens") })
-	m := model{contextLimits: map[string]int{"small": 128000, "large": 1000000}, answerLimits: map[string]int{}}
+	m := model{contextLimits: map[string]int{"small": 128000, "large": 1000000}}
 	small, large := m.contextBytes("small"), m.contextBytes("large")
-	if small != (128000-32000)*3 || large != (1000000-32000)*3 || m.contextBytes("no size named") != 0 {
+	if small != 128000*3 || large != 1000000*3 || m.contextBytes("no size named") != 0 {
 		t.Fatal(small, large, m.contextBytes("no size named"))
 	}
 	if err := os.MkdirAll(filepath.Dir(settingsPath()), 0o700); err != nil {
@@ -317,7 +317,7 @@ func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
 	if said := settingsChanged(); said != "" {
 		t.Fatal(said)
 	}
-	if m.contextBytes("large") != (200000-32000)*3 || m.contextBytes("small") != small {
+	if m.contextBytes("large") != 200000*3 || m.contextBytes("small") != small {
 		t.Fatal(m.contextBytes("large"), m.contextBytes("small"))
 	}
 }

@@ -106,7 +106,7 @@ func (m *model) useBackups() {
 	}
 	list := make([]provider.Backup, len(all))
 	for i, entry := range all {
-		list[i] = provider.Backup{Place: entry.BaseURL, Model: entry.Model, Room: roomFor(entry.Context, entry.MaxOutput), Open: func() (provider.Provider, error) {
+		list[i] = provider.Backup{Place: entry.BaseURL, Model: entry.Model, Room: roomFor(entry.Context), Open: func() (provider.Provider, error) {
 			return entry.open(entry.Model, keyFor(keys, stateDir, entry.BaseURL))
 		}}
 	}

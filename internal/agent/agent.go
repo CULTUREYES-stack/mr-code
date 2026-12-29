@@ -803,9 +803,8 @@ func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr
 		// The model said what was sent is too much: less than that goes next.
 		budgetBytes = sent
 	}
-	// It often says how much it holds: three bytes a token, a quarter kept for
-	// its answer, as with a room its provider declares.
-	if said := roomSaid(readErr) / 4 * 3 * 3; said > 8192 && said < budgetBytes {
+	// It often says how much it holds: that much goes next, less a tenth.
+	if said := weighed(a.Model, roomSaid(readErr)/10*9*tokenBytes); said > 8192 && said < budgetBytes {
 		budgetBytes = said * 2 // halved below
 	}
 	if budgetBytes <= 8192 {
@@ -1047,7 +1046,7 @@ func lastSummary(messages []provider.Message) int {
 const summaryPrompt = "Write the running summary of this conversation between the owner and Mr. Code, a coding agent, so the work can continue without the original messages. Keep: every request and decision of the owner, in their own words where the wording matters; what was read and found (files, facts, numbers); what was done and its results (files changed, checks run, passed or failed); open questions; and what comes next. Write in the owner's language, as plain text with no preamble. Invent nothing."
 
 // summarize writes a running summary when the conversation since the last
-// one has filled the model's room, a tenth kept for what comes with a request. The newest part stays
+// one has nearly filled the model's room: the last tenth is for the reply. The newest part stays
 // word for word; the rest is folded into a summary message placed before it.
 // Nothing is deleted: the saved conversation keeps every message. It returns
 // nil when nothing needed summarizing or the summary could not be written,

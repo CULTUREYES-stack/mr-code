@@ -500,7 +500,6 @@ type model struct {
 	phoneWaiting       []string // the waiting messages the phone wrote
 	transcriptScrolled bool
 	contextLimits      map[string]int
-	answerLimits       map[string]int // each model's longest reply
 	// seen is what each model has shown at work, one record for every window.
 	seen             *modelRecords
 	lastPromptTokens int

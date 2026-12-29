@@ -284,10 +284,10 @@ func (m *model) useCatalog(models []openai.Model) {
 	m.spend.setPrices(models)
 	m.learnImageModels(models)
 	m.catalogUpdated = time.Now()
-	m.contextLimits, m.answerLimits = make(map[string]int, len(models)), make(map[string]int, len(models))
+	m.contextLimits = make(map[string]int, len(models))
 	for _, entry := range models {
 		m.models = append(m.models, entry.ID)
-		m.contextLimits[entry.ID], m.answerLimits[entry.ID] = entry.ContextLength, entry.MaxOutput
+		m.contextLimits[entry.ID] = entry.ContextLength
 	}
 	m.sayMissingMembers()
 	m.apiStatus = "Connected"

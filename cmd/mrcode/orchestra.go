@@ -2107,7 +2107,7 @@ func orchestraTool(name, description string, fields []string, run func(context.C
 // orchestraBudget is a member's own room, as its own provider lists it.
 func (m *model) orchestraBudget(id string) int {
 	if place, ok := m.teamPlaces[id]; ok && (place.BaseURL != m.baseURL || place.Protocol != m.protocol) {
-		return roomFor(place.Context, place.MaxOutput)
+		return roomFor(place.Context)
 	}
 	return m.contextBytes(id)
 }

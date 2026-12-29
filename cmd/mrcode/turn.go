@@ -36,11 +36,11 @@ var imageRefRe = regexp.MustCompile(`@(?:image\s+)?(?:'([^'\n]+\.(?i:png|jpe?g|g
 var contextTokensMost = 0
 
 // contextBytes is how much of the conversation one request to a model can
-// carry: its real limit, less room for its answer, at three bytes a token
-// until its provider's count says better. Every role and path asks here.
+// carry: all its provider says the model holds, at three bytes a token until
+// the provider's count says better. Every role and path asks here.
 func (m *model) contextBytes(model string) int {
 	limit := m.contextLimits[model]
-	room := roomFor(limit, m.answerLimits[model])
+	room := roomFor(limit)
 	if learned := agent.LearnedRoom(model); limit <= 0 && learned > 0 && (room <= 0 || learned < room) {
 		return learned
 	}
@@ -48,20 +48,15 @@ func (m *model) contextBytes(model string) int {
 }
 
 // roomFor is how much conversation goes to a model, in bytes: what it holds,
-// less a quarter for the reply, or its longest one when that is shorter, up to
-// 32,000 tokens. 0 leaves it to the model.
-func roomFor(limit, longest int) int {
+// or the owner's own size when that is less. 0 leaves it to the model.
+func roomFor(limit int) int {
 	if limit <= 0 || contextTokensMost > 0 && contextTokensMost < limit {
 		limit = contextTokensMost
 	}
 	if limit <= 0 {
 		return 0
 	}
-	reply := min(limit/4, 32000)
-	if longest > 0 {
-		reply = min(reply, longest)
-	}
-	return max(8<<10, (limit-reply)*3)
+	return max(8<<10, limit*3)
 }
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {
