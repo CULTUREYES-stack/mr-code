@@ -41,6 +41,9 @@ type breakTry struct {
 	// Before is what an advisor's test that held says of the files as they
 	// were before the work: "failed", "passed", or "" when not compared.
 	Before string `json:",omitempty"`
+	// Instead is the command that broke on these files before this one took
+	// its place.
+	Instead string `json:",omitempty"`
 }
 
 func (m *model) triesPath(planID string) string {
@@ -247,10 +250,22 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 			return result, "", ctx.Err()
 		}
 	}
+	for _, earlier := range m.readTries(plan.ID) {
+		if earlier.What == try.What && earlier.For == try.For && earlier.Workspace == try.Workspace {
+			if try.Instead = earlier.Instead; !earlier.Held {
+				try.Instead = earlier.Command
+			}
+		}
+	}
 	if err := m.recordTry(plan.ID, try); err != nil {
 		return agent.ToolResult{}, "", err
 	}
 	said := "It " + try.verdict() + "."
+	if try.Held && try.Instead != "" {
+		m.say("Tried to break it: " + try.What + " " + said)
+		result.Content += "\n" + said + " When the first one found a fault of the work, repair the work. When it was wrong itself, the closing report says so."
+		return result, "", nil
+	}
 	if tell := "Tried to break it: " + try.What + " " + said; try.Held {
 		m.step(tell)
 	} else {
@@ -296,6 +311,8 @@ func (t breakTry) verdict() string {
 	switch {
 	case !t.Held:
 		return "broke"
+	case t.Instead != "":
+		return "held with another command; on the same files this one broke: " + cutWords(firstLineOf(t.Instead))
 	case t.Before == "failed":
 		return "held, and it fails on the files as they were before the work"
 	case t.Before == "passed":

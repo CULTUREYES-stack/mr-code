@@ -30,6 +30,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
+- A test of his own that broke is never quietly replaced by a softer one: you see both, and the report says why.
+- A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
 - One that broke is not his to soften: he repairs the work, or brings it to you and you decide.
 - A Coder that needs a file outside its task tells Main, and Main asks you for it when he hands the task over.
 - When tests get weaker, Main looks first and puts them back. You are asked only for what he stands by.

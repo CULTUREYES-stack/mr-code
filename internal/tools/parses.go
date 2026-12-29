@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -32,4 +33,23 @@ exec /bin/sh -n -c "$1"`
 		return ""
 	}
 	return strings.TrimSpace(strings.ToValidUTF8(string(said), ""))
+}
+
+var firstWord = regexp.MustCompile(`^\s*([\w.+-]+:?)(?:\s|$)`)
+
+// NoProgram is the word a command begins with when this computer has no such
+// program, or "".
+func (p *Project) NoProgram(ctx context.Context, command string) string {
+	first := firstWord.FindStringSubmatch(command)
+	if first == nil || runtime.GOOS == "windows" || p.SandboxImage != "" {
+		return ""
+	}
+	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `command -v "$1" >/dev/null 2>&1`, "mrcode-check", first[1])
+	cmd.Env = CommandEnv(nil)
+	if _, ended := cmd.Run().(*exec.ExitError); !ended || ctx.Err() != nil {
+		return ""
+	}
+	return first[1]
 }

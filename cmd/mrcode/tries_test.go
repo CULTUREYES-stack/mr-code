@@ -579,3 +579,23 @@ func TestOneRunTriesTheWholeWork(t *testing.T) {
 		})
 	}
 }
+
+// A try that broke is never quietly replaced by a softer one: the owner, the
+// board and the report hear of both.
+func TestABrokenTryIsNotQuietlyReplaced(t *testing.T) {
+	m, _, _ := noteDone(t)
+	m.mustTry = true
+	plan, said := m.readSpec(), ""
+	m.notify = func(text string) { said += text + "\n" }
+	try := breakTry{What: "A private word ships."}
+	if got, _, err := m.tryCommand(t.Context(), plan, try, "git grep --no-index -q never-there a.txt", nil); err != nil || !strings.Contains(got.Content, "It broke") {
+		t.Fatalf("%+v %v", got, err)
+	}
+	got, _, err := m.tryCommand(t.Context(), plan, try, "git grep --no-index -q corrected a.txt", nil)
+	_, details := m.reviewEvidence(plan, m.project.Workspace(t.Context()))
+	for who, heard := range map[string]string{"Main": got.Content, "the owner": said, "the board": details} {
+		if err != nil || !strings.Contains(heard, "held with another command") || !strings.Contains(heard, "never-there") {
+			t.Errorf("%s: %v\n%s", who, err, heard)
+		}
+	}
+}
