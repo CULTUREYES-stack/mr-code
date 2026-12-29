@@ -318,14 +318,14 @@ func (m *model) turnPhase() string {
 		return "Cancelling"
 	case m.pending != nil:
 		return "Waiting for you"
-	case strings.HasPrefix(m.status, "Writing"):
-		return "Responding" // also while a check runs beside it
-	case atomic.LoadInt32(&m.ownChecks) > 0:
+	case m.checkWaitedFor() != nil:
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Waiting for review"):
 		return "Advisor reviewing"
 	case strings.HasPrefix(m.status, "Waiting for model"):
 		return "Thinking"
+	case strings.HasPrefix(m.status, "Writing"):
+		return "Responding"
 	case strings.HasPrefix(m.status, "Running the check"):
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Running"):
@@ -376,49 +376,153 @@ func (m *model) stepBy(call provider.ToolCall) {
 	}
 }
 
+// teamMember is one of the team at work now: an advisor, a Coder, or Mr. Code
+// with a check. The screen reads from it who works, and who is silent.
+type teamMember struct {
+	role, model string
+	lane        *bgLane // nil when Main waits for it where it was asked
+	started     time.Time
+	heard       atomic.Int64 // when it last sent anything (Unix nanoseconds)
+	steps       atomic.Int32 // of its own, running now
+	tokens      atomic.Int64 // of its last request
+}
+
+func (w *teamMember) waitedFor() bool {
+	return w.lane == nil || w.lane.waitedFor() && !w.lane.halted()
+}
+
+// ownName is who takes the program's own steps.
+const ownName = "Mr. Code"
+
+// checkWaitedFor is Mr. Code's own check, while Main waits for it.
+func (m *model) checkWaitedFor() *teamMember {
+	if w := m.waitsFor(); w != nil && w.role == ownName {
+		return w
+	}
+	return nil
+}
+
+// starts puts a member among those at work. The result takes it off again.
+func (m *model) starts(ctx context.Context, role, model string) (w *teamMember, leaves func()) {
+	m.laneInit()
+	set := m.lanes
+	w = &teamMember{role: role, model: model, started: time.Now()}
+	w.lane, _ = ctx.Value(laneKey{}).(*bgLane)
+	w.heard.Store(w.started.UnixNano())
+	set.mu.Lock()
+	set.team = append(set.team, w)
+	set.mu.Unlock()
+	return w, func() {
+		set.mu.Lock()
+		set.team = slices.DeleteFunc(set.team, func(o *teamMember) bool { return o == w })
+		set.mu.Unlock()
+	}
+}
+
+// waitsFor is the one Main waits for now: Mr. Code's check, or of the team the
+// one heard last. nil: Main itself is at work, whoever works beside it.
+func (m *model) waitsFor() (found *teamMember) {
+	for _, w := range m.teamNow() {
+		if !w.waitedFor() {
+			continue
+		}
+		if w.role == ownName {
+			return w
+		}
+		if found == nil || w.heard.Load() > found.heard.Load() {
+			found = w
+		}
+	}
+	return found
+}
+
+func (m *model) teamNow() []*teamMember {
+	if m.lanes == nil {
+		return nil
+	}
+	m.lanes.mu.Lock()
+	defer m.lanes.mu.Unlock()
+	return slices.Clone(m.lanes.team)
+}
+
+// beside reports whether an event is of one that works beside Main, so it
+// changes nothing of what the screen shows of Main.
+func (m *model) beside(e uiEvent) bool {
+	if e.call.Role == "" {
+		return false
+	}
+	known := false
+	for _, w := range m.teamNow() {
+		if w.role == e.call.Role && (w.role == ownName || w.model == e.call.Model) {
+			if w.waitedFor() {
+				return false
+			}
+			known = true
+		}
+	}
+	return known || e.call.Role != ownName
+}
+
 func (m *model) activeOrchestraRole() (string, string) {
-	if m.teamWaitedFor() {
-		if m.orchestraRole != "" {
-			return m.orchestraRole, m.orchestraModel
-		}
-		if n := len(m.atWork); n > 0 {
-			return m.atWork[n-1].role, m.atWork[n-1].model
-		}
+	if w := m.waitsFor(); w != nil && w.role != ownName {
+		return w.role, w.model
 	}
 	return "Main", m.modelName
 }
 
-// teamWaitedFor says whether Main waits for one of the team now. Work beside
-// Main never takes its place on the screen.
-func (m *model) teamWaitedFor() bool {
-	return atomic.LoadInt32(&m.askedDirectly) > 0 || slices.ContainsFunc(m.lanesActive(), (*bgLane).waitedFor)
+// promptUsed is the size of the last request of the one the screen shows.
+func (m *model) promptUsed() int {
+	if w := m.waitsFor(); w != nil && w.role != ownName {
+		return int(w.tokens.Load())
+	}
+	return m.lastPromptTokens
 }
 
-// beside reports whether an event is of a member Main does not wait for.
-func (m *model) beside(e uiEvent) bool {
-	return e.call.Role != "" && e.call.Role != "Mr. Code" && !m.teamWaitedFor()
-}
+// memberUsage is what a member's request used: it counts in the totals, and
+// its size is never taken for Main's.
+type memberUsage struct{ provider.Usage }
 
-// memberScreen names the member in what the screen is told of its work, and
-// counts it while Main waits for it outside a lane. The result ends that.
+// memberScreen puts a member at work, and its name on all the screen is told
+// of it. The result ends that.
 func (m *model) memberScreen(ctx context.Context, child *agent.Agent, role string) func() {
-	child.OnHeard = func() { atomic.StoreInt64(&m.teamHeardAt, time.Now().UnixNano()) }
-	if !m.headless && m.streamQueue != nil {
-		who := provider.ToolCall{Role: role, Model: child.Model}
-		if child.OnResponse != nil {
-			child.OnResponse = func() { m.streamQueue <- streamMsg{kind: "response", call: who} }
-		}
-		if child.OnRetry != nil {
-			child.OnRetry = func(reason string, attempt int) {
-				m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt), call: who}
-			}
+	w, leaves := m.starts(ctx, role, child.Model)
+	child.OnHeard = func() { w.heard.Store(time.Now().UnixNano()) }
+	call, result := child.OnToolCall, child.OnToolResult
+	child.OnToolCall = func(c provider.ToolCall) {
+		w.steps.Add(1)
+		if call != nil {
+			call(c)
 		}
 	}
-	if ctx.Value(laneKey{}) != nil {
-		return func() {}
+	child.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, err error) {
+		w.steps.Add(-1)
+		w.heard.Store(time.Now().UnixNano()) // its model is asked only now
+		if result != nil {
+			result(c, r, err)
+		}
 	}
-	atomic.AddInt32(&m.askedDirectly, 1)
-	return func() { atomic.AddInt32(&m.askedDirectly, -1) }
+	if m.headless || m.streamQueue == nil {
+		return leaves
+	}
+	who := provider.ToolCall{Role: role, Model: child.Model}
+	if child.OnResponse != nil {
+		child.OnResponse = func() { m.streamQueue <- streamMsg{kind: "response", call: who} }
+	}
+	if child.OnRecovery != nil {
+		child.OnRecovery = func(reason string) { m.streamQueue <- streamMsg{kind: "recovery", text: reason, call: who} }
+	}
+	if child.OnRetry != nil {
+		child.OnRetry = func(reason string, attempt int) {
+			m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt), call: who}
+		}
+	}
+	if child.OnUsage != nil {
+		child.OnUsage = func(u provider.Usage) {
+			w.tokens.Store(int64(u.PromptTokens))
+			m.streamQueue <- memberUsage{u}
+		}
+	}
+	return leaves
 }
 
 func modelRetryMessage(reason string, attempt int) string {

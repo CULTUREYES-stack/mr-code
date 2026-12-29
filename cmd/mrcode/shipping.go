@@ -127,7 +127,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			return nil, err
 		}
 		if len(stops) > 0 {
-			return []string{fmt.Sprintf(notDelivered+"`%s` stops because of %s, and what ships can be built and used without it. What makes the release must leave a private file out and go on:\n%s", b.ShipsBy, strings.Join(stops, ", "), tail(out, 4<<10))}, nil
+			return []string{fmt.Sprintf(notDelivered+"`%s` stops because of %s, and what ships can be built and used without it. What makes the release must leave a private file out and go on:\n%s", b.ShipsBy, strings.Join(stops, ", "), m.shorten(out, 4<<10))}, nil
 		}
 	}
 	if !ran && len(standIns) > 0 {
@@ -142,12 +142,12 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 			m.buildKeysNo = b.ShipsBy
 		}
 		if m.buildKeysNo == b.ShipsBy {
-			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nCorrect only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", needsRealKeys, b.ShipsBy, tail(out, 4<<10))}, nil
+			return []string{fmt.Sprintf("%s: `%s` needs the owner's real keys, and they said no.\nCorrect only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", needsRealKeys, b.ShipsBy, m.shorten(out, 4<<10))}, nil
 		}
-		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, correct only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
+		return []string{fmt.Sprintf(needsRealKeys+": what ships could not be built in a clean copy with `%s`. The copy holds stand-ins, never the real keys.\nWhen that is why, correct only the 'made by' command, to one that builds without them (propose_plan with changes):\n%s", b.ShipsBy, m.shorten(out, 4<<10))}, nil
 	}
 	if !ran {
-		return []string{fmt.Sprintf(notDelivered+"what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, tail(out, 4<<10))}, nil
+		return []string{fmt.Sprintf(notDelivered+"what ships could not be built in a clean copy with `%s`, so nobody can say what is in it:\n%s", b.ShipsBy, m.shorten(out, 4<<10))}, nil
 	}
 	for _, name := range b.Ships {
 		if len(private) == 0 && (strings.Contains(name, " ") || filepath.IsAbs(name)) {
@@ -269,7 +269,7 @@ func (m *model) without(ctx context.Context, b spec.Blueprint, files []string) (
 		return "", err
 	}
 	if !ran {
-		return tail(out, 2<<10), nil
+		return m.shorten(out, 2<<10), nil
 	}
 	for _, name := range b.Ships {
 		if !tools.Holds(dir, name) {
@@ -314,7 +314,7 @@ func (m *model) received(ctx context.Context, b spec.Blueprint, from string, gon
 			return "only the account that builds it can read " + someOf(locked) + ", so `" + b.UsedBy + "` fails for anyone else. Give the files that ship the rights others need where they are made", "", nil
 		}
 	}
-	return fmt.Sprintf("with only what ships there, `%s` does not work:\n%s", b.UsedBy, tail(out, 4<<10)), "", nil
+	return fmt.Sprintf("with only what ships there, `%s` does not work:\n%s", b.UsedBy, m.shorten(out, 4<<10)), "", nil
 }
 
 var leakedFile = regexp.MustCompile(`: the (?:text of|name of|key in) (.+)$`)

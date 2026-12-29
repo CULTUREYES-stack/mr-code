@@ -272,7 +272,7 @@ func (m *model) tryAgain(ctx context.Context, plan spec.Spec) string {
 		if err != nil || !slices.ContainsFunc(m.readTries(plan.ID), func(t breakTry) bool { return same(t) && t.Workspace == now }) {
 			continue // it no longer serves: Main makes another
 		}
-		fmt.Fprintf(&out, "\n- %s: %s\n  %s", cmp.Or(try.For, "the work"), try.What, strings.ReplaceAll(tail(strings.TrimSpace(result.Content), 1<<10), "\n", "\n  "))
+		fmt.Fprintf(&out, "\n- %s: %s\n  %s", cmp.Or(try.For, "the work"), try.What, strings.ReplaceAll(m.shorten(strings.TrimSpace(result.Content), 1<<10), "\n", "\n  "))
 		if m.project.Workspace(ctx) != now {
 			break
 		}

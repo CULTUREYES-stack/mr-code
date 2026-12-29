@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
@@ -222,21 +223,22 @@ func TestTheCheckBeingRunShowsExactly(t *testing.T) {
 // as the Coder's work.
 func TestARunningCheckShowsAsMrCodes(t *testing.T) {
 	m := testModel()
-	m.width, m.coderModel = 120, "provider/coder"
-	m.busy, m.askedDirectly = true, 1 // Main waits for the Coder
+	m.width, m.coderModel, m.busy = 120, "provider/coder", true
 	step := func() string { return ansi.Strip(strings.Split(m.View(), "\n")[1]) }
-	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 1"}})
+	_, coderLeaves := m.starts(context.Background(), "Coder", m.coderModel)
+	defer coderLeaves()
 	if now := step(); strings.Contains(now, "Verifying") || !strings.Contains(now, "Coder") {
 		t.Fatalf("the Coder's work shows as a check: %s", now)
 	}
-	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1: `go test ./...`"}})
-	if now := step(); !strings.Contains(now, "Mr. Code · Verifying ") || strings.Contains(now, "Coder") {
-		t.Fatalf("the running check is not shown as Mr. Code's: %s", now)
+	check, checked := m.starts(context.Background(), ownName, "")
+	check.started = time.Now().Add(-3 * time.Minute)
+	if now := step(); !strings.Contains(now, "Mr. Code · Verifying 3m") || strings.Contains(now, "Coder") {
+		t.Fatalf("the running check is not shown as Mr. Code's, with its own clock: %s", now)
 	}
 	if strings.Contains(footerTop(m.View()), "check running") {
 		t.Fatal("the check shows twice")
 	}
-	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: m.coderModel, Kind: "start", Text: "Task 2"}})
+	checked()
 	if now := step(); strings.Contains(now, "Verifying") {
 		t.Fatalf("the check stayed after it ended: %s", now)
 	}
@@ -424,60 +426,114 @@ func TestEachStepNamesWhoTookIt(t *testing.T) {
 	if role, _ := m.activeOrchestraRole(); role != "Main" {
 		t.Errorf("Main waits for nobody, and the header says %s", role)
 	}
-	m.askedDirectly = 1
-	defer func() { m.askedDirectly = 0 }()
-	event("Advisor", "one", "ok")
+	_, oneLeaves := m.starts(context.Background(), "Advisor", "one")
+	_, twoLeaves := m.starts(context.Background(), "Advisor", "two")
+	oneLeaves()
 	if role, model := m.activeOrchestraRole(); role != "Advisor" || model != "two" {
 		t.Errorf("the second still reads, and the header says %s %s", role, model)
 	}
-	event("Advisor", "two", "ok")
+	twoLeaves()
 	if role, _ := m.activeOrchestraRole(); role != "Main" {
 		t.Errorf("nobody else is at work, and the header says %s", role)
 	}
 }
 
-// Work beside Main never takes Main's place: not its words, its state or its
-// silence. Only while Main waits for a member is the member shown.
+// Work beside Main never takes Main's place: not its words, its state, its
+// size or its silence. Only the one Main waits for is shown.
 func TestWorkBesideMainKeepsMainOnTheScreen(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.coderModel, m.modelName, m.busy = "coder", "main", true
+	lane := func(claimed bool) (*bgLane, context.Context) {
+		l := &bgLane{claimed: claimed, doneCh: make(chan struct{})}
+		return l, context.WithValue(context.Background(), laneKey{}, l)
+	}
 	last := func() string { return m.blocks[len(m.blocks)-1].title }
-	coder := provider.ToolCall{ID: "c", Name: "read_file", Role: "Coder", Model: "coder"}
+	shows := func(when, want string) {
+		t.Helper()
+		if label, _, _, _ := m.turnFact(); !strings.HasPrefix(label, want) {
+			t.Errorf("%s: the screen says %q, want %q", when, label, want)
+		}
+	}
+	coderLane, coderCtx := lane(false)
+	coder, coderLeaves := m.starts(coderCtx, "Coder", "coder")
+	by := provider.ToolCall{ID: "c", Name: "read_file", Role: "Coder", Model: "coder"}
 	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Coder", Model: "coder", Kind: "start", Text: "Task 1"}})
 	m.handleEvent(uiEvent{kind: "text", text: "Main talks."})
 	if last() != "Main · main" {
 		t.Errorf("Main's words are shown as %q", last())
 	}
-	before := m.status
-	for _, e := range []uiEvent{{kind: "tool", call: coder}, {kind: "result", call: coder}, {kind: "response", call: coder}, {kind: "retry", text: "busy", call: coder}} {
-		m.handleEvent(e)
-		if role, _ := m.activeOrchestraRole(); role != "Main" || m.status != before || m.modelRetry != "" {
-			t.Errorf("the Coder's %s beside Main shows %s, %q, retry %q", e.kind, role, m.status, m.modelRetry)
+	block := m.streamBlock
+	for _, kind := range []string{"response", "retry", "recovery"} {
+		m.handleEvent(uiEvent{kind: kind, text: "busy", call: by})
+		if m.streamBlock != block || m.modelRetry != "" {
+			t.Errorf("the Coder's %s broke into Main's words", kind)
 		}
 	}
-	m.Update(judgeEventMsg{agent.JudgeEvent{Role: "Mr. Code", Kind: "verify", Text: "Checking task 1"}})
-	m.ownChecks = 1
-	if label, _, _, _ := m.turnFact(); label != "Main · Responding" {
-		t.Errorf("a check beside Main's words shows %q", label)
+	_, checked := m.starts(coderCtx, ownName, "")
+	m.Update(judgeEventMsg{agent.JudgeEvent{Role: ownName, Kind: "verify", Text: "Checking task 1"}})
+	shows("a check beside Main's words", "Main · Responding")
+	m.handleEvent(uiEvent{kind: "tool", call: by})
+	m.handleEvent(uiEvent{kind: "result", call: by})
+	shows("the Coder's step beside Main's words", "Main · Responding")
+	m.lastPromptTokens = 5
+	coder.tokens.Store(900)
+	m.Update(memberUsage{provider.Usage{PromptTokens: 900}})
+	if m.promptUsed() != 5 || m.promptTokens != 900 {
+		t.Errorf("the Coder's size is shown as Main's: %d, total %d", m.promptUsed(), m.promptTokens)
 	}
-	m.ownChecks = 0
-	m.phaseStarted, m.status = time.Now().Add(-5*time.Minute), "Waiting for model"
-	m.turnStarted, m.teamHeardAt = m.phaseStarted, time.Now().UnixNano()
-	if label, _, _, silent := m.turnFact(); !silent || !strings.Contains(label, "main") {
-		t.Errorf("a silent Main is hidden by the Coder's work: %q", label)
-	}
-	lane := &bgLane{id: "coder-1", claimed: true, doneCh: make(chan struct{})}
-	m.lanes.add(lane)
-	if label, _, _, silent := m.turnFact(); silent || !strings.HasPrefix(label, "Coder · ") {
-		t.Errorf("Main waits for the Coder, and the screen says %q", label)
-	}
-	m.handleEvent(uiEvent{kind: "text", text: "Coder talks.", call: coder})
+	m.status = "Waiting for model"
+	shows("a check beside a thinking Main", "Main · Thinking")
+	checked()
+	m.phaseStarted = time.Now().Add(-5 * time.Minute)
+	m.turnStarted = m.phaseStarted
+	shows("a silent Main beside a busy Coder", "Main · No response from main")
+
+	// Main waits for an advisor: the Coder beside them changes nothing.
+	advisorLane, advisorCtx := lane(true)
+	advisor, advisorLeaves := m.starts(advisorCtx, "Advisor", "one")
+	m.status = "Running wait_lane"
+	coder.heard.Store(time.Now().Add(time.Second).UnixNano())
+	m.handleEvent(uiEvent{kind: "tool", call: by})
+	shows("waiting for an advisor", "Advisor · Thinking")
+	advisor.heard.Store(time.Now().Add(-3 * time.Minute).UnixNano())
+	shows("a silent advisor beside a busy Coder", "Advisor · No response from one")
+	advisor.steps.Store(1)
+	shows("an advisor's long step", "Advisor · Running tool")
+	advisorLane.stopped = true
+	shows("a stopped advisor", "Main · ")
+	advisorLeaves()
+
+	// A command of Main's own that it waits for is no member of the team.
+	commandLane, _ := lane(true)
+	commandLane.id = "command-1"
+	m.lanes.add(commandLane)
+	shows("waiting for its own command", "Main · ")
+	m.lanes.drop(commandLane.id)
+
+	coderLane.claimed = true
+	m.handleEvent(uiEvent{kind: "text", text: "Coder talks.", call: by})
 	if last() != "Coder · coder" {
 		t.Errorf("the Coder's words are shown as %q", last())
 	}
+	if m.promptUsed() != 900 {
+		t.Errorf("the Coder's own size is not shown: %d", m.promptUsed())
+	}
+	coderLeaves()
 	m.handleEvent(uiEvent{kind: "text", text: "Main again."})
 	if last() != "Main · main" || m.blocks[len(m.blocks)-1].body != "Main again." {
 		t.Errorf("Main's words ran into the Coder's: %q", last())
 	}
-	lane.done = true
+}
+
+// Words that wait for the screen are joined only when one speaker said them.
+func TestTwoSpeakersNeverShareAPiece(t *testing.T) {
+	in := make(chan tea.Msg)
+	out := relay(in)
+	by := provider.ToolCall{Role: "Coder", Model: "coder"}
+	for _, msg := range []streamMsg{{kind: "text", text: "a"}, {kind: "text", text: "b"}, {kind: "text", text: "c", call: by}} {
+		in <- msg
+	}
+	if one, two := (<-out).(streamMsg), (<-out).(streamMsg); one.text != "ab" || one.call.Role != "" || two.text != "c" || two.call.Role != "Coder" {
+		t.Errorf("%+v, %+v", one, two)
+	}
 }

@@ -1038,6 +1038,8 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	}
 	atomic.AddInt32(&m.ownChecks, 1)
 	defer atomic.AddInt32(&m.ownChecks, -1)
+	_, checked := m.starts(ctx, ownName, "")
+	defer checked()
 	m.step(checkingLine(t.ID, t.Check))
 	before := m.project.Workspace(ctx)
 	checkCtx := tools.ProofCommand(ctx)

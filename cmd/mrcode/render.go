@@ -153,10 +153,7 @@ func (m *model) View() (frame string) {
 		tags = append(tags, barItem{accentBold.Render(link.label), 0})
 	}
 	var model, notices []barItem
-	activeModel := m.modelName
-	if m.coderModel != "" || m.orchestraRole != "" {
-		_, activeModel = m.activeOrchestraRole()
-	}
+	_, activeModel := m.activeOrchestraRole()
 	if activeModel != "" {
 		shown := m.servingModel(activeModel)
 		_, name, namespaced := strings.Cut(shown, "/")
@@ -168,8 +165,8 @@ func (m *model) View() (frame string) {
 		}
 		model = []barItem{{dimStyle.Render(ansi.Truncate(name, min(40, max(8, width/3)), "…")), 0}}
 	}
-	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
-		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
+	if limit := m.contextLimits[activeModel]; limit > 0 && m.promptUsed() > 0 && footerShows("context") {
+		pct := int(float64(m.promptUsed()) / float64(limit) * 100)
 		usage := fmt.Sprintf("%d%% ctx", pct)
 		if pct == 0 {
 			usage = "<1% ctx"
@@ -1397,9 +1394,15 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 	if since.IsZero() {
 		since = m.turnStarted
 	}
-	if verifying && !m.checkStarted.IsZero() {
-		// A task's check has its own clock.
-		since = m.checkStarted
+	if check := m.checkWaitedFor(); check != nil {
+		since = check.started // a check has its own clock
+	}
+	member := m.waitsFor()
+	if member != nil && member.role == ownName {
+		member = nil
+	}
+	if member != nil && label == "Running tool" && member.steps.Load() == 0 {
+		label, warn = "Thinking", false // what runs is Main's waiting for it
 	}
 	if label == "Running tool" {
 		for i := len(m.blocks) - 1; i >= 0; i-- {
@@ -1411,11 +1414,9 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 	}
 	role, active := m.activeOrchestraRole()
 	heard := since
-	last := &m.heardAt
-	if role != "Main" {
-		last = &m.teamHeardAt
-	}
-	if at := time.Unix(0, atomic.LoadInt64(last)); at.After(heard) {
+	if member != nil {
+		heard = time.Unix(0, member.heard.Load())
+	} else if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
 		heard = at
 	}
 	if label == "Thinking" && !since.IsZero() && time.Since(heard) >= time.Minute {
@@ -1424,7 +1425,7 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 		}
 		label, warn, since, silent = "No response from "+active, true, heard, true
 	}
-	if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
+	if (m.coderModel != "" || m.orchestraRole != "" || member != nil) && m.pending == nil {
 		if verifying {
 			// Mr. Code runs the check, not the Coder.
 			role = "Mr. Code"

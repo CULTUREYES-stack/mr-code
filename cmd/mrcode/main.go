@@ -633,12 +633,9 @@ type model struct {
 	// ownChecks counts Mr. Code's own checks running now.
 	ownChecks int32
 	// heardAt is when the model last sent anything (Unix nanoseconds).
-	heardAt     int64
-	teamHeardAt int64 // the same, of the team
-	// askedDirectly counts the members Main waits for outside a lane.
-	askedDirectly int32
-	streamBy      string // whose words the open block holds
-	modelRetry    string
+	heardAt    int64
+	streamBy   string // whose words the open block holds
+	modelRetry string
 	// retryNow ends the wait before the next try, on Ctrl+R.
 	retryNow chan struct{}
 	// windowLock is held while this window is open; windowSaid is the state
@@ -657,12 +654,10 @@ type model struct {
 	commandsUsed map[string]int
 	vimPending   string
 	// footerBranch is the git branch the footer shows, when chosen.
-	footerBranch   string
-	orchestraRole  string
-	atWork         []memberAtWork // who was asked and has not answered yet
-	orchestraModel string
-	// checkStarted is when the task's locked check began, while it runs.
-	checkStarted    time.Time
+	footerBranch    string
+	orchestraRole   string
+	atWork          []memberAtWork // who was asked and has not answered yet
+	orchestraModel  string
 	turnStopped     bool
 	blocks          []transcriptBlock
 	commandMatches  []slashCommand
@@ -861,7 +856,7 @@ func relay(in <-chan tea.Msg) <-chan tea.Msg {
 			case msg := <-in:
 				if n := len(waiting); n > 0 {
 					before, _ := waiting[n-1].(streamMsg)
-					if piece, _ := msg.(streamMsg); piece.kind == before.kind {
+					if piece, _ := msg.(streamMsg); piece.kind == before.kind && piece.call.Role == before.call.Role && piece.call.ID == before.call.ID {
 						switch piece.kind {
 						case "text", "thinking":
 							piece.text = before.text + piece.text
@@ -1154,7 +1149,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.turnStopped = false
 			m.modelRetry = ""
 			m.orchestraRole, m.orchestraModel, m.atWork = "", "", nil
-			m.checkStarted = time.Time{}
 		}
 	}()
 	defer func() {
@@ -1261,6 +1255,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.mcpNotice("MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
 		}
 		return m, nil
+	case memberUsage:
+		main, cached := m.lastPromptTokens, m.lastCachedPromptTokens
+		next, cmd := m.Update(msg.Usage)
+		m.lastPromptTokens, m.lastCachedPromptTokens = main, cached
+		return next, cmd
 	case provider.Usage:
 		m.promptTokens += msg.PromptTokens
 		m.outputTokens += msg.CompletionTokens
@@ -1499,20 +1498,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			// Back to Main, which has no label of its own when it works alone.
 			m.memberEvent(msg.event)
-			if !m.teamWaitedFor() { // beside Main: what Main does stays on the screen
-				if msg.event.Kind == "verify" {
-					m.checkStarted = time.Now()
-				}
-				return m, m.waitStream()
-			}
-			m.lastPromptTokens = 0
-			m.status = "Waiting for model · Esc cancels"
-			m.checkStarted = time.Time{}
-			if msg.event.Kind == "verify" {
-				m.status = "Running the check · Esc cancels"
-				m.checkStarted = time.Now()
-			}
-			m.phaseStarted = time.Now()
 			return m, m.waitStream()
 		}
 		prefix := "■"
@@ -2604,8 +2589,17 @@ func (m *model) handleEvent(e uiEvent) {
 		}
 	}
 	beside := m.beside(e)
-	if beside && (e.kind == "response" || e.kind == "retry") {
-		return
+	if beside {
+		switch e.kind {
+		case "recovery":
+			if strings.Contains(e.text, "did not take the image") {
+				m.addBlock("notice", "Picture not read", e.text)
+			}
+			logEvent("asked again", e.text, nil)
+			return
+		case "response", "retry", "step":
+			return
+		}
 	}
 	switch e.kind {
 	case "read":

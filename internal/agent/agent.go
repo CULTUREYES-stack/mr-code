@@ -1211,7 +1211,7 @@ func (a *Agent) Shorten(content string, resultBytes int) string {
 	where := "it was not saved"
 	if a.Spill != nil {
 		if path, err := a.Spill(content); err == nil {
-			where = "the full text is in " + path + "; read it in parts with read_file offset/limit"
+			where = "more of it is in " + path + "; read it in parts with read_file offset/limit"
 		}
 	}
 	return strings.ToValidUTF8(head, "") + fmt.Sprintf("\n[… %d bytes left out here; %s …]\n", len(content)-len(head)-len(tail), where) + strings.ToValidUTF8(tail, "")

@@ -726,9 +726,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				fatal = errors.Join(fatal, gate.RecordExecution(run))
 				return fatal
 			}
+			_, checked := m.starts(ctx, ownName, "")
 			atomic.AddInt32(&m.ownChecks, 1)
 			result, err := verifier.RunTool(taskCtx, provider.ToolCall{ID: prefix + "proof", Name: "run_command", Arguments: command, Role: "Mr. Code"})
 			atomic.AddInt32(&m.ownChecks, -1)
+			checked()
 			if run := result.Execution; run != nil && run.ExitCode != nil {
 				if err == nil && !result.IsError && *run.ExitCode == 0 {
 					// Its check passed: nothing of it is carried any further.

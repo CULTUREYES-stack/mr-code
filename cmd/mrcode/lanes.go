@@ -69,6 +69,7 @@ type laneSet struct {
 	lanes map[string]*bgLane
 	seq   int
 	turn  *laneTurn
+	team  []*teamMember // who works now, in a lane or not
 	kept  []laneDoneMsg // ended between two turns of a run with no screen
 	// unread counts the notes on their way to Main in this turn.
 	unread   atomic.Int32

@@ -446,7 +446,12 @@ func run(args []string) error {
 	}
 	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
 	m.notify = func(text string) { m.streamQueue <- streamMsg{kind: "mrcode", text: text} }
-	m.passing = func(text string) { m.streamQueue <- streamMsg{kind: "step", text: text} }
+	m.passing = func(text string) {
+		// Decided now: by the time it is drawn, the check it is of may have ended.
+		if said := (streamMsg{kind: "step", text: text, call: provider.ToolCall{Role: ownName}}); !m.beside(uiEvent(said)) {
+			m.streamQueue <- said
+		}
+	}
 	m.showBoard = func(board taskBoard) { m.streamQueue <- boardMsg{board} }
 	m.reviewTools, err = agent.NewToolRegistry(talkTools...)
 	if err != nil {
