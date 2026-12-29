@@ -241,14 +241,14 @@ type relay struct {
 	shared *Backups
 }
 
-// Room is how much conversation the model that answers now can carry; own is
-// the room of the one asked for.
-func (r relay) Room(model string, own int) int {
+// Room is the model that answers now and how much conversation it was declared
+// to carry, 0 when nobody said; own is the room of the one asked for.
+func (r relay) Room(model string, own int) (string, int) {
 	asked := Backup{Place: r.place, Model: model}
-	if next, ok := r.shared.pick(asked); ok && next.key() != asked.key() && next.Room > 0 {
-		return next.Room
+	if next, ok := r.shared.pick(asked); ok && next.key() != asked.key() {
+		return next.Model, next.Room
 	}
-	return own
+	return model, own
 }
 
 func (r relay) Stream(ctx context.Context, req Request) (Stream, error) {

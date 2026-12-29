@@ -481,7 +481,6 @@ type streamResult struct {
 	thinkingFault string
 	// servedBy is the provider that served the reply, when it says.
 	servedBy string
-	answered string
 }
 
 // streamRound builds the request, trims to budget, streams one reply, and
@@ -772,11 +771,11 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	res.calls = calls
 	res.order = order
 	res.servedBy = end.ServedBy
-	res.answered = a.Model
+	answered := a.Model
 	if end.StoodIn != nil {
-		res.answered = end.StoodIn.Model
+		answered = end.StoodIn.Model
 	}
-	Weigh(res.answered, end.TokenBytes)
+	Weigh(answered, end.TokenBytes)
 	if res.thinkingFault == "" && len(order) == 0 && strings.TrimSpace(res.text) == "" {
 		if name, ok := writtenToolCall(recent); ok {
 			res.thinkingFault = fmt.Sprintf("you wrote the %q tool call inside your thinking, where Mr. Code cannot run it. Send it as a real tool call.", name)
@@ -795,7 +794,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 
 // handleContextLimit recovers when the provider hit a context limit by halving
 // the budget. It returns the new budget and whether to retry.
-func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr error) (int, bool) {
+func (a *Agent) handleContextLimit(model string, budgetBytes, sent int, finish string, readErr error) (int, bool) {
 	if finish != "context_limit" && !modelContextError(readErr) {
 		return budgetBytes, false
 	}
@@ -804,7 +803,7 @@ func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr
 		budgetBytes = sent
 	}
 	// It often says how much it holds: that much goes next, less a tenth.
-	if said := weighed(a.Model, roomSaid(readErr)/10*9*tokenBytes); said > 8192 && said < budgetBytes {
+	if said := weighed(model, roomSaid(readErr)/10*9*tokenBytes); said > 8192 && said < budgetBytes {
 		budgetBytes = said * 2 // halved below
 	}
 	if budgetBytes <= 8192 {
@@ -1359,17 +1358,30 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	var lastProblem, rejectedFile string
 	recoveryAttempt := 0
 	learned := false
-	if room, ok := learnedRoom.Load(a.Model); ok && a.ContextBytes <= 0 {
-		a.ContextBytes, learned = room.(int), true
+	if room := LearnedRoom(a.Model); room > 0 && (a.ContextBytes <= 0 || a.ContextBytes == room) {
+		a.ContextBytes, learned = room, true
 	}
 	budgetBytes, ownRoom := a.ContextBytes, a.ContextBytes
-	// answered is the model the last reply came from; refused is the room left
-	// after it said the conversation was too long.
-	answered, refused := a.Model, 0
 	if learned {
 		ownRoom = 0
 	}
 	defer func() { a.ContextBytes = ownRoom }()
+	// serving is the model that answers now, a backup or its own, and the room
+	// declared for it; refused is what one that said it was full may carry.
+	type served struct {
+		model string
+		room  int
+	}
+	serving := func() served {
+		if backed, ok := a.Provider.(interface {
+			Room(string, int) (string, int)
+		}); ok {
+			model, room := backed.Room(a.Model, ownRoom)
+			return served{model, room}
+		}
+		return served{a.Model, ownRoom}
+	}
+	refused := map[served]int{}
 	correctionNote := ""
 	var networkRetries int
 	var lastRound string
@@ -1477,23 +1489,15 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			}
 		}
 		// A backup model that goes on may have less room, or more.
-		own := ownRoom
-		if own <= 0 {
-			own = LearnedRoom(a.Model) // no limit was declared for the one asked for
+		now := serving()
+		room := LearnedRoom(now.model)
+		if now.room > 0 {
+			room = weighed(now.model, now.room)
 		}
-		room := own
-		if backed, ok := a.Provider.(interface{ Room(string, int) int }); ok {
-			room = backed.Room(a.Model, own)
+		if most := refused[now]; most > 0 && (room <= 0 || most < room) {
+			room = most
 		}
-		if ownRoom > 0 || room != own {
-			room = weighed(answered, room)
-		}
-		if refused > 0 {
-			room = min(room, refused)
-		}
-		if room > 0 && room != a.ContextBytes {
-			a.ContextBytes, budgetBytes = room, room
-		}
+		a.ContextBytes, budgetBytes = room, room
 		declared := 0
 		if ownRoom > 0 {
 			declared = a.ContextBytes
@@ -1573,19 +1577,19 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		}
 		if readErr != nil || finish == "context_limit" {
 			sent := len(a.Instructions) + a.toolBytes() + requestBytes(messages[lastSummary(messages):])
-			newBudget, retry := a.handleContextLimit(budgetBytes, sent, finish, readErr)
+			// A backup may have come in during the request: it refused, not the
+			// one the budget was for.
+			if by := serving(); by != now {
+				now, budgetBytes = by, 0
+			}
+			newBudget, retry := a.handleContextLimit(now.model, budgetBytes, sent, finish, readErr)
 			// With the plan alone past what is left, shortening the rest again
 			// changes nothing.
 			if retry && (a.Lock == "" || budgetBytes <= 0 || budgetBytes > len(a.Instructions)) {
-				budgetBytes = newBudget
-				refused = budgetBytes
-				LearnRoom(a.Model, budgetBytes)
+				refused[now] = newBudget
+				LearnRoom(now.model, newBudget)
 				if OnLearned != nil {
-					OnLearned(a.Model, budgetBytes)
-				}
-				if ownRoom <= 0 {
-					// No limit was declared: the model's own answer is the limit.
-					a.ContextBytes = budgetBytes
+					OnLearned(now.model, newBudget)
 				}
 				continue
 			}

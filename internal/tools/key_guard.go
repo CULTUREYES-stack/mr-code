@@ -597,11 +597,13 @@ func (h *hidingProvider) Stream(ctx context.Context, request provider.Request) (
 }
 
 // Room passes on how much a backup model takes.
-func (h *hidingProvider) Room(model string, own int) int {
-	if backed, ok := h.inner.(interface{ Room(string, int) int }); ok {
+func (h *hidingProvider) Room(model string, own int) (string, int) {
+	if backed, ok := h.inner.(interface {
+		Room(string, int) (string, int)
+	}); ok {
 		return backed.Room(model, own)
 	}
-	return own
+	return model, own
 }
 
 // hideKept is hide for text that is sent again and again: each is read once

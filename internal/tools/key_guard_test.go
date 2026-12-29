@@ -202,7 +202,9 @@ func TestNoModelIsSentAKey(t *testing.T) {
 	if messages[0].Content != "use "+fakeKey || r.sent[0].Messages[1].Content != "yes" {
 		t.Error("the gate changed more than what is sent")
 	}
-	if gate.(interface{ Room(string, int) int }).Room("m", 7) != 7 {
+	if who, room := gate.(interface {
+		Room(string, int) (string, int)
+	}).Room("m", 7); who != "m" || room != 7 {
 		t.Error("the room of a provider without backups changed")
 	}
 }

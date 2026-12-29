@@ -68,10 +68,10 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		act = action[0]
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
-	m.loadBackups()
 	if said := settingsChanged(); said != "" {
 		m.addBlock("notice", "Settings", said)
 	}
+	m.loadBackups()
 	m.steer, m.waiting, m.phoneWaiting = make(chan string, 16), nil, nil
 	// What ended in the background meanwhile is read at the first step, also
 	// what this chat started and ended while another chat was open.

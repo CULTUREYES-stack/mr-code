@@ -140,15 +140,20 @@ func settingsChanged() string {
 func loadSettings() string {
 	settingsRead = settingsTime()
 	data, err := os.ReadFile(settingsPath())
-	if errors.Is(err, os.ErrNotExist) || settingsPath() == "" {
-		return ""
-	}
-	if err != nil {
-		return "Your settings could not be read, so the usual ones are in use: " + err.Error()
+	if err != nil && !errors.Is(err, os.ErrNotExist) && settingsPath() != "" {
+		return "Your settings could not be read, so the ones in use stay: " + err.Error()
 	}
 	saved := map[string]json.RawMessage{}
-	if err := json.Unmarshal(data, &saved); err != nil {
-		return "settings.json could not be read: " + err.Error()
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &saved); err != nil {
+			return "settings.json could not be read: " + err.Error()
+		}
+	}
+	// One set back to its default is no longer in the file.
+	for key := range chosen {
+		s := findSetting(key)
+		*s.value = s.start
+		delete(chosen, key)
 	}
 	var problems []string
 	for key, raw := range saved {

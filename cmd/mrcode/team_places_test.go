@@ -320,4 +320,12 @@ func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
 	if m.contextBytes("large") != 200000*3 || m.contextBytes("small") != small {
 		t.Fatal(m.contextBytes("large"), m.contextBytes("small"))
 	}
+	// Set back to its default in another window, it is no longer in the file.
+	settingsRead = time.Time{}
+	if err := os.WriteFile(settingsPath(), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if said := settingsChanged(); said != "" || m.contextBytes("large") != large || chosen["context_tokens"] {
+		t.Fatal(said, m.contextBytes("large"))
+	}
 }
