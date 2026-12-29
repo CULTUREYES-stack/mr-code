@@ -36,7 +36,7 @@ var (
 	skillsKB          = 8
 	selfTurns         = 3
 	backgroundMinutes = 1
-	mcpToolsMost      = 100
+	mcpToolsMost      = 0
 	thinkingLines     = 3
 )
 
@@ -58,12 +58,12 @@ var settings = func() []setting {
 	list := []setting{
 		{"tries_per_task", "times a task's check may fail before the work moves on to the other tasks; the final proof opens it again", &maxTries, 0, "never set aside"},
 		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama", &contextTokensUnknown, 0, "the model says when it is full"},
-		{"max_output_tokens", "room asked for one reply until the provider names the model's own limit", &openai.DefaultOutputCap, 0, ""},
+		{"max_output_tokens", "longest reply asked for, in tokens", &openai.DefaultOutputCap, 0, "as long as the model can"},
 		{"parallel_tasks", "tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another", &parallelTasks, 0, "one at a time"},
 		{"same_step_pause", "times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
 		{"self_turns", "turns in a row Mr. Code starts by himself for commands that ended in the background, before the next one waits for you", &selfTurns, 0, "no limit"},
 		{"background_minutes", "minutes a command may hold the conversation before it goes on in the background", &backgroundMinutes, 0, "never by itself"},
-		{"mcp_tools", "tools one MCP server may bring", &mcpToolsMost, 0, ""},
+		{"mcp_tools", "tools one MCP server may bring", &mcpToolsMost, 0, "no limit"},
 		{"idle_steps", "steps in a row that change no file before Main is told and decides; nothing is stopped", &idleSteps, 0, "never tell"},
 		{"network_retries", "times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10)", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
 		{"silence_minutes", "minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10)", &agent.Limits.SilenceMinutes, 0, "wait as long as it takes"},

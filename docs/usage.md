@@ -751,12 +751,12 @@ Also: `/auto` is `/permissions`, `/cancel` is `/stop`, `/config` is `/settings`,
 |---|---|---|
 | `tries_per_task` | 0 (never set aside) | times a task's check may fail before the work moves on to the other tasks; the final proof opens it again |
 | `context_tokens` | 0 (the model says when it is full) | conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama |
-| `max_output_tokens` | 64000 | room asked for one reply until the provider names the model's own limit |
+| `max_output_tokens` | 0 (as long as the model can) | longest reply asked for, in tokens |
 | `parallel_tasks` | 3; 0 = one at a time | tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another |
 | `same_step_pause` | 3; 0 = never pause | times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you |
 | `self_turns` | 3; 0 = no limit | turns in a row Mr. Code starts by himself for commands that ended in the background, before the next one waits for you |
 | `background_minutes` | 1; 0 = never by itself | minutes a command may hold the conversation before it goes on in the background |
-| `mcp_tools` | 100 | tools one MCP server may bring |
+| `mcp_tools` | 0 (no limit) | tools one MCP server may bring |
 | `idle_steps` | 25; 0 = never tell | steps in a row that change no file before Main is told and decides; nothing is stopped |
 | `network_retries` | 0 (keep trying until Esc) | times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10) |
 | `silence_minutes` | 0 (wait as long as it takes) | minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10) |

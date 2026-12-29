@@ -955,7 +955,7 @@ func (m *model) connectMCP(name string, profile mcpProfile) mcpResult {
 			qualified = qualified[:min(len(qualified), 51)] + "_" + fmt.Sprintf("%x", sum[:6])
 		}
 		connection.labels[qualified] = name + " · " + tool.Name
-		if len(connection.tools) == mcpToolsMost {
+		if mcpToolsMost > 0 && len(connection.tools) == mcpToolsMost {
 			result.err = fmt.Errorf("this MCP server has more than %d tools; /settings mcp_tools sets how many one server may bring", mcpToolsMost)
 			break
 		}

@@ -43,11 +43,12 @@ type Client struct {
 	refused map[string]bool
 }
 
-// defaultOutputCap is the output room asked for until the provider names a
-// model's real limit; replies stream, so a large room costs nothing unused.
-// It is the max_output_tokens setting.
-var DefaultOutputCap = standardOutputCap
+// DefaultOutputCap is the room for one reply the owner set, in tokens
+// (max_output_tokens). 0 is none: the model's own.
+var DefaultOutputCap = 0
 
+// standardOutputCap is asked for only where the protocol wants a number and
+// nobody has named the model's own.
 const standardOutputCap = 64000
 
 // effort is how hard the model thinks, as the owner set it with /effort:
@@ -91,22 +92,23 @@ func CurrentRoute() string {
 	return by
 }
 
+// outputCap is a model's room for one reply where the protocol asks for one.
 func (c *Client) outputCap(model string) int {
-	c.capsMu.Lock()
-	defer c.capsMu.Unlock()
-	if cap, ok := c.caps[model]; ok {
-		return cap
-	}
-	return DefaultOutputCap
-}
-
-// ownCap is that room where a provider asks for none: 0, so nothing is sent,
-// unless the owner set one or the model named its own.
-func (c *Client) ownCap(model string) int {
-	if room := c.outputCap(model); room != standardOutputCap {
+	if room := c.ownCap(model); room > 0 {
 		return room
 	}
-	return 0
+	return standardOutputCap
+}
+
+// ownCap is the room the model named or the owner set. 0: none, and nothing
+// is sent where the protocol asks for none.
+func (c *Client) ownCap(model string) int {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	if room, ok := c.caps[model]; ok {
+		return room
+	}
+	return DefaultOutputCap
 }
 
 // keepsChats says a provider asks in its guide for one key a chat, so that
@@ -177,7 +179,7 @@ func retryAfter(value string) time.Duration {
 // UseAnswerRooms takes each model's longest reply from the list, where the
 // protocol asks for a number with every request. What the owner set holds.
 func (c *Client) UseAnswerRooms(models []Model) {
-	if c.cfg.Protocol != Messages || DefaultOutputCap != standardOutputCap {
+	if c.cfg.Protocol != Messages || DefaultOutputCap > 0 {
 		return
 	}
 	for _, m := range models {

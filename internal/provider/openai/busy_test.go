@@ -31,11 +31,11 @@ func TestBusyRefusalsAndOutputLimits(t *testing.T) {
 		t.Fatal("a refusal about something else named a cap")
 	}
 	c := &Client{}
-	if c.outputCap("m") != DefaultOutputCap {
+	if c.outputCap("m") != standardOutputCap || c.ownCap("m") != 0 {
 		t.Fatal("default output room")
 	}
 	c.setOutputCap("m", 8192)
-	if c.outputCap("m") != 8192 || c.outputCap("other") != DefaultOutputCap {
+	if c.outputCap("m") != 8192 || c.outputCap("other") != standardOutputCap {
 		t.Fatal("caps are per model")
 	}
 }

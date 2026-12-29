@@ -473,7 +473,7 @@ func TestAKeyStaysWithItsAddress(t *testing.T) {
 func TestTheReplysRoomAndARefusedLevelOnEveryPath(t *testing.T) {
 	defer func(room int) { DefaultOutputCap = room }(DefaultOutputCap)
 	for protocol, field := range map[string]string{"": "max_tokens", Responses: "max_output_tokens"} {
-		DefaultOutputCap = standardOutputCap
+		DefaultOutputCap = 0
 		var sent []map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
