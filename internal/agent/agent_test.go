@@ -635,3 +635,34 @@ func requestsText(r provider.Request) string {
 	}
 	return out.String()
 }
+
+// Step after step for one thing each is said, with the ways this role has; a
+// step that asks for several starts the count again.
+func TestOneThingAtATimeIsSaid(t *testing.T) {
+	tool := func(name string) Tool {
+		return ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Parameters: map[string]any{"type": "object"}}, Run: func(context.Context, json.RawMessage) (ToolResult, error) { return ToolResult{}, nil }}
+	}
+	registry, err := NewToolRegistry(tool("read_file"), tool("batch_read"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{Tools: registry}
+	call := func(name, args string) provider.ToolCall {
+		return provider.ToolCall{Name: name, Arguments: json.RawMessage(args)}
+	}
+	one := []provider.ToolCall{call("read_file", `{"path":"a"}`)}
+	for i := 1; i < oneAtATime; i++ {
+		if said := a.oneThing(one); said != "" {
+			t.Fatalf("step %d: %s", i, said)
+		}
+	}
+	if said := a.oneThing(one); !strings.Contains(said, "last 5 steps") || !strings.Contains(said, "batch_read") || strings.Contains(said, "run_command") {
+		t.Fatal(said)
+	}
+	for _, several := range [][]provider.ToolCall{append(one, one...), {call("batch_read", `{"paths":["a","b"]}`)}, {call("run_command", `{"commands":["a","b"]}`)}, {call("write_file", `{}`)}} {
+		a.alone = oneAtATime - 1
+		if said := a.oneThing(several); said != "" || a.alone != 0 {
+			t.Fatalf("%v: %s", several, said)
+		}
+	}
+}

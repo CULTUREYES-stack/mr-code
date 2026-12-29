@@ -527,7 +527,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				if err == nil {
 					report += m.commitTask(ctx, plan, task, reopened)
 				}
-				return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + report, err
+				return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + m.slowCheck(plan.ID, task.ID) + report, err
 			}
 			verdict := "it failed"
 			if last, ran, _ := m.lastCheck(plan.ID, task.ID); ran && last.Status == unprovenStatus {
@@ -658,6 +658,10 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 	for _, id := range recheckSet(plan, task) {
 		t, ok := plan.Task(id)
 		if !ok || !built[id] || t.Unproved || held[strings.TrimSpace(t.Check)] {
+			continue
+		}
+		if last, ran, err := m.lastCheck(plan.ID, id); err == nil && ran && last.Status == "passed" && last.Seconds >= tools.SlowCommand {
+			fmt.Fprintf(&report, "\nTask %s's check takes %s, so it is not run again now: the final proof runs it.", id, tookOf(last))
 			continue
 		}
 		passed, output, err := m.checkTask(ctx, plan, t, "neighbour")
@@ -1088,9 +1092,26 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 			verdict = "passed, but the work could not be seen here, so the task is unproven"
 		}
 	}
+	if run.Seconds >= tools.SlowCommand {
+		verdict += ", after " + tookOf(*run)
+	}
 	m.step(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
 	// What the check printed reaches the model: keys in it go by name.
 	return passed, m.project.Hide(result.Content), nil
+}
+
+// tookOf is how long a check ran, in words.
+func tookOf(run provider.Execution) string {
+	return (time.Duration(run.Seconds) * time.Second).String()
+}
+
+// slowCheck tells Main of a check that takes long, so its cause can be found.
+func (m *model) slowCheck(planID, taskID string) string {
+	last, ran, err := m.lastCheck(planID, taskID)
+	if err != nil || !ran || last.Seconds < tools.SlowCommand {
+		return ""
+	}
+	return " It took " + tookOf(last) + ": if it waits on something it does not need, that is worth a repair."
 }
 
 // taskReceipts are a task's check receipts in this plan, newest first.

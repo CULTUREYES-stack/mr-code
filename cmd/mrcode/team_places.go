@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -58,7 +59,7 @@ func (m *model) memberProvider(id string, mains provider.Provider) provider.Prov
 	if !ok || place.BaseURL == m.baseURL && place.Protocol == m.protocol {
 		return mains
 	}
-	client, err := openai.New(openai.Config{BaseURL: place.BaseURL, APIKey: keyFor(m.knownKeys, m.stateDir, place.BaseURL), Model: id, Protocol: place.Protocol})
+	client, err := place.open(id, keyFor(m.knownKeys, m.stateDir, place.BaseURL))
 	if err != nil {
 		return cannotAsk{fmt.Errorf("%s at %s cannot be asked: %w", id, hostOf(place.BaseURL), err)}
 	}
@@ -67,6 +68,25 @@ func (m *model) memberProvider(id string, mains provider.Provider) provider.Prov
 		return m.project.HideFrom(m.backups.Through(client, place.BaseURL))
 	}
 	return m.project.HideFrom(client)
+}
+
+// opened are the connections to other places, kept for the next question: each
+// knows its model's longest reply and what the provider turned down.
+var opened sync.Map
+
+// open is the connection to a model at this place.
+func (b backupModel) open(id, key string) (*openai.Client, error) {
+	place := [4]string{b.BaseURL, b.Protocol, id, key}
+	if kept, ok := opened.Load(place); ok {
+		return kept.(*openai.Client), nil
+	}
+	client, err := openai.New(openai.Config{BaseURL: b.BaseURL, APIKey: key, Model: id, Protocol: b.Protocol})
+	if err != nil {
+		return nil, err
+	}
+	client.UseAnswerRooms([]openai.Model{{ID: id, ContextLength: b.Context, MaxOutput: b.MaxOutput}})
+	kept, _ := opened.LoadOrStore(place, client)
+	return kept.(*openai.Client), nil
 }
 
 // cannotAsk answers for a member whose own provider cannot be opened: Main's

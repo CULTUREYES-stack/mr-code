@@ -116,6 +116,8 @@ type Execution struct {
 	// model said it was done ("mrcode"), a re-check next to a task that just
 	// passed ("neighbour"), the final proof ("final"), or the owner ("owner").
 	By string `json:"by,omitempty"`
+	// Seconds is how long it ran.
+	Seconds int `json:"seconds,omitempty"`
 	// Said is the end of what a check that did not pass printed.
 	Said string `json:"said,omitempty"`
 }

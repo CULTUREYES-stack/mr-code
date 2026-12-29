@@ -174,9 +174,9 @@ func retryAfter(value string) time.Duration {
 	return 0
 }
 
-// useAnswerRooms takes each model's longest reply from the list, where the
+// UseAnswerRooms takes each model's longest reply from the list, where the
 // protocol asks for a number with every request. What the owner set holds.
-func (c *Client) useAnswerRooms(models []Model) {
+func (c *Client) UseAnswerRooms(models []Model) {
 	if c.cfg.Protocol != Messages || DefaultOutputCap != standardOutputCap {
 		return
 	}
@@ -335,7 +335,7 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	if Alibaba(c.cfg.BaseURL + "/") {
 		models = c.alibabaFacts(ctx, models)
 	}
-	c.useAnswerRooms(models)
+	c.UseAnswerRooms(models)
 	return models, nil
 }
 func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {

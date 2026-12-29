@@ -985,6 +985,9 @@ func (p *Project) PlainCommand(command string) string {
 	return parts[2]
 }
 
+// SlowCommand is from how many seconds on a command's time is said.
+const SlowCommand = 60
+
 type networkKey struct{}
 
 // NetworkClosed keeps the network shut even for a check that would have it.
@@ -1410,7 +1413,7 @@ fi`
 	for _, guard := range guards {
 		blockedHooks = append(blockedHooks, guard.check()...)
 	}
-	evidence := &provider.Execution{Command: command, Status: "passed"}
+	evidence := &provider.Execution{Command: command, Status: "passed", Seconds: int(time.Since(startedAt).Seconds())}
 	result := agent.ToolResult{Content: p.secrets.hideOutput(keptOutput(&output, tail)), Execution: evidence}
 	if len(tookBack) > 0 {
 		result.Content += "\n\n[Mr. Code] This command wrote a key into a file, so each such file is back as it was before the command: " + strings.Join(tookBack, ", ") + ". Whatever else changed there meanwhile is gone too; /undo brings it back. " + keepKeyAdvice
@@ -1426,6 +1429,9 @@ fi`
 	// A quiet success is said, or the model takes the empty result for an error.
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
 		result.Content = "(no output; the command succeeded)"
+	}
+	if evidence.Seconds >= SlowCommand && !IsOwnerCommand(ctx) {
+		result.Content += fmt.Sprintf("\nIt ran for %s.", time.Duration(evidence.Seconds)*time.Second)
 	}
 	if mode != SandboxNone && runErr != nil && gitSettingsKept.MatchString(result.Content) {
 		result.Content += "\nThe sandbox keeps git's settings: a remote, a branch's upstream or a setting changes with the git tool, in the talk, with the owner's yes."

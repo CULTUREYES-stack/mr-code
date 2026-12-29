@@ -17,6 +17,8 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 type orchestraScript func(provider.Request) (provider.Stream, error)
@@ -720,18 +722,18 @@ func TestTheWordsOfTheWorkStayInTheWork(t *testing.T) {
 	}
 }
 
-// An advisor does not open the same files again for the design and the plan. It
-// reads anew once a file changed, and always for the finished work.
-func TestAnAdvisorKeepsWhatItReadUntilFilesChange(t *testing.T) {
+// An advisor does not open the same files again: it hears which changed since.
+// The finished work it always reads anew.
+func TestAnAdvisorKeepsWhatItRead(t *testing.T) {
 	m, root := workerModel(t, oneNote)
 	putFile(t, root, "code.txt", "THE CODE AS IT IS")
 	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
 	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
-	knew, began := false, true
+	knew, began, told := false, true, ""
 	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		has := slices.ContainsFunc(r.Messages, func(one provider.Message) bool { return strings.Contains(one.Content, "THE CODE AS IT IS") })
 		if began {
-			knew, began = has, false
+			knew, began, told = has, false, requestText(r)
 		}
 		if !has {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: "read_file", Arguments: json.RawMessage(`{"path":"code.txt"}`)}}}}}, nil
@@ -749,7 +751,7 @@ func TestAnAdvisorKeepsWhatItReadUntilFilesChange(t *testing.T) {
 		{what: "plan", knows: true},
 		{what: ownView}, // it knows the design now
 		{what: finishedWork, open: true},
-		{what: "plan", change: true},
+		{what: "plan", change: true, knows: true},
 	} {
 		if step.change {
 			putFile(t, root, "other.txt", "new")
@@ -759,5 +761,55 @@ func TestAnAdvisorKeepsWhatItReadUntilFilesChange(t *testing.T) {
 		if reading.Read != 1 || knew != step.knows {
 			t.Fatalf("%+v: it came with what it read: %v; %+v", step, knew, reading)
 		}
+		if strings.Contains(told, "Changed since you read them: other.txt.") != step.change {
+			t.Fatalf("%+v: %s", step, told)
+		}
+	}
+}
+
+// The reader searches for Main: Main's own model, places and no advice, also
+// when the owner set advisors.
+func TestTheReaderBringsBackPlaces(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	putFile(t, root, "code.txt", "x")
+	m.project.ApproveCommand = approveAll
+	reg, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(reg.Lookup("read_file"))
+	m.judgeModels = []string{"one"}
+	m.streamQueue = make(chan tea.Msg, 64)
+	steer := make(chan string, 16)
+	m.steer = steer
+	var mu sync.Mutex
+	reader, back, turns := "", false, 0
+	work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if said := requestText(r); strings.Contains(said, "You find things in the project") {
+			if r.Model != "main" || strings.Contains(said, "How you advise") {
+				t.Errorf("%s: %s", r.Model, said)
+			}
+			reader = said
+			return sayStep("code.txt:1-1, the word.")
+		} else if strings.Contains(said, "code.txt:1-1, the word.") {
+			back = true
+		}
+		if turns++; turns == 1 {
+			return toolStep("consult_specialist", `{"role":"reader","question":"Where is the word?"}`)
+		} else if !back && turns < 6 {
+			return sayStep("I wait for the reader.")
+		}
+		return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: which?"}}}, nil
+	})}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reader == "" || !back {
+		t.Fatalf("asked %t, came back %t after %d turns", reader != "", back, turns)
 	}
 }

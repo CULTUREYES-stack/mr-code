@@ -74,6 +74,9 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Two helpers working side by side no longer leave a finished task open with "was not kept".
 - The design card shows the decisions under their own heading.
 - A second window at work on the same project is said in plain words.
+- **Faster, less reading twice.** Advisors keep what they read and hear which files changed since, instead of reading the project again after every change. A reader searches for Main and brings back only the places. Step after step for one thing each is pointed out, for every role.
+- **Slow checks are seen.** A check that takes a minute or more says so, and is left for the final proof instead of running beside every task.
+- **Team members at another provider answer at their model's full length**, also over Anthropic's protocol, where 64,000 tokens was the limit.
 
 ## 1.7.0
 

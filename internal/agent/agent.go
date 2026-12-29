@@ -327,6 +327,8 @@ type Agent struct {
 	Part func() string
 	// earlier counts the messages from before this turn.
 	earlier int
+	// alone counts the steps in a row that asked for one thing.
+	alone int
 	// Effort is how hard the model is asked to think in the next request.
 	Effort   func() string
 	Progress func(context.Context, []provider.Message) (string, bool, error)
@@ -912,6 +914,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		}
 	}()
 	next := 0 // the first call not begun
+	single := a.oneThing(assistantCalls)
 	for i, call := range assistantCalls {
 		if i == next && (len(steer) > 0 || a.Yield != nil && a.Yield()) {
 			for j := resultsStart + i; j < len(messages); j++ {
@@ -940,7 +943,7 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		} else if call.Name == "edit_file" || call.Name == "write_file" || call.Name == "run_command" {
 			*rejectedFile = "" // A command can write the file too.
 		}
-		messages[resultsStart+i].Content = a.capResult(content)
+		messages[resultsStart+i].Content = a.capResult(content) + single
 		fmt.Fprintf(&outcomes, "%s: %s\n", call.Name, strings.TrimSpace(strings.ToValidUTF8(content[:min(len(content), 360)], "")))
 		messages[resultsStart+i].Change = tr.Change
 		messages[resultsStart+i].Execution, messages[resultsStart+i].Owner, messages[resultsStart+i].About = tr.Execution, tr.Owner, a.ofPlan(tr.About...)
@@ -969,6 +972,33 @@ func (a *Agent) executeCalls(ctx context.Context, messages []provider.Message, r
 		attempted[signature] = strings.ToValidUTF8(summary[:min(len(summary), 1600)], "")
 	}
 	return executed, ended, waits, nil
+}
+
+// oneAtATime is how many steps in a row may ask for one thing before it is said.
+const oneAtATime = 5
+
+// oneThing says so when step after step looked up or ran a single thing.
+func (a *Agent) oneThing(calls []provider.ToolCall) string {
+	var many struct {
+		Commands []string
+		Paths    []string
+	}
+	if len(calls) != 1 || !together[calls[0].Name] && calls[0].Name != "run_command" ||
+		json.Unmarshal(calls[0].Arguments, &many) == nil && len(many.Commands)+len(many.Paths) > 1 {
+		a.alone = 0
+		return ""
+	}
+	if a.alone++; a.alone%oneAtATime != 0 {
+		return ""
+	}
+	ways, has := "", a.toolsNow().tools
+	if _, ok := has["batch_read"]; ok {
+		ways += "batch_read with every path, "
+	}
+	if _, ok := has["run_command"]; ok {
+		ways += "run_command with every command, "
+	}
+	return fmt.Sprintf("\n\n[Mr. Code] The last %d steps asked for one thing each. Ask for all you still need in one step: %sseveral calls together.", a.alone, ways)
 }
 
 // lastSummary is the index of the newest running summary, or 0.

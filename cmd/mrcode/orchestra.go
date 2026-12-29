@@ -275,7 +275,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if len(names) > 0 {
 			work.Instructions += "\n- Specialists the owner set: " + strings.Join(names, ", ") + "."
 		}
-		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask for another view. role=advisors: all the owner's advisors at once. role=main: a fresh reader, when none are set. Or a model by its ID.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("consult_specialist", "Ask for another view. role=advisors: all the owner's advisors at once. role=reader: he searches the project for you and brings back only the places, so what he opens does not fill your context; ask for all you look for at once. role=main: a fresh view, when no advisors are set. Or a model by its ID.", []string{"role", "question"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct{ Role, Question string }
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
@@ -287,6 +287,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			label := "Specialist · " + args.Role
 			switch {
 			case ids[0] != "":
+			case args.Role == "reader":
+				label, ids = readerRole, []string{work.Model}
 			case args.Role == "advisors" || slices.Contains(m.judgeModels, args.Role):
 				label, ids = "Advisor", slices.Clone(m.judgeModels)
 				if args.Role != "advisors" {
@@ -333,7 +335,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if work.Drive && work.Part != nil {
 				about += "\x00" + work.Part()
 			}
-			if talks[about] >= roundsMost {
+			if label != readerRole && talks[about] >= roundsMost {
 				askedMu.Unlock()
 				return agent.ToolResult{Content: fmt.Sprintf("Not asked: this talk had its %d rounds. You have their answers: decide, and go on. What only the owner can settle goes to them.", roundsMost), IsError: true}, nil
 			}
@@ -1769,46 +1771,52 @@ func noLane(name string) string {
 	return "No such lane now: " + name + "."
 }
 
-// advisorTalk is an advisor's reading so far, and the project it was made of.
+// advisorTalk is an advisor's reading so far, and the files it was made of.
 type advisorTalk struct {
-	workspace string
-	messages  []provider.Message
+	files    map[string]string
+	messages []provider.Message
 }
+
+// talkedMost is how many changed files a reading goes on over.
+const talkedMost = 60
 
 var advisorTalksMu sync.Mutex
 
-// talkedBefore is what an advisor has already read and said, while the project
-// is still the same. Its own answer to the study is given before it knows the
+// talkedBefore is what an advisor has already read and said, and the files that
+// changed since. Its own answer to the study is given before it knows the
 // design, so a talk that went past the study is not brought to it.
-func (m *model) talkedBefore(key, workspace string, alone bool) []provider.Message {
+func (m *model) talkedBefore(key string, files map[string]string, alone bool) ([]provider.Message, []string) {
 	advisorTalksMu.Lock()
 	defer advisorTalksMu.Unlock()
 	talk := m.advisorTalks[key]
-	if workspace == "" || talk.workspace != workspace || alone && slices.ContainsFunc(talk.messages, func(one provider.Message) bool {
+	if files == nil || alone && slices.ContainsFunc(talk.messages, func(one provider.Message) bool {
 		return slices.ContainsFunc([]string{"design", "plan", finishedWork, repairedWork}, func(what string) bool { return strings.Contains(one.Content, wholeOf(what)) })
 	}) {
-		return nil
+		return nil, nil
 	}
-	return talk.messages
+	changed := tools.ChangedFiles(talk.files, files)
+	if len(changed) > talkedMost {
+		return nil, nil // it reads the project new
+	}
+	return talk.messages, changed
 }
 
-func (m *model) keepTalked(key, workspace string, messages []provider.Message) {
+func (m *model) keepTalked(key string, files map[string]string, messages []provider.Message) {
 	advisorTalksMu.Lock()
 	defer advisorTalksMu.Unlock()
 	if m.advisorTalks == nil {
 		m.advisorTalks = map[string]advisorTalk{}
 	}
-	for other, talk := range m.advisorTalks {
-		if talk.workspace != workspace {
-			delete(m.advisorTalks, other) // never gone on from
-		}
-	}
-	m.advisorTalks[key] = advisorTalk{workspace, messages}
+	m.advisorTalks[key] = advisorTalk{files, messages}
 }
 
+// readerRole searches the project for Main and brings back places, not views.
+const readerRole = "Reader"
+
 // consult asks the named models at once, each read-only and on its own, and
-// returns every answer, a failed one included. Until files change, each goes on
-// from what it read before; the finished work is always read new.
+// returns every answer, a failed one included. Each goes on
+// from what it read before and hears which files changed since; the finished
+// work is always read new.
 func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, lacks func(string) error, emitRole func(role, model, kind, text string)) agent.Reading {
 	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
@@ -1829,24 +1837,38 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 			inherited = strings.Replace(inherited, lockedNote(text), "", 1)
 		}
 	}
-	workspace := ""
+	var files map[string]string
 	if !mustOpen && m.project != nil {
-		workspace = m.project.Workspace(ctx)
+		files, _ = m.project.FileSums(ctx)
 	}
 	talkOf := func(id string) string { return strings.Join([]string{label, id, m.sessionPath}, "\x00") }
-	team.Earlier = func(id string) []provider.Message { return m.talkedBefore(talkOf(id), workspace, alone) }
-	if workspace != "" {
-		team.Keep = func(id string, messages []provider.Message) { m.keepTalked(talkOf(id), workspace, messages) }
+	team.Earlier = func(id string) []provider.Message {
+		said, _ := m.talkedBefore(talkOf(id), files, alone)
+		return said
+	}
+	if files != nil {
+		team.Keep = func(id string, messages []provider.Message) { m.keepTalked(talkOf(id), files, messages) }
+	}
+	duty := "- You advise Mr. Code's Main (" + label + "). You read, and change nothing. A closed file stays closed: name it and go on." +
+		"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer."
+	way := "\n\nHow you advise" +
+		"\n- Answer the question at the end: what you see, what you would do, why." +
+		"\n- Name files and facts. No status report." +
+		right
+	if label == readerRole {
+		duty = "- You find things in the project for Mr. Code's Main. You read, and change nothing. A closed file stays closed: name it and go on."
+		way = "\n\nHow you answer" +
+			"\n- Search and open everything you need together, in as few steps as you can." +
+			"\n- One line for each place that answers the question: file:first-last, and what is there. Only those." +
+			"\n- What you looked for and did not find, and where you looked. No advice."
 	}
 	for i, id := range ids {
-		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
-			Instructions: m.asRole(inherited, "- You advise Mr. Code's Main ("+label+"). You read, and change nothing. A closed file stays closed: name it and go on."+
-				"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer.", reads) + "\n\nHow you advise" +
-				"\n- Answer the question at the end: what you see, what you would do, why." +
-				"\n- Name files and facts. No status report." +
-				right}
-		if len(team.Earlier(id)) > 0 {
+		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock, Spill: main.Spill,
+			Instructions: m.asRole(inherited, duty, reads) + way}
+		if said, changed := m.talkedBefore(talkOf(id), files, alone); len(said) > 0 && len(changed) == 0 {
 			advisor.Instructions += "\n- No project file changed since you read them: what you read above still stands. Open only what you have not read and need."
+		} else if len(said) > 0 {
+			advisor.Instructions += "\n- Changed since you read them: " + strings.Join(changed, ", ") + ". Read those again where the question touches them. The rest of what you read above still stands."
 		}
 		if strings.Contains(question, wholeOf(finishedWork)) {
 			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(), func(p advisorPoint) bool { return p.Author != id }))

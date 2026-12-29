@@ -270,3 +270,27 @@ func TestARoomIsRemembered(t *testing.T) {
 		}
 	}
 }
+
+// A member at another provider is asked for its own longest reply, and its
+// connection is kept for the next question.
+func TestAMemberElsewhereAnswersAtFullLength(t *testing.T) {
+	var asked map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+	}))
+	defer server.Close()
+	place := backupModel{BaseURL: server.URL, Protocol: openai.Messages, Model: "far", Context: 1000000, MaxOutput: 128000}
+	client, err := place.open("far", "a-test-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := place.open("far", "a-test-value"); again != client {
+		t.Fatal("the connection was made again")
+	}
+	if stream, err := client.Stream(context.Background(), provider.Request{Model: "far", Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
+		_ = stream.Close()
+	}
+	if asked["max_tokens"] != float64(128000) {
+		t.Fatalf("asked for %v", asked["max_tokens"])
+	}
+}

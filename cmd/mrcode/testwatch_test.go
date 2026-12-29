@@ -521,6 +521,22 @@ func TestAProvenNeighbourIsNotCheckedAgainOnTheSameFiles(t *testing.T) {
 	if _, err := m.finalProof(ctx, plan); err != nil || ran() != before+2 {
 		t.Fatalf("the final proof skipped a check: %d then %d, %v", before, ran(), err)
 	}
+	// One that takes long waits for the final proof, and that is said.
+	long, _, _ := m.lastCheck(plan.ID, "1")
+	long.Seconds, long.At = 970, ""
+	if err := m.recordExecution(long); err != nil {
+		t.Fatal(err)
+	}
+	before++
+	put("b.txt", "two and a half\n")
+	if report, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+2 || !strings.Contains(report, "takes 16m10s") {
+		t.Fatalf("%d then %d, %v %s", before, ran(), err, report)
+	}
+	long.Seconds = 0
+	if err := m.recordExecution(long); err != nil {
+		t.Fatal(err)
+	}
+	before++
 	// Both proven by one command: passing for the second says it for the first.
 	put("b.txt", "three\n")
 	plan.Tasks[1].Check = plan.Tasks[0].Check
