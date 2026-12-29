@@ -16,6 +16,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
@@ -33,29 +34,30 @@ var imageRefRe = regexp.MustCompile(`@(?:image\s+)?(?:'([^'\n]+\.(?i:png|jpe?g|g
 // provider does not report (the context_tokens setting). A smaller model says
 // when it is full: the request is sent again with half, and that room is kept
 // for it. Zero leaves all of it to the model.
-var contextTokensUnknown = 128000
+var contextTokensUnknown = 0
 
 // contextBytes is how much of the conversation one request to a model can
 // carry: its real limit, less room for its answer, at about three bytes a
 // token. Every role and path asks here.
 func (m *model) contextBytes(model string) int {
 	limit := m.contextLimits[model]
-	room := roomFor(limit)
+	room := roomFor(limit, m.answerLimits[model])
 	if learned := agent.LearnedRoom(model); limit <= 0 && learned > 0 && (room <= 0 || learned < room) {
 		return learned
 	}
 	return room
 }
 
-func roomFor(limit int) int {
+// roomFor is how much conversation goes to a model, in bytes: what it holds,
+// less its own longest reply, up to 32,000 tokens. 0 leaves it to the model.
+func roomFor(limit, longest int) int {
 	if limit <= 0 {
 		limit = contextTokensUnknown
 	}
 	if limit <= 0 {
 		return 0
 	}
-	answer := min(limit/4, 32000)
-	return max(8<<10, (limit-answer)*3)
+	return max(8<<10, (limit-min(openai.AnswerRoom(limit, longest), 32000))*3)
 }
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {

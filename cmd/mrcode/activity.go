@@ -229,11 +229,25 @@ func (m *model) toolOutputOpen(b transcriptBlock) bool {
 	return b.open || (m.activityMode == "full" && !b.foldedInFull)
 }
 
-// foldAdvice folds an advisor's answer, which can be long enough to push the
-// chat off the screen. Only its answer is a "say"; an error stays open.
-func (m *model) foldAdvice(kind string) {
-	if n := len(m.blocks); n > 0 && kind == "say" {
-		m.blocks[n-1].folds, m.blocks[n-1].open = true, false
+// toMain is the line an advisor's answer shows as: it was said to Main, and
+// what the owner hears of it, Main tells them. The whole is there to open.
+const toMain = "Answered Main, who weighs it and decides."
+
+func adviceToMain(event agent.JudgeEvent) bool {
+	return event.Kind == "say" && !strings.HasPrefix(event.Role, "Coder")
+}
+
+func saidToMain(event agent.JudgeEvent) string {
+	if adviceToMain(event) {
+		return toMain + "\n\n" + event.Text
+	}
+	return event.Text
+}
+
+// foldAdvice folds a long message of the team; an error stays open.
+func (m *model) foldAdvice(event agent.JudgeEvent) {
+	if n := len(m.blocks); n > 0 && event.Kind == "say" {
+		m.blocks[n-1].folds, m.blocks[n-1].toMain, m.blocks[n-1].open = true, adviceToMain(event), false
 		m.refreshTranscript()
 	}
 }

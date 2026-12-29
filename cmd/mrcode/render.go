@@ -1079,10 +1079,14 @@ func (m *model) drawChat() {
 			}
 			m.blocks[i].cacheBody, m.blocks[i].cacheWidth, m.blocks[i].cacheRender, m.blocks[i].cacheOK = body, bw, rendered, true
 		}
-		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && total > foldedLines+1 {
+		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && (b.toMain || total > foldedLines+1) {
 			first := strings.TrimLeft(rendered, "\n")
 			lines := strings.Split(first, "\n")
-			for _, bl := range lines[:min(foldedLines, len(lines))] {
+			shown := foldedLines
+			if b.toMain {
+				shown = 1
+			}
+			for _, bl := range lines[:min(shown, len(lines))] {
 				rows = append(rows, "    "+bl)
 				row++
 			}

@@ -36,6 +36,7 @@ type modelRecord struct {
 	Answers, Calls     int
 	Thought, Largest   int            `json:",omitempty"`
 	Longest            int            `json:",omitempty"` // the longest reply, in tokens
+	Room               int            `json:",omitempty"` // what it held when it said it was full, in bytes
 	AtOnce, Cached     bool           `json:",omitempty"` // several calls in one reply; a price for text sent before
 	Failed             map[string]int `json:",omitempty"` // calls with no answer, by what stopped them
 	ServedBy, Reported map[string]int `json:",omitempty"`
@@ -170,6 +171,21 @@ func (r *modelRecords) usedTools(place, model string) bool {
 		}
 	}
 	return false
+}
+
+// rememberRooms keeps what a model said it holds, where its provider's list
+// does not say it, from one day to the next.
+func (m *model) rememberRooms() {
+	m.seen.mu.Lock()
+	for _, record := range m.seen.list {
+		if record.Room > 0 && record.Place == m.placeOf(record.Model) {
+			agent.LearnRoom(record.Model, record.Room)
+		}
+	}
+	m.seen.mu.Unlock()
+	agent.OnLearned = func(model string, bytes int) {
+		m.seen.change("Main", m.placeOf(model), model, func(record *modelRecord) { record.Room = bytes })
+	}
 }
 
 // placeOf is the provider a member is called at.

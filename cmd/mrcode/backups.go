@@ -106,7 +106,7 @@ func (m *model) useBackups() {
 	}
 	list := make([]provider.Backup, len(all))
 	for i, entry := range all {
-		list[i] = provider.Backup{Place: entry.BaseURL, Model: entry.Model, Room: roomFor(entry.Context), Open: func() (provider.Provider, error) {
+		list[i] = provider.Backup{Place: entry.BaseURL, Model: entry.Model, Room: roomFor(entry.Context, entry.MaxOutput), Open: func() (provider.Provider, error) {
 			return openai.New(openai.Config{BaseURL: entry.BaseURL, APIKey: keyFor(keys, stateDir, entry.BaseURL), Model: entry.Model, Protocol: entry.Protocol})
 		}}
 	}
@@ -168,7 +168,10 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 		return
 	}
 	reason := "its provider does not accept it"
+	var out *provider.Out
 	switch text := why.Error(); {
+	case errors.As(why, &out):
+		reason = "it " + out.Why
 	case !strings.Contains(text, "HTTP "):
 		reason = "it could not be reached: " + strings.TrimSpace(text)
 	case strings.Contains(text, "HTTP 402"):
@@ -182,6 +185,10 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 }
 
 func ranOut(why error, until time.Time) string {
+	var out *provider.Out
+	if errors.As(why, &out) {
+		return out.Why
+	}
 	if strings.Contains(why.Error(), "HTTP 402") {
 		return "has no credit left"
 	}

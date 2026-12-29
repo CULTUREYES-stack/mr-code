@@ -42,8 +42,9 @@ type transcriptBlock struct {
 	actor                   string
 	groupOpen, foldedInFull bool
 	open                    bool
-	// folds marks a message that shows only its first lines until opened.
-	folds bool
+	// folds marks a message that shows only its first lines until opened;
+	// toMain one that was said to Main, which shows as one line.
+	folds, toMain bool
 	// detail is what the step actually did, shown when it is opened: the exact
 	// command, its exit code and the files it touched.
 	detail         string
@@ -489,6 +490,7 @@ type model struct {
 	phoneWaiting       []string // the waiting messages the phone wrote
 	transcriptScrolled bool
 	contextLimits      map[string]int
+	answerLimits       map[string]int // each model's longest reply
 	// seen is what each model has shown at work, one record for every window.
 	seen             *modelRecords
 	lastPromptTokens int
@@ -1049,7 +1051,7 @@ func (m *model) Init() tea.Cmd {
 		m.rejoinPhone = false
 		phone = m.handleRemote("/remote-control")
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote(), phone)
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote(), phone, tea.Batch(m.askPlaces()...))
 }
 
 // goOnYes is the answer that lets the open plan's work go on.
@@ -1402,6 +1404,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, tea.Batch(cmd, m.enterPicker(2))
 		}
 		return m, cmd
+	case factsMsg:
+		m.useFacts(msg)
+		return m, nil
 	case registryMsg:
 		return m, m.registryResult(msg)
 	case serverSaidMsg:
@@ -1481,9 +1486,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.event.Model != "" {
 				title += " · " + msg.event.Model
 			}
-			if text := msg.event.Text; text != "" {
-				m.addBlock("notice", title, text)
-				m.foldAdvice(msg.event.Kind)
+			if msg.event.Text != "" {
+				m.addBlock("notice", title, saidToMain(msg.event))
+				m.foldAdvice(msg.event)
 			}
 			// Back to Main, which has no label of its own when it works alone.
 			m.memberEvent(msg.event)
@@ -1502,8 +1507,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			prefix = "●"
 		}
 		if msg.event.Text != "" {
-			m.addBlock("notice", fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind), msg.event.Text)
-			m.foldAdvice(msg.event.Kind)
+			m.addBlock("notice", fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind), saidToMain(msg.event))
+			m.foldAdvice(msg.event)
 		}
 		switch msg.event.Kind {
 		case "start":

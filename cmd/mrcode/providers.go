@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -248,6 +249,7 @@ func (m *model) moveMain(client *openai.Client, to openai.Config) tea.Cmd {
 	if place != m.baseURL || to.Protocol != m.protocol {
 		m.reviewModel = ""
 		m.keepTeamWhere(place, to.Protocol)
+		agent.LearnRoom(to.Model, 0) // what it held at the provider before
 	}
 	logEvent("provider", fmt.Sprintf("main %q at %s -> %q at %s", m.modelName, hostOf(m.baseURL), to.Model, hostOf(place)), nil)
 	m.client, m.baseURL, m.modelName = client, place, to.Model
@@ -281,10 +283,10 @@ func (m *model) useCatalog(models []openai.Model) {
 	m.spend.setPrices(models)
 	m.learnImageModels(models)
 	m.catalogUpdated = time.Now()
-	m.contextLimits = make(map[string]int, len(models))
+	m.contextLimits, m.answerLimits = make(map[string]int, len(models)), make(map[string]int, len(models))
 	for _, entry := range models {
 		m.models = append(m.models, entry.ID)
-		m.contextLimits[entry.ID] = entry.ContextLength
+		m.contextLimits[entry.ID], m.answerLimits[entry.ID] = entry.ContextLength, entry.MaxOutput
 	}
 	m.sayMissingMembers()
 	m.apiStatus = "Connected"

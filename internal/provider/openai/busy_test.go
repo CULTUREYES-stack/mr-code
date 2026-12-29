@@ -48,7 +48,7 @@ func TestTheWaitAProviderNames(t *testing.T) {
 		t.Errorf("a date: %s", got)
 	}
 	reset := func(value string) time.Duration {
-		return (&Client{}).refusal("", func(name string) string {
+		return (&Client{}).refusal(func(name string) string {
 			return map[string]string{"X-RateLimit-Reset": value, "X-RateLimit-Remaining": "0"}[name]
 		}, errors.New("x")).Wait
 	}

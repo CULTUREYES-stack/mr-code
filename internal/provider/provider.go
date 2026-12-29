@@ -33,6 +33,16 @@ type Busy struct {
 func (e *Busy) Error() string   { return e.Err.Error() }
 func (e *Busy) Unwrap() []error { return []error{ErrTransient, e.Err} }
 
+// Out says a model cannot go on here, and waiting a little changes nothing: no
+// credit, a refused key, a model that is not offered. Why follows its name.
+type Out struct {
+	Why string
+	Err error
+}
+
+func (e *Out) Error() string { return e.Err.Error() }
+func (e *Out) Unwrap() error { return e.Err }
+
 type Message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content,omitempty"`

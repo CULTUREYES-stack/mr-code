@@ -232,3 +232,41 @@ func TestModelCommandsReadWhatWasTyped(t *testing.T) {
 		}
 	}
 }
+
+// A member at another provider and a backup model hold what their provider's
+// list says now, not what it said the day they were chosen; the owner's
+// switches stay.
+func TestMembersAndBackupsFollowTheirProvidersList(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	const place = "https://b.test/v1"
+	m := testModel()
+	m.baseURL, m.coderModel = "https://a.test/v1", "coder"
+	m.teamPlaces = map[string]backupModel{"coder": {BaseURL: place, Model: "coder", Context: 8000}}
+	m.backupList = []backupModel{{BaseURL: place, Model: "next", Context: 8000, Off: true}}
+	m.useFacts(factsMsg{place: place, models: []openai.Model{{ID: "coder", ContextLength: 1000000, MaxOutput: 64000}, {ID: "next", ContextLength: 500000}}})
+	if got := m.orchestraBudget("coder"); got != roomFor(1000000, 64000) {
+		t.Errorf("the Coder has %d bytes", got)
+	}
+	if got := m.backupList[0]; got.Context != 500000 || !got.Off {
+		t.Errorf("the backup: %+v", got)
+	}
+}
+
+// What a model said it holds is known the next day, at that provider only.
+func TestARoomIsRemembered(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	t.Cleanup(func() { agent.LearnRoom("quiet", 0); agent.OnLearned = nil })
+	m := testModel()
+	m.modelName, m.baseURL, m.seen = "quiet", "https://a.test/v1", openModelRecords()
+	m.rememberRooms()
+	agent.OnLearned("quiet", 90000)
+	for place, want := range map[string]int{"https://a.test/v1": 90000, "https://b.test/v1": 0} {
+		agent.LearnRoom("quiet", 0)
+		next := testModel()
+		next.modelName, next.baseURL, next.seen = "quiet", place, openModelRecords()
+		next.rememberRooms()
+		if got := next.contextBytes("quiet"); got != want {
+			t.Errorf("%s: %d, want %d", place, got, want)
+		}
+	}
+}

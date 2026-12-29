@@ -1497,7 +1497,7 @@ func (m *model) roundsLeft(what string) string {
 	if left <= 0 {
 		return "\n- That was the last round."
 	}
-	return fmt.Sprintf("\n- Not settled: one more round (%d left). Send it as_read or with changes, and your word to them in \"answer\".", left)
+	return fmt.Sprintf("\n- Only when a point that changes the work is open, and neither the files nor you can settle it: one more round (%d left), with your word to them in \"answer\".", left)
 }
 
 // readingOf is what a reading already asked for says: asked again before it
@@ -1562,7 +1562,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 			m.markAdvised(what + "-unread")
 			return agent.ToolResult{Content: notYet + ": no advisor could read the " + what + ". Sent again, its card opens and says so."}, nil
 		}
-		return agent.ToolResult{Content: notYet + ". Their advisors read it first:\n" + read + "\n\n" + weighAdvice + m.roundsLeft(what) + "\n" + then, NotRun: true}, nil
+		return agent.ToolResult{Content: notYet + ". From your advisors, to you alone:\n" + read + "\n\n" + weighAdvice + "\n" + then + m.roundsLeft(what), NotRun: true}, nil
 	})
 	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you.", NotRun: true}, true
 }
@@ -1860,7 +1860,7 @@ func orchestraTool(name, description string, fields []string, run func(context.C
 // orchestraBudget is a member's own room, as its own provider lists it.
 func (m *model) orchestraBudget(id string) int {
 	if place, ok := m.teamPlaces[id]; ok && (place.BaseURL != m.baseURL || place.Protocol != m.protocol) {
-		return roomFor(place.Context)
+		return roomFor(place.Context, place.MaxOutput)
 	}
 	return m.contextBytes(id)
 }

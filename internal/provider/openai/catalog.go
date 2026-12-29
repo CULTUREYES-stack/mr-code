@@ -93,7 +93,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	_ = json.Unmarshal(raw["supported_parameters"], &m.Supports)
 	var top map[string]json.RawMessage
 	_ = json.Unmarshal(raw["top_provider"], &top)
-	for _, said := range []json.RawMessage{top["max_completion_tokens"], raw["max_completion_tokens"], raw["max_output_tokens"]} {
+	for _, said := range []json.RawMessage{top["max_completion_tokens"], raw["max_completion_tokens"], raw["max_output_tokens"], raw["max_tokens"]} {
 		if n, ok := number(said); ok && n > 0 && m.MaxOutput == 0 {
 			m.MaxOutput = int(n)
 		}
@@ -101,7 +101,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	var metadata map[string]json.RawMessage
 	_ = json.Unmarshal(raw["metadata"], &metadata)
 	for _, fields := range []map[string]json.RawMessage{raw, metadata} {
-		for _, name := range []string{"context_length", "context_window", "max_context_length", "max_model_len"} {
+		for _, name := range []string{"context_length", "context_window", "max_context_length", "max_model_len", "max_input_tokens"} {
 			if n, ok := number(fields[name]); ok && n > 0 && m.ContextLength == 0 {
 				m.ContextLength = int(n)
 			}
@@ -143,7 +143,75 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 			}
 		}
 	}
+	// OpenRouter: the company that serves it can give less room than the model has.
+	if n, ok := number(top["context_length"]); ok && n > 0 && int(n) < m.ContextLength {
+		m.ContextLength = int(n)
+	}
+	m.steps(raw["pricing"])
+	m.takes(raw)
 	return nil
+}
+
+// steps reads the prices of longer requests: Requesty's list of thresholds,
+// OpenRouter's overrides.
+func (m *Model) steps(data json.RawMessage) {
+	var list []map[string]json.RawMessage
+	var one struct{ Overrides []map[string]json.RawMessage }
+	from, in, out, cached := "prompt_tokens_threshold", "input_price", "output_price", "cached_price"
+	if json.Unmarshal(data, &list) != nil {
+		if json.Unmarshal(data, &one) != nil {
+			return
+		}
+		list = one.Overrides
+		from, in, out, cached = "min_prompt_tokens", "prompt", "completion", "input_cache_read"
+	}
+	for _, step := range list {
+		var p Price
+		over, ok := number(step[from])
+		for name, into := range map[string]*json.Number{in: &p.Prompt, out: &p.Completion, cached: &p.Cached} {
+			if each, said := number(step[name]); said && each >= 0 && each < 0.001 {
+				*into = json.Number(strconv.FormatFloat(each, 'g', -1, 64))
+			}
+		}
+		switch {
+		case !ok || p.Prompt == "" || p.Completion == "":
+		case over == 0:
+			m.Pricing.Price = p
+		default:
+			m.Pricing.Above = append(m.Pricing.Above, PriceAbove{p, int(over)})
+		}
+	}
+}
+
+// takes reads whether a model sees pictures and calls tools, where the list
+// says so in words of its own: Mistral, Moonshot, Requesty and Anthropic.
+func (m *Model) takes(raw map[string]json.RawMessage) {
+	yes := func(data json.RawMessage) (is, said bool) {
+		var one struct{ Supported *bool }
+		if json.Unmarshal(data, &is) == nil && len(data) > 0 && string(data) != "null" {
+			return is, true
+		}
+		if json.Unmarshal(data, &one) == nil && one.Supported != nil {
+			return *one.Supported, true
+		}
+		return false, false
+	}
+	var able map[string]json.RawMessage
+	_ = json.Unmarshal(raw["capabilities"], &able)
+	if len(m.Architecture.InputModalities) == 0 {
+		for _, data := range []json.RawMessage{able["vision"], able["image_input"], raw["supports_image_in"], raw["supports_vision"]} {
+			if sees, said := yes(data); said {
+				m.Architecture.InputModalities = []string{"text"}
+				if sees {
+					m.Architecture.InputModalities = []string{"text", "image"}
+				}
+				break
+			}
+		}
+	}
+	if chats, said := yes(able["completion_chat"]); said && !chats && m.Type == "" {
+		m.Type = "embedding" // it holds no chat
+	}
 }
 
 // tokenPrice is the price of one token in dollars, only where the provider's

@@ -654,6 +654,9 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 		}
 		if b.folds {
 			block.Fold = remoteFold(ansi.Strip(b.body))
+			if b.toMain {
+				block.Fold = toMain
+			}
 		}
 		block.Group, block.GroupSize, group, groupSize = group, groupSize, "", 0
 		blocks = append(blocks, block)

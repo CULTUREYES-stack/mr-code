@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,6 +139,38 @@ func retryableStreamErr(err error) bool {
 // learnedRoom is the room a model showed by saying the conversation was too
 // long. It counts for a model whose provider declares no limit.
 var learnedRoom sync.Map
+
+// LearnRoom keeps it, also from an earlier day; 0 forgets it.
+func LearnRoom(model string, bytes int) {
+	if bytes <= 0 {
+		learnedRoom.Delete(model)
+		return
+	}
+	learnedRoom.Store(model, bytes)
+}
+
+// OnLearned hears of it, so it is still known tomorrow.
+var OnLearned func(model string, bytes int)
+
+// roomSaid is the room a refusal names, in tokens, or 0.
+func roomSaid(err error) int {
+	if err == nil {
+		return 0
+	}
+	for _, form := range roomForms {
+		if found := form.FindStringSubmatch(err.Error()); found != nil {
+			n, _ := strconv.Atoi(strings.ReplaceAll(found[1], ",", ""))
+			return n
+		}
+	}
+	return 0
+}
+
+var roomForms = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)>\s*([\d,]{4,})\s*(?:tokens?\s*)?maximum`),
+	regexp.MustCompile(`(?i)maximum (?:context length|number of tokens(?: allowed)?|prompt length)[^\d]{0,40}([\d,]{4,})`),
+	regexp.MustCompile(`(?i)(?:context (?:length|window|size)|n_ctx)[^\d]{0,30}([\d,]{4,})`),
+}
 
 // LearnedRoom is that room, or 0 when the model never said so.
 func LearnedRoom(model string) int {
@@ -735,6 +768,11 @@ func (a *Agent) handleContextLimit(budgetBytes, sent int, finish string, readErr
 		// The model said what was sent is too much: less than that goes next.
 		budgetBytes = sent
 	}
+	// It often says how much it holds: three bytes a token, a quarter kept for
+	// its answer, as with a room its provider declares.
+	if said := roomSaid(readErr) / 4 * 3 * 3; said > 8192 && said < budgetBytes {
+		budgetBytes = said * 2 // halved below
+	}
 	if budgetBytes <= 8192 {
 		return budgetBytes, false
 	}
@@ -999,6 +1037,38 @@ func (a *Agent) Compact(ctx context.Context, messages []provider.Message, words 
 	return out, cut - start, nil
 }
 
+var errNoSummary = errors.New("the model went on with the work instead of summarizing; the conversation stays as it is")
+
+// calledLine is a step written as the conversation to summarize shows one, or
+// nearly so: a tool's name in brackets, with what goes to it.
+var calledLine = regexp.MustCompile(`(?m)^\s*(?:\[(?:\w+ )?[a-z]+(?:_[a-z]+)*\]\s*\{|<\w+ [a-z]+(?:_[a-z]+)+\b[^>\n]*>)`)
+
+// tookAStep reports words that are a step of the work, not a summary.
+func tookAStep(said string) bool {
+	said = strings.TrimSpace(fencedCode.ReplaceAllString(said, ""))
+	return calledLine.MatchString(said) || callEnd.MatchString(said) || strings.Contains(said, "｜DSML｜") || strings.HasPrefix(said, "<") && callMarkup.MatchString(said)
+}
+
+// sayOnce asks the model once, with no tools, and returns its words.
+func (a *Agent) sayOnce(ctx context.Context, messages []provider.Message) (string, error) {
+	stream, err := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: messages})
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	var said strings.Builder
+	for {
+		event, err := stream.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return said.String(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		said.WriteString(event.TextDelta)
+	}
+}
+
 // fold writes the summary of messages[from:cut] and places it before cut.
 func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut int, words string, room int) ([]provider.Message, error) {
 	// The part to fold in, each item shortened until the whole fits the
@@ -1052,30 +1122,31 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 			return nil, err
 		}
 	}
-	stream, err := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: []provider.Message{{Role: "system", Content: prompt}, {Role: "user", Content: text}}})
-	if err != nil {
-		return nil, err
-	}
-	defer stream.Close()
-	var summary strings.Builder
-	for {
-		event, err := stream.Next(ctx)
+	ask := []provider.Message{{Role: "system", Content: prompt}, {Role: "user", Content: text}}
+	var summary string
+	for tries := 0; ; tries++ {
+		said, err := a.sayOnce(ctx, ask)
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				return nil, err
-			}
+			return nil, err
+		}
+		if summary = strings.TrimSpace(said); summary == "" {
+			return nil, errors.New("the model sent no summary")
+		}
+		if !tookAStep(summary) {
 			break
 		}
-		summary.WriteString(event.TextDelta)
-	}
-	if strings.TrimSpace(summary.String()) == "" {
-		return nil, errors.New("the model sent no summary")
+		// It went on with the work instead. Kept as a summary, that would be
+		// all the model remembers; without one, the older memory stays.
+		if tries == 2 {
+			return nil, errNoSummary
+		}
+		ask = append(ask[:2:2], provider.Message{Role: "assistant", Content: summary}, provider.Message{Role: "user", Content: "That was a step of the work, and nothing ran. Write only the summary asked for."})
 	}
 	saved := ""
 	if a.Checkpoint != nil { // only the main talk is saved and searched
 		saved = " Every earlier message is saved; search_conversation finds the exact words."
 	}
-	note := provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary of the conversation before this point." + saved + "\n\n" + strings.TrimSpace(summary.String())}
+	note := provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary of the conversation before this point." + saved + "\n\n" + summary}
 	out := append(append(append([]provider.Message(nil), messages[:cut]...), note), messages[cut:]...)
 	if a.OnSummary != nil {
 		a.OnSummary(cut - from)
@@ -1429,7 +1500,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			// changes nothing.
 			if retry && (a.Lock == "" || budgetBytes <= 0 || budgetBytes > len(a.Instructions)) {
 				budgetBytes = newBudget
-				learnedRoom.Store(a.Model, budgetBytes)
+				LearnRoom(a.Model, budgetBytes)
+				if OnLearned != nil {
+					OnLearned(a.Model, budgetBytes)
+				}
 				if ownRoom <= 0 {
 					// No limit was declared: the model's own answer is the limit.
 					a.ContextBytes = budgetBytes

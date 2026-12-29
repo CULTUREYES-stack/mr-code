@@ -460,6 +460,17 @@ func TestAProgramThatEndsIsSeenByWhatItPrints(t *testing.T) {
 	if got := spec.Parse(plan("  answers: prints \"ok\"\n")).Tasks; len(got) != 1 || len(got[0].Answers) != 1 {
 		t.Fatalf("%+v", got)
 	}
+	// In every way it is written, the plan can be saved.
+	for _, says := range []string{`prints "ok"`, "prints Hello, Ada!", "prints `Hello, Ada!`"} {
+		parsed := spec.Parse(plan("  answers: " + says + "\n"))
+		if err := m.taskFault(parsed, parsed.Tasks[0]); err != nil {
+			t.Errorf("%s: %v", says, err)
+		}
+	}
+	elsewhere := spec.Parse(plan("  answers: https://example.com/ hello\n"))
+	if m.taskFault(elsewhere, elsewhere.Tasks[0]) == nil {
+		t.Error("an address elsewhere passes")
+	}
 }
 
 // An app whose design has a live test is walked as a user instead.

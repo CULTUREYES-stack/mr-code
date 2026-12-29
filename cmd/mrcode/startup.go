@@ -454,6 +454,7 @@ func run(args []string) error {
 	}
 	m.retryNow = make(chan struct{}, 1)
 	m.seen = openModelRecords()
+	m.rememberRooms()
 	m.agent = &agent.Agent{RetryNow: m.retryNow, Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: m.heardReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) {
 		m.summaryHook(covered)
 		m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)}
@@ -581,6 +582,16 @@ func run(args []string) error {
 				m.useCatalog(models)
 			}
 			listed()
+			asks := m.askPlaces()
+			said := make(chan tea.Msg, len(asks))
+			for _, ask := range asks {
+				go func() { said <- ask() }()
+			}
+			for range asks {
+				if facts, ok := (<-said).(factsMsg); ok {
+					m.useFacts(facts)
+				}
+			}
 		}
 		if hook := m.startHook(); hook != nil {
 			if said := hook().(startSaidMsg).said; said != "" {

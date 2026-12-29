@@ -21,6 +21,11 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Each step on the screen names the one who took it, and the header who is really at work, also while advisors read beside Main.
 - The final proof runs a check that several tasks share once, not once for each.
 - A trial stays in its copy, also at trusted. With no sandbox on the computer and nobody watching, it is not run.
+- **Advisors speak to Main.** What an advisor says goes to Main, who weighs it and decides. Your chat shows one line for it; open it to read the whole.
+- **A plan whose proof is what a program prints can be saved.** It was refused each time, however it was written.
+- **Every provider's own facts.** What a model holds, its longest reply, its prices for long requests and whether it sees pictures are read from its provider's list each time Mr. Code opens, also for team members and backup models at other providers. Where a provider names no size, the model itself says when it is full, and that is remembered.
+- **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. A provider that is only busy is waited for as long as it says.
+- **A summary is a summary.** When the model answers with a step of the work instead, it is asked again, and without one the conversation stays as it is.
 
 ## 1.7.0
 

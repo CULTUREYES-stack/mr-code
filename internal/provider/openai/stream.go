@@ -109,6 +109,17 @@ func (c *Client) ownCap(model string) int {
 	return 0
 }
 
+// keepsChats says a provider asks in its guide for one key a chat, so that
+// each request finds what the one before left in its cache.
+func keepsChats(address string) bool {
+	for _, own := range []string{"https://api.openai.com/", "https://api.moonshot.ai/", "https://api.moonshot.cn/", "https://api.fireworks.ai/", "https://api.x.ai/"} {
+		if strings.HasPrefix(address+"/", own) {
+			return true
+		}
+	}
+	return false
+}
+
 // goneImage stands in a request for a picture that can no longer be read.
 func goneImage(path string) string {
 	return "[The picture " + filepath.Base(path) + " was here; its file can no longer be read.]"
@@ -151,27 +162,6 @@ func busyStatus(code int) bool {
 	return false
 }
 
-// refusal is a busy answer with the provider's own wait: Retry-After, or the
-// moment its allowance starts again.
-func (c *Client) refusal(wait string, limits func(string) string, err error) *provider.Busy {
-	busy := &provider.Busy{Wait: retryAfter(wait), Err: err}
-	if reset, bad := strconv.ParseFloat(strings.TrimSpace(limits("X-RateLimit-Reset")), 64); bad == nil && reset > 0 && strings.TrimSpace(limits("X-RateLimit-Remaining")) == "0" {
-		if busy.Wait == 0 {
-			switch {
-			case reset > 1e12:
-				busy.Wait = time.Until(time.UnixMilli(int64(reset)))
-			case reset > 1e9:
-				busy.Wait = time.Until(time.Unix(int64(reset), 0))
-			default:
-				busy.Wait = time.Duration(reset * float64(time.Second))
-			}
-			busy.Wait = min(max(0, busy.Wait), 24*time.Hour)
-		}
-		busy.Shared = c.cfg.BaseURL == openRouter
-	}
-	return busy
-}
-
 // retryAfter reads the provider's wait, in seconds or as a date.
 func retryAfter(value string) time.Duration {
 	value = strings.TrimSpace(value)
@@ -182,6 +172,31 @@ func retryAfter(value string) time.Duration {
 		return max(0, time.Until(at))
 	}
 	return 0
+}
+
+// useAnswerRooms takes each model's longest reply from the list, where the
+// protocol asks for a number with every request. What the owner set holds.
+func (c *Client) useAnswerRooms(models []Model) {
+	if c.cfg.Protocol != Messages || DefaultOutputCap != standardOutputCap {
+		return
+	}
+	for _, m := range models {
+		if room := AnswerRoom(m.ContextLength, m.MaxOutput); m.MaxOutput > 0 && room > 0 {
+			c.setOutputCap(m.ID, room)
+		}
+	}
+}
+
+// AnswerRoom is what a model's room keeps for its reply, in tokens: its own
+// longest one, and never more than a quarter of a room that is known.
+func AnswerRoom(context, longest int) int {
+	if context <= 0 {
+		return longest
+	}
+	if longest <= 0 {
+		return context / 4
+	}
+	return min(longest, context/4)
 }
 
 type Model struct {
@@ -318,8 +333,9 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 		}
 	}
 	if Alibaba(c.cfg.BaseURL + "/") {
-		return c.alibabaFacts(ctx, models), nil
+		models = c.alibabaFacts(ctx, models)
 	}
+	c.useAnswerRooms(models)
 	return models, nil
 }
 func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
@@ -389,8 +405,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		switch c.cfg.BaseURL {
 		case openRouter:
 			body["session_id"] = req.SessionID
-		case "https://api.openai.com/v1":
-			body["prompt_cache_key"] = req.SessionID
+		default:
+			if keepsChats(c.cfg.BaseURL) {
+				body["prompt_cache_key"] = req.SessionID
+			}
 		}
 	}
 	if c.cfg.BaseURL == openRouter && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
@@ -458,10 +476,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			(c.sendsLess(model, message, body) || c.sendsThinkingLess(model, message, req.Messages)) {
 			return c.Stream(ctx, req)
 		}
-		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
-			return nil, c.refusal(resp.Header.Get("Retry-After"), resp.Header.Get, err)
-		}
-		return nil, err
+		return nil, c.whyRefused(resp.StatusCode, message, resp.Header.Get, err)
 	}
 	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope, model: model, client: c}, nil
 }
@@ -523,6 +538,9 @@ type chunk struct {
 			CachedTokens     int `json:"cached_tokens"`
 			CacheWriteTokens int `json:"cache_write_tokens"`
 		} `json:"prompt_tokens_details"`
+		// The same where the details are not sent: Moonshot's and DeepSeek's names.
+		Cached   int `json:"cached_tokens"`
+		CacheHit int `json:"prompt_cache_hit_tokens"`
 	} `json:"usage"`
 }
 
@@ -613,25 +631,13 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 				message = strings.ReplaceAll(message, s.apiKey, "[redacted]")
 			}
 			code := strings.Trim(string(ch.Error.Code), "\"")
-			status, _ := strconv.Atoi(code)
-			switch {
-			case busyStatus(status):
-				var meta struct {
-					Headers map[string]string `json:"headers"`
-				}
-				_ = json.Unmarshal(ch.Error.Meta, &meta)
-				return provider.Event{}, s.client.refusal("", func(name string) string { return meta.Headers[name] }, fmt.Errorf("provider returned HTTP %s: %s", code, message))
-			case status >= 401 && status <= 404:
-				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
-			default:
-				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
-			}
+			return provider.Event{}, s.client.streamRefusal(code, message, ch.Error.Meta)
 		}
 		// Some providers repeat the running total with every piece of a reply,
 		// so Next passes on only the last one, once, when the reply ends.
 		if ch.Usage != nil {
 			s.total = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
-				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
+				CachedTokens: max(ch.Usage.Details.CachedTokens, ch.Usage.Cached, ch.Usage.CacheHit), CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
 		}
 		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`), Model: ch.Model}
 		if len(ch.Choices) > 0 {

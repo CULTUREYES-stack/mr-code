@@ -409,7 +409,7 @@ func TestAUsedUpDayIsReadWithItsReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	limits := map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(reset)}
-	if !client.refusal("", func(name string) string { return limits[name] }, errors.New("429")).Shared {
+	if !client.refusal(func(name string) string { return limits[name] }, errors.New("429")).Shared {
 		t.Fatal("OpenRouter's free models do not share their day")
 	}
 }

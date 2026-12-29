@@ -126,7 +126,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: the one last sent, unchanged"}`
 
 // answerField is Main's word back to the advisors.
-const answerField = `"answer":{"type":"string","description":"After the advisors spoke, when they need one more round: your answer to what they asked, and what you ask them. Left out: you close the talk"}`
+const answerField = `"answer":{"type":"string","description":"Only for one more round, on a point that changes the work and that you cannot settle: your answer to what they asked, and what you ask them. Left out: you close the talk"}`
 
 // changesField corrects a piece in place, so one wrong line is one line sent.
 const changesField = `"changes":{"type":"array","description":"In place of the text: only what differs from the one last sent or approved. Follow each change to every line it touches, before and after it, and correct those in the same call","items":{"type":"object","properties":{"old":{"type":"string","description":"The words that stand there now, exactly, enough of them to be found once"},"new":{"type":"string","description":"What stands there instead"}},"required":["old","new"]}}`

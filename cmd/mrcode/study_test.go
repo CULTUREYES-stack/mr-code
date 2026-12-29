@@ -342,7 +342,7 @@ func TestAModelWithNoLimitKeepsTheRoomItShowed(t *testing.T) {
 	if _, err := work.RunTurn(t.Context(), long, "Go on."); err != nil {
 		t.Fatal(err)
 	}
-	if room := m.contextBytes("no-limit-told"); room >= roomFor(0) {
+	if room := m.contextBytes("no-limit-told"); room <= 0 {
 		t.Fatalf("the room it showed is forgotten: %d", room)
 	}
 }

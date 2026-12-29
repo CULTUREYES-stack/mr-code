@@ -29,8 +29,8 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 			t.Fatalf("the chat shows the question between Mr. Code and the advisor:\n%s", asked)
 		}
 		m.Update(judgeEventMsg{agent.JudgeEvent{Role: role, Model: "provider/advisor", Kind: "say", Text: plan.String()}})
-		if answer := shown(); !strings.Contains(answer, "background line 1") || strings.Contains(answer, "background line 60") {
-			t.Fatalf("the advisor's answer is not folded to its first lines:\n%s", answer)
+		if answer := shown(); !strings.Contains(answer, toMain) || strings.Contains(answer, "background line") {
+			t.Fatalf("an advisor's words stand in the owner's chat before Main spoke:\n%s", answer)
 		}
 		m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
 		if !strings.Contains(shown(), "background line 60") {
@@ -47,7 +47,7 @@ func TestLongMessagesToAndFromAnAdvisorFold(t *testing.T) {
 	}
 }
 
-// The phone gets the same: no question, and an answer's start.
+// The phone gets the same: no question, and one line for an answer.
 func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
 	m := testModel()
 	m.busy, m.streamQueue, m.blocks = true, make(chan tea.Msg, 1), nil
@@ -63,11 +63,11 @@ func TestThePhoneFoldsAdvisorMessagesToo(t *testing.T) {
 	if asked := send("start", long+askedLine+"Is this safe?"); asked.Body != "" {
 		t.Fatalf("the phone shows the question: %.80q", asked.Body)
 	}
-	if said := send("say", long); !strings.HasPrefix(said.Fold, "a line of background") || len(said.Fold) > 310 || len(said.Body) < 1000 {
+	if said := send("say", long); said.Fold != toMain || len(said.Body) < 1000 {
 		t.Fatalf("the answer folds to %q", said.Fold)
 	}
-	if short := send("say", "Nothing to change."); short.Fold != "" {
-		t.Fatalf("a short answer is folded: %q", short.Fold)
+	if short := send("say", "Fix it now."); short.Fold != toMain {
+		t.Fatalf("a short answer speaks to the owner: %q", short.Fold)
 	}
 	if failed := send("error", long); failed.Fold != "" {
 		t.Fatal("an advisor's error is folded")

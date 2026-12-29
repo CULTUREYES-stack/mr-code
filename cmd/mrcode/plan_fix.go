@@ -43,7 +43,7 @@ func (m *model) taskFault(plan spec.Spec, task spec.Task) error {
 		}
 	}
 	for _, line := range task.Answers {
-		if address, _, err := spec.ReadAnswer(line); err == nil && !tools.OnThisComputer(address) {
+		if address, _, err := spec.ReadAnswer(line); err == nil && address != "" && !tools.OnThisComputer(address) {
 			return fmt.Errorf("task %s's answers: %s is not on this computer. Mr. Code starts the program here and asks it here", task.ID, address)
 		}
 	}
