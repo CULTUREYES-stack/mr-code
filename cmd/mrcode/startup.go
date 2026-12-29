@@ -413,6 +413,9 @@ func run(args []string) error {
 	project.KeepSandbox = m.keepsSandbox
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
+	if card, waiting := m.waitingDraft(); waiting && m.specCard != nil {
+		m.specCard = &card // it says how much of the open plan is built
+	}
 	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir), m.skillTool())
 	project.SearchReady = func() error {
 		if m.client == nil || !m.client.Searches() {

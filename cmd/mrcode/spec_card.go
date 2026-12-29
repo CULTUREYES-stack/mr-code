@@ -794,9 +794,16 @@ func (m *model) openText() string {
 }
 
 // ownStart is whether what was judged, studied and chosen goes into the plan
-// that is approved. Beside an open plan it does not when the work corrected
-// itself, nor while something new is studied or not chosen yet.
+// that is approved. It does not when another study was closed since the plan was
+// sent. Beside an open plan it does not when the work corrected itself, nor
+// while something new is studied or not chosen yet.
 func (m *model) ownStart() bool {
+	if of := m.beginText(judgedFor); of != "" && of != filepath.Base(m.sessionPath) {
+		return m.beginText(studyPlace) == ""
+	}
+	if place, _ := m.planMadeFrom(); m.beginText(studyPlace) != place {
+		return false
+	}
 	if _, _, _, open := m.openPlan(); !open {
 		return true
 	}
@@ -836,6 +843,10 @@ func (m *model) approveSpec(blueprint []byte) error {
 	fallen, _ := m.fallenDesign()
 	draft, _ := m.ownDraft()
 	starts := m.ownStart()
+	study, judged := m.planMadeFrom()
+	if !starts && !fileReadable(m.beginPath(planFrom)) || m.factsGone() && m.beginText(judgedFor) != "" {
+		study = ""
+	}
 	asked := spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
@@ -851,7 +862,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 			}
 		}
 	}
-	record, err := m.lockPlan(blueprint)
+	record, err := m.lockPlan(blueprint, study)
 	if err != nil {
 		return err
 	}
@@ -865,13 +876,13 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	// The next plan, or a change to this one, is read by the advisors anew.
-	for _, name := range []string{"rounds.plan", "rounds.design", "read.plan", "read.design", "why", judgedFor, planSize, "change.json", "straight", "revision", "redesigned", "design.kept.md"} {
+	for _, name := range []string{"rounds.plan", "rounds.design", "read.plan", "read.design", "why", judgedFor, planFrom, planSize, "change.json", "straight", "revision", "redesigned", "design.kept.md"} {
 		if err := removeState(m.beginPath(name)); err != nil {
 			return err
 		}
 	}
 	if starts {
-		if err := m.settleStart(m.beginText("study.draft.md") != ""); err != nil {
+		if err := m.settleStart(m.beginText("study.draft.md") != "" || m.beginText("judged.json") != judged); err != nil {
 			return err
 		}
 	}

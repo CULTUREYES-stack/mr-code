@@ -220,7 +220,7 @@ func TestRevisedPlanDuringWorkOpensTheCard(t *testing.T) {
 	if !m.specReview || m.specCard == nil {
 		t.Fatal("the revised plan did not open in the plan card")
 	}
-	if !strings.Contains(m.transcript, "The plan is revised") || strings.Contains(m.transcript, "The step failed") {
+	if !strings.Contains(m.transcript, "The change to the plan is on its card") || strings.Contains(m.transcript, "The step failed") {
 		t.Fatalf("the pause did not say why:\n%s", m.transcript)
 	}
 	m.specReview = false

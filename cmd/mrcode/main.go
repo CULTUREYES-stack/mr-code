@@ -1913,7 +1913,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "One more step before it is finished", "The last look found something to fix. The plan card says what. To leave it as it is, type /close.")
 			default:
-				m.addBlock("notice", "Waiting for you", "The plan is revised. Your yes in its card goes on with the work.")
+				m.addBlock("notice", "Waiting for you", "The change to the plan is on its card. Yes goes on with it; to go on with the plan as it was, set it aside there.")
 			}
 		} else if m.working && errors.Is(msg.err, errNotLookedAt) {
 			_, why, _ := strings.Cut(friendlyError(msg.err), ": ")

@@ -33,7 +33,7 @@ func TestTheProjectKeepsItsRecordInMRCODE(t *testing.T) {
 	before := project.Workspace(context.Background())
 
 	plan := "# Days\n- [ ] **1** list days\n      check: true\n"
-	record, err := m.lockPlan([]byte(plan))
+	record, err := m.lockPlan([]byte(plan), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestTheFirstRecordKeepsTheProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := project.Workspace(context.Background())
-	if _, err := m.lockPlan([]byte("# Days\n- [ ] **1** list days\n      check: true\n")); err != nil {
+	if _, err := m.lockPlan([]byte("# Days\n- [ ] **1** list days\n      check: true\n"), ""); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(m.root, tools.OwnRules)); err != nil || !strings.HasPrefix(string(data), tools.RecordStart) {
@@ -255,7 +255,7 @@ func TestARecordThatQuotesItsMarksStaysOneCopy(t *testing.T) {
 	}
 	stacked := rules + "\n" + copyOf("- 2026-12-19 · Plan approved: Days (2 tasks)") + "')<0)throw 1\"\n- [ ] **2** show days\n" + tools.RecordEnd + "\n\n" +
 		copyOf("- 2026-12-19 · Plan approved: Days (2 tasks)", "- 2026-12-19 · Task 1 proven: list days")
-	if _, err := m.lockPlan([]byte(plan)); err != nil {
+	if _, err := m.lockPlan([]byte(plan), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(file, []byte(stacked), 0644); err != nil {

@@ -286,7 +286,7 @@ func (m *model) lastPiece(kind, open string) string {
 		if text == "" && kind == "design" {
 			text = m.beginText(replacedDesign)
 		}
-		return cmp.Or(text, m.beginText(kind+".before.md"))
+		return text
 	}
 	path, _ := m.ownDraft()
 	if draft, err := os.ReadFile(path); err == nil && len(draft) > 0 {
@@ -458,7 +458,7 @@ func (m *model) showJudged(ctx context.Context, body, oldPlan string, judged cha
 	if err != nil {
 		return err
 	}
-	return errors.Join(writeState(m.beginPath(judgedFor), []byte(filepath.Base(m.sessionPath)), false), writeState(m.beginPath(planSize), []byte(m.sizeText(judged)+dataLines), false), writeState(m.beginPath("change.json"), change, false))
+	return errors.Join(m.notePlanFrom(), writeState(m.beginPath(judgedFor), []byte(filepath.Base(m.sessionPath)), false), writeState(m.beginPath(planSize), []byte(m.sizeText(judged)+dataLines), false), writeState(m.beginPath("change.json"), change, false))
 }
 
 // planFileMsg is a plan the owner wrote by hand, judged for its card.

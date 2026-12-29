@@ -429,8 +429,6 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// Left by an earlier plan; it is not this plan's.
-		put("design.before.md", "- **K9** another plan's")
 		if first != "" {
 			put("study.md", sampleStudy)
 			put("design.md", first)

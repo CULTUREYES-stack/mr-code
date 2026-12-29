@@ -33,6 +33,9 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 					body = "Its document: " + record.Study + "\n\n" + body
 				}
 			}
+			if _, _, _, open := m.openPlan(); !open && part == "study" && body == "" {
+				body = m.beginText("study.before.md")
+			}
 			if body == "" {
 				body = "None is approved yet. Say what you want to build and Mr. Code starts with you."
 			}

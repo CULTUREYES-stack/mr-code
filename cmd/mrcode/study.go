@@ -375,6 +375,32 @@ const planSize = "plan.size"
 // open each chat has its own draft, and the facts are kept once.
 const judgedFor = "judged.for"
 
+// planFrom is what a waiting plan was made from: the place of its study, then
+// what was judged. What is studied or judged after it is not its own.
+const planFrom = "plan.from"
+
+const noStudy = "none"
+
+// notePlanFrom keeps it as the plan is sent. The open plan's own correction
+// takes nothing from something new.
+func (m *model) notePlanFrom() error {
+	place := noStudy
+	if _, _, _, open := m.openPlan(); !open || !m.working && m.ownStart() {
+		place = cmp.Or(m.beginText(studyPlace), noStudy)
+	}
+	return writeState(m.beginPath(planFrom), []byte(place+"\n"+m.beginText("judged.json")), false)
+}
+
+// planMadeFrom reads it. A plan an earlier version left waiting has none: it is of
+// what stands now.
+func (m *model) planMadeFrom() (place, judged string) {
+	if !fileReadable(m.beginPath(planFrom)) {
+		return m.beginText(studyPlace), m.beginText("judged.json")
+	}
+	place, judged, _ = strings.Cut(m.beginText(planFrom), "\n")
+	return strings.TrimPrefix(place, noStudy), judged
+}
+
 // factsGone is whether what was judged for this chat's first plan is no longer
 // there: another chat drafted one since, or dropped it.
 func (m *model) factsGone() bool {

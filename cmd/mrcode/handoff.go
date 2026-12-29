@@ -94,7 +94,7 @@ func (m *model) importHandoff(path string) (string, error) {
 		return "", errors.New("the imported plan differs from this project's open plan; finish or /unlock the open plan first")
 	}
 	if record.Blueprint != "" && !open {
-		if _, err := m.lockPlan([]byte(record.Blueprint)); err != nil {
+		if _, err := m.lockPlan([]byte(record.Blueprint), ""); err != nil {
 			return "", err
 		}
 	}

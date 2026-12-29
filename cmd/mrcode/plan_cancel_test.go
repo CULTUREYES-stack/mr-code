@@ -50,6 +50,11 @@ func TestPlanCancelThrowsAwayWhatWaits(t *testing.T) {
 		t.Fatalf("notice = %q %q", b.title, b.body)
 	}
 
+	// The choice for the closed study goes with the next one.
+	m.runCommand("/plan cancel")
+	if m.beginText("study.md") != "" || !strings.Contains(m.blocks[len(m.blocks)-1].body, "the choice of a plan") {
+		t.Fatal(m.blocks[len(m.blocks)-1].body)
+	}
 	// Nothing left: it says so and changes nothing.
 	n := len(m.messages)
 	m.runCommand("/plan cancel")

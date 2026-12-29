@@ -519,6 +519,10 @@ func (e *editorLink) prompt(l acpLine) {
 		}
 		switch ask.Kind {
 		case "question":
+			if name, _, _ := strings.Cut(strings.TrimPrefix(text, "/"), " "); strings.HasPrefix(text, "/") && slices.ContainsFunc(slashCommands, func(c slashCommand) bool { return c.Name == name }) {
+				e.answer(ask.ID, "key:esc", "") // a command, not an answer
+				break
+			}
 			if number >= 1 && number <= len(ask.Options) {
 				text = strings.TrimSpace(ask.Options[number-1].Value + " " + words)
 			}

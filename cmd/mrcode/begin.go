@@ -198,11 +198,11 @@ func (c specCard) waits() string {
 // aside. The one of the work before is kept apart from it.
 const replacedDesign = "design.replaced.md"
 
-// clearBegin files the design of the work that closed: the next one grows from
-// it. A study that belongs to no plan yet stays, for a build of its own.
-func (m *model) clearBegin() error {
+// clearBegin files the design of the work that closed beside its blueprint in
+// dir. A study that belongs to no plan yet stays, for a build of its own.
+func (m *model) clearBegin(dir string) error {
 	if m.beginText("design.md") != "" {
-		if err := os.Rename(m.beginPath("design.md"), m.beginPath("design.before.md")); err != nil {
+		if err := os.Rename(m.beginPath("design.md"), filepath.Join(dir, "design.md")); err != nil {
 			return err
 		}
 	}
@@ -217,12 +217,12 @@ func (m *model) clearBegin() error {
 
 // outlives are the files of the start that belong to the project, not to one
 // piece of work.
-var outlives = []string{"kind", "kind.by", "kind.why", "study.before.md", "design.before.md", "plan.before", closingFile}
+var outlives = []string{"kind", "kind.by", "kind.why", "study.before.md", "plan.before", closingFile}
 
 // unplanned are the files of something new, from its judgement to the choice of
 // its plan. Approving a plan clears them, so beside an open plan they are never
 // that plan's own.
-var unplanned = []string{"judged.json", "size", "talk", "ran.json", "study.draft.md", "study.why", "study.md", studyPlace, chosenFile, chooseQuestionFile, "skipped", "advised", "read.study", "rounds.study", "noted.study", "unread.study"}
+var unplanned = []string{"judged.json", "size", "talk", "ran.json", "study.draft.md", "study.why", "study.md", studyPlace, chosenFile, chooseQuestionFile, "skipped", cancelled, "advised", "read.study", "rounds.study", "noted.study", "unread.study"}
 
 // emptyBegin removes everything kept for the work at hand but these.
 func (m *model) emptyBegin(but ...string) error {
@@ -308,6 +308,15 @@ func (m *model) fileStudy(text string) (string, error) {
 	}
 }
 
+// keepStudy gives an approved study its document and notes where it is. With
+// none written, the study is closed all the same.
+func (m *model) keepStudy(text string) (place string, failed, err error) {
+	if place, failed = m.fileStudy(text); failed != nil {
+		place = notInProject
+	}
+	return place, failed, writeState(m.beginPath(studyPlace), []byte(place), false)
+}
+
 // studySlug is a short file name from what the study is about.
 func studySlug(text string) string {
 	about := studyParts(text, beginParts["study"].sections)["What you want"]
@@ -342,10 +351,6 @@ func (m *model) beginPart(kind string) string {
 	}
 	if text := m.beginText(replacedDesign); kind == "design" && text != "" {
 		return "\n\nThe design approved before the study\n- Correct what the study changes.\n\n" + text
-	}
-	text := m.beginText(kind + ".before.md")
-	if text != "" && m.beginStage() != "" {
-		return fmt.Sprintf("\n\nThe %s of the work before this\n- Build the next one on it and correct what changed.\n\n%s", name, text)
 	}
 	return ""
 }
@@ -473,8 +478,22 @@ func (m *model) correcting() bool {
 	return held
 }
 
+// cancelled marks a closed study whose plan the owner cancelled: only their
+// choice takes it into another one.
+const cancelled = "cancelled"
+
+// leaveStudy ends the way from a closed study to a plan. Its document stays.
+func (m *model) leaveStudy() error {
+	return errors.Join(m.fileOldStudy(), removeState(m.beginPath(studyPlace), m.beginPath(cancelled)))
+}
+
 // setSkipped is the owner's leave to go without a study or a design.
 func (m *model) setSkipped(why string) error {
+	if fileReadable(m.beginPath(cancelled)) {
+		if err := m.leaveStudy(); err != nil {
+			return err
+		}
+	}
 	return errors.Join(writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false), writeState(m.beginPath("skipped"), []byte(why), false))
 }
 
@@ -491,6 +510,7 @@ func (m *model) choose(kind string) (string, error) {
 		return "", err
 	}
 	_ = os.Remove(m.beginPath(chooseQuestionFile))
+	_ = os.Remove(m.beginPath(cancelled))
 	_, _, _, open := m.openPlan()
 	switch {
 	case open:
@@ -541,7 +561,7 @@ func (m *model) finishClosing() error {
 			return err
 		}
 	}
-	if err := m.clearBegin(); err != nil {
+	if err := m.clearBegin(dir); err != nil {
 		return err
 	}
 	// Its name tells a later plan for the same product from new work.
@@ -557,7 +577,7 @@ func (m *model) finishClosing() error {
 }
 
 // planFacts are what the card of a waiting plan shows beside it.
-var planFacts = []string{"why", judgedFor, planSize, "change.json", "straight", "approved-data"}
+var planFacts = []string{"why", judgedFor, planFrom, planSize, "change.json", "straight", "approved-data"}
 
 // planKinds are their names on the owner's card, in the order they are shown.
 var planKinds = []struct{ kind, label string }{
@@ -991,7 +1011,7 @@ const straightAction = "Skip the study"
 // own: it builds on the approved one.
 func (m *model) builtOn(body string, plan spec.Spec) string {
 	if name := planName(body, plan); name == m.beginText("plan.before") && m.beginText("study.before.md") != "" {
-		return "More work on \"" + name + "\", built on its approved study and design"
+		return "More work on \"" + name + "\", which was studied before"
 	}
 	return ""
 }
@@ -1116,19 +1136,18 @@ func (m *model) approveBegin() tea.Cmd {
 	said, next := "Saved. Next: the plan.", "The owner approved the map and design. The plan that builds all of it comes next (propose_plan)."+namesToPlan(string(card.blueprint))
 	if card.Kind == "study" {
 		said, next = "Next: which plan it needs.", "The owner approved the study, and it is closed. Next, apart from it: propose which plan it needs (choose_plan)."
-		if place, err := m.fileStudy(string(card.blueprint)); err != nil {
-			said = "Its document could not be written in the project: " + err.Error() + "\n/plan study shows it. " + said
-			if err := writeState(m.beginPath(studyPlace), []byte(notInProject), false); err != nil {
-				return fail(err)
-			}
-		} else if err := writeState(m.beginPath(studyPlace), []byte(place), false); err != nil {
+		place, failed, err := m.keepStudy(string(card.blueprint))
+		if err != nil {
 			return fail(err)
+		}
+		if failed != nil {
+			said = "Its document could not be written in the project: " + failed.Error() + "\n/plan study shows it. " + said
 		} else {
 			said = "Kept as a document of the project: " + place + ". " + said
 		}
 		// The next study has a talk of its own, and the early points were about
 		// the one before.
-		for _, name := range []string{chooseQuestionFile, "talk", "views.md", "read.study", chosenFile, "skipped"} {
+		for _, name := range []string{chooseQuestionFile, "talk", "views.md", "read.study", chosenFile, "skipped", cancelled} {
 			if err := removeState(m.beginPath(name)); err != nil {
 				return fail(err)
 			}
@@ -1157,7 +1176,7 @@ const changedIdea = "\n- It changes who this is for, how it is used or what it d
 // "design" and "plan" what was sent for the plan, and "" everything. An open
 // plan stays, and so does a study they closed.
 func (m *model) setAside(what string) error {
-	closed := []string{"study.md", studyPlace}
+	closed := []string{"study.md", studyPlace, cancelled}
 	if what == "study" {
 		m.forgetAdvised("study")
 		for _, name := range unplanned {
@@ -1222,7 +1241,8 @@ func (m *model) asideDone() {
 }
 
 // cancelStart drops the way to a plan: what waits, the choice and, with no plan
-// open, the design. An open plan stays, and so does a closed study. It returns
+// open, the design. An open plan stays, and so does a closed study: another plan
+// can still be chosen for it, until that choice is cancelled too. It returns
 // what the owner reads and what the model is told.
 func (m *model) cancelStart() (string, string) {
 	_, _, _, open := m.openPlan()
@@ -1233,10 +1253,16 @@ func (m *model) cancelStart() (string, string) {
 		}
 		return "Plan", "Nothing waits to be cancelled." + m.studyStays()
 	}
-	if err := m.setAside(""); err != nil {
+	stays, ends := m.studyStays(), m.stageWay() == studiedWay && slices.Equal(gone, []string{choiceLeft})
+	err := m.setAside("")
+	if err == nil && ends {
+		err = m.leaveStudy()
+	} else if err == nil && m.beginText("study.md") != "" {
+		err = writeState(m.beginPath(cancelled), []byte("yes"), false)
+	}
+	if err != nil {
 		return "Plan", err.Error()
 	}
-	stays := m.studyStays()
 	m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner cancelled " + strings.Join(gone, ", ") + ". Do not go back to it or build on it; start from what the owner says next." + stays})
 	said := "Thrown away: " + strings.Join(gone, ", ") + "." + stays + " Say what you want next."
 	if open {
@@ -1247,6 +1273,8 @@ func (m *model) cancelStart() (string, string) {
 	}
 	return "Cancelled", said
 }
+
+const choiceLeft = "the choice of a plan"
 
 // toCancel names what /plan cancel throws away now.
 func (m *model) toCancel() []string {
@@ -1268,6 +1296,8 @@ func (m *model) toCancel() []string {
 	}
 	if name := map[string]string{fullPlanKind: "a full plan", fixPlanKind: "a fix", openPlanKind: "going on without a plan"}[m.beginText(chosenFile)]; name != "" {
 		gone = append(gone, "the choice of "+name)
+	} else if m.chooseQuestionWaiting() != nil {
+		gone = append(gone, choiceLeft)
 	}
 	way := m.newWay()
 	if !open {
@@ -1275,6 +1305,9 @@ func (m *model) toCancel() []string {
 	}
 	if way == judgedWay && m.beginText("study.draft.md") == "" {
 		gone = append(gone, "the study under way")
+	}
+	if len(gone) == 0 && m.stageWay() == studiedWay {
+		gone = append(gone, choiceLeft)
 	}
 	return gone
 }

@@ -835,6 +835,10 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		}
 		return waitApproval(m.approvalQueue)
 	}
+	if a.reply != nil && msg.value == "key:esc" {
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		return cmd
+	}
 	if a.reply != nil {
 		// A question: the typed words, an option's number or its text.
 		answer := strings.TrimSpace(msg.text)

@@ -167,7 +167,7 @@ func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 		if err := writeState(m.beginPath("change.json"), data, false); err != nil {
 			t.Fatal(err)
 		}
-		record, err := m.lockPlan([]byte(workerBlueprint))
+		record, err := m.lockPlan([]byte(workerBlueprint), "")
 		if err != nil || len(record.Allotted) != 2 || record.Change == nil || record.Change.Lasting != change.Lasting {
 			t.Fatalf("%+v %v", record, err)
 		}

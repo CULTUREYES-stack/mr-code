@@ -73,8 +73,8 @@ const replacedReason = "replaced by a newly approved plan"
 
 // lockPlan makes the reviewed text the project's open plan. An open plan with
 // different text is filed first, with its proof, so approving never fails
-// because something was there before.
-func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
+// because something was there before. study is where its own study is, if it had one.
+func (m *model) lockPlan(blueprint []byte, study string) (planRecord, error) {
 	if m.launch {
 		return planRecord{}, errors.New("No project is open yet. Say which project folder this plan is for, and Mr. Code opens it first; the plan is then made and kept inside that project.")
 	}
@@ -83,10 +83,7 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 		return planRecord{}, err
 	}
 	text, _, current, open := m.openPlan()
-	study := current.Study
-	if m.ownStart() {
-		study = cmp.Or(m.beginText(studyPlace), study)
-	}
+	study = cmp.Or(study, current.Study)
 	if open {
 		if text == string(blueprint) {
 			return current, nil

@@ -177,8 +177,8 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	if err := m.closePlan("test"); err != nil {
 		t.Fatal(err)
 	}
-	if m.beginStage() != "study" || !strings.Contains(m.beginNote(), "work before this") {
-		t.Fatalf("the next work should begin anew on the old study: %q", m.beginStage())
+	if m.beginStage() != "study" || m.beginNote() != "" {
+		t.Fatalf("the next work should begin anew, with nothing of the closed one: %q %s", m.beginStage(), m.beginNote())
 	}
 }
 
@@ -500,7 +500,7 @@ func TestMoreWorkOnTheSameProductNeedsNoNewStudy(t *testing.T) {
 		}
 	}
 	got := callTool(t, plan, map[string]any{"plan": sampleDraft, "unknown": []string{}, "can_undo": true, "undo": "git"})
-	if card, _ := m.waitingPlan(); got.IsError || !strings.Contains(card.Straight, "built on its approved study") {
+	if card, _ := m.waitingPlan(); got.IsError || !strings.Contains(card.Straight, "which was studied before") {
 		t.Errorf("the card does not say why there is no new study: %q\n%s", card.Straight, got.Content)
 	}
 }
@@ -808,8 +808,12 @@ func TestAStudyIsADocumentOfItsOwn(t *testing.T) {
 	if m.beginStage() != "choose" || m.beginText("design.md") != "" || !fileReadable(filepath.Join(m.root, filepath.FromSlash(place))) {
 		t.Fatalf("cancelling the plan took the study with it, or left the design: %q", m.beginStage())
 	}
-	if title, said := m.cancelStart(); title != "Plan" || !strings.Contains(said, place) {
-		t.Fatalf("a study is cancelled as if it were a plan: %s %s", title, said)
+	// Once more drops the choice itself; the document still stays.
+	if title, said := m.cancelStart(); title != "Cancelled" || !strings.Contains(said, "the choice of a plan") || !strings.Contains(said, place) || !fileReadable(filepath.Join(m.root, filepath.FromSlash(place))) {
+		t.Fatalf("%s %s", title, said)
+	}
+	if title, _ := m.cancelStart(); title != "Plan" || m.beginStage() != "study" {
+		t.Fatalf("the choice still waits after it was cancelled: %q", m.beginStage())
 	}
 	// Something else is judged: the closed study says nothing about it.
 	judged(t, m)
@@ -864,8 +868,9 @@ func TestSomethingNewOutlivesTheProvenPlan(t *testing.T) {
 	if m.beginStage() != "choose" || m.beginText("study.md") != strings.TrimSpace(sampleStudy) || m.beginText("design.md") != "" {
 		t.Fatalf("the study was lost with the plan, or its design hangs on: %q", m.beginStage())
 	}
-	if !strings.Contains(m.beginText("design.before.md"), "K9") {
-		t.Fatal("the finished plan's design was not kept as the one before")
+	filed, _ := filepath.Glob(filepath.Join(m.stateDir, "closed", "*", "design.md"))
+	if len(filed) != 1 || strings.Contains(m.beginNote(), "K9") {
+		t.Fatalf("the finished plan's design was not filed with it, or still follows: %v", filed)
 	}
 }
 
@@ -1053,7 +1058,7 @@ func TestACloseCutShortIsFinished(t *testing.T) {
 			errs = append(errs, os.Remove(m.blueprintPath()), removeState(m.planPath()))
 		}
 		if step > 1 {
-			errs = append(errs, m.clearBegin())
+			errs = append(errs, m.clearBegin(t.TempDir()))
 		}
 		if err := errors.Join(errs...); err != nil {
 			t.Fatal(err)
@@ -1072,25 +1077,24 @@ func TestACloseCutShortIsFinished(t *testing.T) {
 	}
 }
 
-// A design a later study put aside keeps its own name: it is not the design of
-// the work before.
-func TestAReplacedDesignIsNotTheWorkBefore(t *testing.T) {
+// A design a later study put aside is what the next one corrects.
+func TestAReplacedDesignIsCorrected(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.setProjectKind("app", "owner", "")
-	if err := errors.Join(m.saveSession(nil), writeState(m.beginPath("design.before.md"), []byte("the work before"), false)); err != nil {
+	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
 	judged(t, m)
 	yes(t, m, "study", sampleStudy)
 	yes(t, m, "design", sampleDesign)
 	yes(t, m, "study", sampleStudy+"\nmore")
-	if m.lastPiece("design", "") != strings.TrimSpace(sampleDesign) || m.beginText("design.before.md") != "the work before" {
-		t.Fatal("a change to the replaced design has nothing to start from, or it took the place of the work before")
+	if m.lastPiece("design", "") != strings.TrimSpace(sampleDesign) {
+		t.Fatal("a change to the replaced design has nothing to start from")
 	}
 	if _, err := m.choose(fullPlanKind); err != nil {
 		t.Fatal(err)
 	}
-	if note := m.beginNote(); !strings.Contains(note, "The design approved before the study") || strings.Contains(note, "design of the work before") {
+	if note := m.beginNote(); !strings.Contains(note, "The design approved before the study") {
 		t.Fatalf("Main is told the work's own design is another's: %s", note)
 	}
 	yes(t, m, "design", sampleDesign)
@@ -1295,7 +1299,7 @@ func TestThereIsAWayOutOfEachStart(t *testing.T) {
 func TestAFailedCloseNeverReachesTheNextPlan(t *testing.T) {
 	answer := fullPlanKind
 	m := besideOpen(t, &answer)
-	blocked := filepath.Join(m.beginPath("design.before.md"), "x")
+	blocked := filepath.Join(m.beginPath("held"), "x")
 	if err := writeState(blocked, []byte("x"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -1345,5 +1349,101 @@ func TestTwoChatsNeverShareAPlansFacts(t *testing.T) {
 	}
 	if _, _, record, _ := m.openPlan(); record.SizeFacts != "" {
 		t.Fatalf("the other chat's facts are recorded: %q", record.SizeFacts)
+	}
+}
+
+// A plan is approved with the study it was made from. Another idea studied
+// meanwhile stays where it is, to be chosen for.
+func TestAPlanTakesOnlyItsOwnStudy(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		m, _ := workerModel(t, "")
+		if err := m.saveSession(nil); err != nil {
+			t.Fatal(err)
+		}
+		m.setProjectKind("app", "owner", "")
+		own := ""
+		if first {
+			judged(t, m)
+			yes(t, m, "study", sampleStudy)
+			own = m.beginText(studyPlace)
+		}
+		chose(t, m, fullPlanKind)
+		plan := fullPlan(twoTasks)
+		if err := errors.Join(m.showJudged(t.Context(), plan, "", changeSize{Size: "large"}, nil), m.keepDraft(plan)); err != nil {
+			t.Fatal(err)
+		}
+		judged(t, m)
+		yes(t, m, "study", sampleStudy+"\nanother")
+		other := m.beginText(studyPlace)
+		if err := m.approveSpec([]byte(plan)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, record, _ := m.openPlan(); record.Study != own || other == own {
+			t.Errorf("the plan has %q, not its own %q", record.Study, own)
+		}
+		if m.beginStage() != "choose" || m.beginText(studyPlace) != other || !strings.HasSuffix(m.beginText("study.md"), "another") {
+			t.Errorf("the other idea was lost: %q %q", m.beginStage(), m.beginText(studyPlace))
+		}
+	}
+}
+
+// After the owner cancelled, a plan they skip to is not made from that study.
+func TestACancelledStudyGoesIntoNoOtherPlan(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	chose(t, m, fullPlanKind)
+	m.cancelStart()
+	m.runTaskCommand("plan", "/plan skip")
+	plan := fullPlan(twoTasks)
+	if err := errors.Join(m.showJudged(t.Context(), plan, "", changeSize{Size: "large"}, nil), m.keepDraft(plan), m.approveSpec([]byte(plan))); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, record, open := m.openPlan(); !open || record.Study != "" {
+		t.Fatalf("another plan carries the cancelled one's study: %q", record.Study)
+	}
+}
+
+// A study 1.7.0 closed gets its document before any plan is approved on it.
+func TestAnEarlierVersionsStudyIsKept(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if err := errors.Join(m.saveSession(nil), writeState(m.beginPath("study.md"), []byte(sampleStudy), false), writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false), m.keepDraft(fullPlan(twoTasks))); err != nil {
+		t.Fatal(err)
+	}
+	m.restoreSessionPlan()
+	if err := m.approveSpec([]byte(fullPlan(twoTasks))); err != nil {
+		t.Fatal(err)
+	}
+	_, _, record, _ := m.openPlan()
+	if kept, err := os.ReadFile(filepath.Join(m.root, filepath.FromSlash(record.Study))); err != nil || strings.TrimSpace(string(kept)) != strings.TrimSpace(sampleStudy) {
+		t.Fatalf("%q: %v", record.Study, err)
+	}
+	// Reopened with a change waiting, its card counts what is built.
+	if err := m.keepDraft(strings.Replace(fullPlan(twoTasks), "scope: ", "scope: now ", 1)); err != nil {
+		t.Fatal(err)
+	}
+	m.board = taskBoard{}
+	m.restoreSessionPlan()
+	if m.specCard == nil || strings.Contains(m.specCard.Replaces, "0/0") {
+		t.Fatalf("%+v", m.specCard)
+	}
+}
+
+// The saved question goes with the choice: nothing asks it again.
+func TestCancelTakesTheSavedQuestion(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	data, _ := json.Marshal(chooseQuestion{Question: "Which plan?", Options: []string{"Full plan"}})
+	if err := writeState(m.beginPath(chooseQuestionFile), data, false); err != nil {
+		t.Fatal(err)
+	}
+	if title, said := m.cancelStart(); title != "Cancelled" || !strings.Contains(said, choiceLeft) || m.chooseQuestionWaiting() != nil || m.beginStage() == "choose" {
+		t.Fatalf("%s: %s %q", title, said, m.beginStage())
 	}
 }

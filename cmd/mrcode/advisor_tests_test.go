@@ -236,7 +236,7 @@ func TestTheAdvisorsAnswerBeforeTheDesign(t *testing.T) {
 				t.Errorf("%q: %+v", reading, got)
 			}
 		}
-		m.clearBegin()
+		m.clearBegin(t.TempDir())
 		if len(m.viewPoints()) != 0 {
 			t.Error("the next work starts with these views")
 		}

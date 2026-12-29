@@ -651,8 +651,6 @@ func (m *model) forgetTold() {
 // Only the plan ID travels with a conversation. The project owns the approved bytes and proof.
 func (m *model) restoreSessionPlan() {
 	m.resumeClosing()
-	// The open plan's tasks show at once on every resume.
-	defer m.refreshBoard(context.Background())
 	m.sessionPlan, m.board = "", taskBoard{}
 	m.blueprintLocked = m.readSpec().ID != ""
 	m.specCard, m.draftReady, m.specReview, m.approvalOffset = nil, false, false, 0
@@ -661,6 +659,7 @@ func (m *model) restoreSessionPlan() {
 	m.turnStopped, m.transcriptScrolled, m.lastPromptTokens, m.lastCachedPromptTokens = false, false, 0, 0
 	m.forgetTold()
 	m.resetReading()
+	m.refreshBoard(context.Background()) // the open plan's tasks show at once, on its card too
 	if m.sessionPath == "" {
 		return
 	}
@@ -674,10 +673,16 @@ func (m *model) restoreSessionPlan() {
 	}
 }
 
-// settleOld clears the start of a plan 1.7.0 opened: its study and choice still
+// settleOld gives a study 1.7.0 closed its document, and clears the start of a plan it opened: its study and choice still
 // stand there as if they were for something new. A study closed after the plan
 // was approved is for something new, and stays.
 func (m *model) settleOld() error {
+	text := m.beginText("study.md")
+	if text != "" && m.beginText(studyPlace) == "" {
+		if _, _, err := m.keepStudy(text); err != nil {
+			return err
+		}
+	}
 	_, _, record, open := m.openPlan()
 	if !open || record.Settled {
 		return nil
@@ -693,10 +698,8 @@ func (m *model) settleOld() error {
 	case later("study.md"):
 		err = removeState(m.beginPath(chosenFile), m.beginPath("skipped"))
 	default:
-		if text := m.beginText("study.md"); text != "" && record.Study == "" {
-			if record.Study, err = m.fileStudy(text); err != nil {
-				record.Study = notInProject
-			}
+		if text != "" && record.Study == "" {
+			record.Study = m.beginText(studyPlace)
 		}
 		err = m.settleStart(m.beginText("study.draft.md") != "" || later("judged.json"))
 	}
@@ -715,7 +718,8 @@ func (m *model) settleOld() error {
 // is at it.
 func (m *model) resumeClosing() {
 	_, _, record, open := m.openPlan()
-	if m.launch || m.beginText(closingFile) == "" && (!open || record.Settled) {
+	undocumented := m.beginText("study.md") != "" && m.beginText(studyPlace) == ""
+	if m.launch || m.beginText(closingFile) == "" && (!open || record.Settled) && !undocumented {
 		return
 	}
 	guard, err := m.lockWork()

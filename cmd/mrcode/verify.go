@@ -270,7 +270,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 		return broke(err)
 	}
 	m := &model{root: root, stateDir: dir, project: project}
-	if _, err := m.lockPlan([]byte(plan)); err != nil {
+	if _, err := m.lockPlan([]byte(plan), ""); err != nil {
 		return broke(err)
 	}
 	start := callReply("start_work", map[string]string{})
@@ -296,7 +296,7 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if err := os.Remove(file); err != nil {
 		return broke(err)
 	}
-	if _, err := m.lockPlan([]byte(plan)); err != nil {
+	if _, err := m.lockPlan([]byte(plan), ""); err != nil {
 		return broke(err)
 	}
 	claim := textReply("Everything is complete.")
