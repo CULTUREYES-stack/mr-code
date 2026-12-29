@@ -712,37 +712,94 @@ func hideInstallSecrets(text string) string {
 	return text
 }
 
-// removeSharedMCP takes a server out of the owner's list, with its kept keys,
-// and each project's copy, so it starts nowhere; one defined in a project's
-// own config stays that project's.
-func removeSharedMCP(name string) error {
-	if !mcpAlias.MatchString(name) {
-		return errors.New("no server named " + name)
+// settingsDirs is where each project, and the home folder, keeps its settings.
+func settingsDirs() []string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return nil
 	}
-	was := sharedMCP()[name]
-	err := changeMCPFile(name, nil)
-	config, _ := os.UserConfigDir()
 	boxes, _ := filepath.Glob(filepath.Join(config, "mrcode", "projects", "*"))
-	for _, box := range append(boxes, filepath.Join(config, "mrcode", "launch")) {
-		copyPath := filepath.Join(box, "mcps", name+".json")
-		data, readErr := os.ReadFile(copyPath)
-		if readErr != nil {
+	return append(boxes, filepath.Join(config, "mrcode", "launch"))
+}
+
+// mcpCopies are the projects' copies of a server in the owner's list. One
+// defined in a project's own config is that project's, so only here counts.
+func mcpCopies(name, here string) []string {
+	var copies []string
+	for _, box := range settingsDirs() {
+		path := filepath.Join(box, "mcps", name+".json")
+		data, err := os.ReadFile(path)
+		if err != nil {
 			continue
 		}
 		var copied mcpProfile
 		folder, _ := os.ReadFile(filepath.Join(box, "folder"))
-		if json.Unmarshal(data, &copied) == nil && copied.Source != "" && len(folder) > 0 && inside(string(folder), copied.Source) {
+		if path != here && json.Unmarshal(data, &copied) == nil && copied.Source != "" && len(folder) > 0 && inside(string(folder), copied.Source) {
 			continue
 		}
-		if removeErr := os.Remove(copyPath); removeErr == nil && errors.Is(err, os.ErrNotExist) {
-			err = nil
+		copies = append(copies, path)
+	}
+	return copies
+}
+
+// forgetUnused takes the sign-ins to an address off this computer, unless a
+// server that stays signs in there too.
+func forgetUnused(address, leaving string, copies []string) error {
+	if address == "" {
+		return nil
+	}
+	there := func(name string, p mcpProfile) bool {
+		at, signs := signInAddress(name, p)
+		return signs && serviceKey(at, mainAccount) == serviceKey(address, mainAccount)
+	}
+	shared := sharedMCP()
+	for name, profile := range shared {
+		if name != leaving && there(name, profile) {
+			return nil
 		}
 	}
-	// Its sign-in goes with it, unless another server in the list uses it.
-	shares := slices.ContainsFunc(slices.Collect(maps.Values(sharedMCP())), func(other mcpProfile) bool { return sameServer(other, was) })
-	if login := mcpLoginDir(was.URL); err == nil && was.URL != "" && login != "" && !shares {
-		for _, account := range slices.Backward(mcpAccounts(was.URL)) { // main last: it holds the names
-			forgetLogin(mcpAccountDir(was.URL, account))
+	for _, box := range settingsDirs() {
+		files, _ := filepath.Glob(filepath.Join(box, "mcps", "*.json"))
+		for _, file := range files {
+			name := strings.TrimSuffix(filepath.Base(file), ".json")
+			if listed, ok := shared[name]; slices.Contains(copies, file) || ok && name != leaving && listed.Source == "" {
+				continue // it goes, or the owner's list says where it is now
+			}
+			var profile mcpProfile
+			if data, err := os.ReadFile(file); err == nil && json.Unmarshal(data, &profile) == nil && there(name, profile) {
+				return nil
+			}
+		}
+	}
+	return forgetService(address)
+}
+
+// removeSharedMCP takes a server out of the owner's list, with its kept keys
+// and sign-ins, and each project's copy, so it starts nowhere. here is the
+// copy of the project it is removed in, if any.
+func removeSharedMCP(name, here string) error {
+	if !mcpAlias.MatchString(name) {
+		return errors.New("no server named " + name)
+	}
+	copies := mcpCopies(name, here)
+	was, _ := listedMCP(name)
+	profiles := []mcpProfile{was}
+	for _, path := range copies {
+		var copied mcpProfile
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &copied) == nil {
+			profiles = append(profiles, copied)
+		}
+	}
+	for _, profile := range profiles {
+		address, _ := signInAddress(name, profile)
+		if err := forgetUnused(address, name, copies); err != nil {
+			return errors.New(name + " stays in your list: its sign-in could not be taken off this computer. " + err.Error())
+		}
+	}
+	err := changeMCPFile(name, nil)
+	for _, path := range copies {
+		if removeErr := os.Remove(path); removeErr == nil && errors.Is(err, os.ErrNotExist) {
+			err = nil
 		}
 	}
 	if keptMCPKeys(name) != nil {
@@ -785,7 +842,7 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 		if len(args) != 2 {
 			return "", errors.New("mrcode mcp remove <name>")
 		}
-		if err := removeSharedMCP(args[1]); err != nil {
+		if err := removeSharedMCP(args[1], ""); err != nil {
 			return "", err
 		}
 		return args[1] + " removed from Mr. Code's list.", nil

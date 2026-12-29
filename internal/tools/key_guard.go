@@ -594,5 +594,5 @@ func (h *heldSecrets) hideKept(text string) string {
 
 // count changes with every key learned or setting switched. h.mu is held.
 func (h *heldSecrets) count() string {
-	return fmt.Sprint(h.values, h.private, HideFoundKeys)
+	return fmt.Sprint(h.values, h.private, len(h.signIns), HideFoundKeys)
 }

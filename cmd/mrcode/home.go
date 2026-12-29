@@ -221,7 +221,26 @@ func sharedMCP() map[string]mcpProfile {
 	return out
 }
 
+// listedMCP is one server of the owner's list, also one switched off in it.
+func listedMCP(name string) (mcpProfile, bool) {
+	mcpFileLock.Lock()
+	defer mcpFileLock.Unlock()
+	_, servers, _ := readMCPFile()
+	var entry mcpConfigEntry
+	if json.Unmarshal(servers[name], &entry) != nil {
+		return mcpProfile{}, false
+	}
+	return entry.profile()
+}
+
 func saveSharedMCP(name string, profile mcpProfile) error {
+	// A new address leaves no sign-in to the old one behind.
+	if old, ok := listedMCP(name); ok && strings.TrimRight(old.URL, "/") != strings.TrimRight(profile.URL, "/") {
+		address, _ := signInAddress(name, old)
+		if err := forgetUnused(address, name, mcpCopies(name, "")); err != nil {
+			return errors.New("the sign-in to its old address could not be taken off this computer: " + err.Error())
+		}
+	}
 	entry := fileEntry(profile)
 	return changeMCPFile(name, &entry)
 }

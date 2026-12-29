@@ -1210,6 +1210,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.mcpFailed = make(map[string]string)
 		}
 		if msg.err != nil {
+			msg.err = errors.New(m.project.Hide(msg.err.Error()))
 			m.mcpFailed[msg.name] = msg.err.Error()
 			if msg.quiet && !msg.guest {
 				return m, nil

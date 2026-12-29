@@ -32,6 +32,8 @@ type heldSecrets struct {
 	// names; inFiles are found keys its other files already hold.
 	private map[string]string
 	inFiles map[string]bool
+	// signIns are the tokens of connected services. Nobody uses them by name.
+	signIns map[string]bool
 	// settings are the environment files' other values. Any may be a login
 	// no name gives away, so what a command prints shows them by name.
 	settings map[string]string
@@ -152,6 +154,9 @@ func (h *heldSecrets) hide(text string) string {
 		for name, value := range h.private {
 			all = append(all, held{name, value})
 		}
+	}
+	for value := range h.signIns {
+		all = append(all, held{"SIGN_IN", value})
 	}
 	// The longest first, so a key inside another is never cut in half.
 	sort.Slice(all, func(i, j int) bool {
@@ -379,6 +384,19 @@ func (p *Project) guardTool(inner agent.Tool) agent.Tool {
 		}
 		return result, err
 	}}
+}
+
+// HideSignIn holds a service's token, so no text shows it.
+func (p *Project) HideSignIn(token string) {
+	if p == nil || len(token) < minSecret {
+		return
+	}
+	p.secrets.mu.Lock()
+	defer p.secrets.mu.Unlock()
+	if p.secrets.signIns == nil {
+		p.secrets.signIns = map[string]bool{}
+	}
+	p.secrets.signIns[token] = true
 }
 
 // Hide cuts held and found keys out of a text, as every tool result is.

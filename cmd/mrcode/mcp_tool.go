@@ -205,6 +205,7 @@ func (m *model) serversToolOf(approve askFunc) agent.Tool {
 				if len(profile.Command) != 0 {
 					detail += "\nIt " + profile.where()
 				}
+				detail += m.signsInAs(in.Name, profile)
 				ok, err := approve(ctx, "MCP · "+in.Name+" · connect server", detail)
 				if err != nil {
 					return agent.ToolResult{}, err
@@ -237,6 +238,7 @@ func (m *model) serversToolOf(approve askFunc) agent.Tool {
 				if len(profile.Env) != 0 {
 					detail += "\nWith settings: " + visible(strings.Join(slices.Sorted(maps.Keys(profile.Env)), ", "))
 				}
+				detail += m.signsInAs(name, profile)
 				if replaced := replaces(name, profile); replaced != "" {
 					detail += "\n" + replaced
 				}

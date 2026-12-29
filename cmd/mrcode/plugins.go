@@ -715,18 +715,11 @@ func (m *model) dropPluginServers(plugins ...installedPlugin) {
 		if profile.Source == "" || !slices.ContainsFunc(plugins, func(p installedPlugin) bool { return inside(p.Path, profile.Source) }) {
 			continue
 		}
-		if err := removeSharedMCP(name); err != nil {
+		if err := removeSharedMCP(name, ""); err != nil {
 			m.addBlock("notice", "Plugins", name+" stays in your server list: "+err.Error())
 		}
-		if server, ok := m.mcpClients[name]; ok {
-			delete(m.mcpClients, name)
-			for qualified := range server.labels {
-				delete(m.mcpLabels, qualified)
-			}
-			m.shareConnected()
-			if server.session != nil {
-				go server.session.Close()
-			}
+		if closes := m.dropServer(name); closes != nil {
+			go closes()
 		}
 	}
 }

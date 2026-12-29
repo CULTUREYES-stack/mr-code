@@ -186,7 +186,7 @@ func TestWhat13KeptComesInOnce(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(pluginsDir(pluginConfigDir()), "plugins.json")); err != nil {
 		t.Fatal("the plugins are not reached from Mr. Code's folder")
 	}
-	if err := removeSharedMCP("old"); err != nil {
+	if err := removeSharedMCP("old", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(mcpFile()); err != nil {

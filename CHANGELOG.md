@@ -50,6 +50,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - An older copy of a study, design or plan no longer goes along once a newer whole one was sent.
 - **The screen names the one who is really speaking and working.** An advisor or Coder at work in the background no longer takes Main's place in the header, on Main's words, or in "No response from".
 - A long check output reaches Main as its start and end, with more of it in a file (`check_output_kb`).
+- Removing a connected service, or giving it a new address, takes its sign-in off this computer in every case. When the credential store refuses, you are told, and it stays listed.
+- The tokens of your sign-ins never show in the chat, also when a service sends one back.
+- A sign-in page opens only at a secure web address, and Mr. Code names the site.
+- A service that is down for a moment no longer asks you to sign in again, and two windows share one renewal.
 
 ## 1.7.0
 
