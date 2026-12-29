@@ -300,8 +300,8 @@ func TestAMendingPlanAtTheEndWaitsForTheOwner(t *testing.T) {
 	}
 }
 
-// Each requirement is tried on its own: one easy try does not close a plan
-// that promised more, and a task's own check is no try.
+// A try for one requirement does not close a plan that promised more, and a
+// task's own check is no try. One run of the whole work answers for all.
 func TestEveryRequirementIsTried(t *testing.T) {
 	m, _, _ := noteDone(t)
 	plan := strings.Replace(fullPlan(oneNote), "\n## Design", "\n- **R2** It never says hello.\n  - WHEN it is read THEN hello is not there.\n\n## Design", 1)
@@ -318,7 +318,7 @@ func TestEveryRequirementIsTried(t *testing.T) {
 		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "try", Name: tryTool, Arguments: args}}}}
 	}
 	first := try("R1", "git grep --no-index -q corrected a.txt")
-	closed, why, _ := workToTheEnd(t, m, first, try("R2", "git grep --no-index -q corrected a.txt"), try("R2", "git hash-object a.txt"), try("", "git grep --no-index -q . a.txt"), says("Done."), says("Done."), says("Done."), says("Done."))
+	closed, why, _ := workToTheEnd(t, m, first, try("R2", "git grep --no-index -q corrected a.txt"), try("R2", "git hash-object a.txt"), try("R9", "git grep --no-index -q . a.txt"), says("Done."), says("Done."), says("Done."), says("Done."))
 	if closed || !strings.Contains(why, "nobody has tried to break R2") {
 		t.Fatalf("closed %t, %q", closed, why)
 	}
@@ -529,5 +529,53 @@ func TestARepairIsJudgedByWhatTheWorkDoes(t *testing.T) {
 		if gap, _ := m.reviewEvidence(plan, m.project.Workspace(t.Context())); (gap != "") != broke {
 			t.Errorf("%q leaves %q", text, gap)
 		}
+	}
+}
+
+// One run of the whole work, with the advisors' tests in the same go, answers
+// for every requirement, and says all that broke.
+func TestOneRunTriesTheWholeWork(t *testing.T) {
+	for name, points := range map[string]string{"alone": "", "with the advisors' tests": "A1, A2"} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := noteDone(t)
+			plan := strings.Replace(fullPlan(oneNote), "\n## Design", "\n- **R2** It never says hello.\n  - WHEN it is read THEN hello is not there.\n\n## Design", 1)
+			plan = strings.Replace(plan, "serves: R1", "serves: R1, R2", 1)
+			if err := os.WriteFile(filepath.Join(m.stateDir, "blueprint.md"), []byte(plan), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m.sessionPlan = m.readSpec().ID
+			if passed, out, err := m.checkTask(t.Context(), m.readSpec(), m.readSpec().Tasks[0], "mrcode"); err != nil || !passed {
+				t.Fatalf("%s %v", out, err)
+			}
+			now := m.project.Workspace(t.Context())
+			if points != "" {
+				review := "OPEN: R1 the word is there.\nTEST: git grep --no-index -q corrected a.txt\nOPEN: R2 no hello.\nTEST: git grep --no-index -q marhaba a.txt\n"
+				if err := writeState(m.reviewPath(m.readSpec().ID, now), []byte(review), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args, _ := json.Marshal(map[string]string{"mistake": "The note end to end.", "command": "git grep --no-index -c corr a.txt", "points": points})
+			whole := []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "try", Name: tryTool, Arguments: args}}}}
+			closed, why, p := workToTheEnd(t, m, whole, says("Done."), says("Done."), says("Done."))
+			if closed != (points == "") {
+				t.Fatalf("closed %t: %s", closed, why)
+			}
+			if points == "" {
+				return
+			}
+			var heard strings.Builder
+			for _, message := range p.last.Messages {
+				heard.WriteString(message.Content + "\n")
+			}
+			for _, want := range []string{"It held", "A1: ", "A2: ", "It broke"} {
+				if !strings.Contains(heard.String(), want) {
+					t.Fatalf("%q is missing:\n%s", want, heard.String())
+				}
+			}
+			_, details := m.reviewEvidence(m.readSpec(), now)
+			if !strings.Contains(details, "The whole work · held: The note end to end.") || strings.Contains(details, "not tried yet") {
+				t.Fatal(details)
+			}
+		})
 	}
 }

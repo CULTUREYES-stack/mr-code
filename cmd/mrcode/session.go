@@ -941,6 +941,9 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		"\n- Tests run the real code. None is weakened, skipped, deleted or faked to pass." +
 		"\n- A failing test stays until the code is right or the owner decides." +
 		"\n- What you do not know, you say."
+	note += "\n\nTake it whole" +
+		"\n- Ask in one step for every file, part and search you need: batch_read, and several calls together. Not piece by piece with grep, sed or cat." +
+		"\n- Commands that belong together are one command. What was read and has not changed is not read again."
 	note += m.aboutMrCode()
 	if j != nil {
 		note += lockedNote(j.blueprint)

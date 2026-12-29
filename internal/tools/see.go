@@ -55,6 +55,8 @@ type tab struct {
 	session string
 	// reported is what went wrong in the page, as its console says it.
 	reported []string
+	// pictures are the screens a walk stopped at on its way.
+	pictures [][]byte
 	// careful answers a website's question with no, as nobody chose yes; agree
 	// answers the next one with yes. boxed is a question answered with no.
 	careful, agree bool
@@ -571,6 +573,15 @@ func (t *tab) take(steps []lookStep, before func(left []lookStep) (string, error
 				return did, reason, err
 			}
 		}
+		if step.Do == "picture" {
+			picture, err := t.picture()
+			if err != nil {
+				return did, "", err
+			}
+			t.pictures = append(t.pictures, picture)
+			did++
+			continue
+		}
 		if err := t.do(step); err != nil {
 			if t.ctx.Err() != nil || errors.Is(err, errBrowserGone) {
 				return did, "", err
@@ -587,17 +598,22 @@ func (t *tab) take(steps []lookStep, before func(left []lookStep) (string, error
 	return did, "", nil
 }
 
+// picture is the screen as it is now.
+func (t *tab) picture() ([]byte, error) {
+	var shot struct{ Data string }
+	if err := t.call("Page.captureScreenshot", map[string]any{"format": "png"}, &shot); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(shot.Data)
+}
+
 // report is what the page shows now: its words, its errors and its picture.
 func (p *Project) report(t *tab, name string, did, steps int, stuck string, room int) (agent.ToolResult, error) {
 	var page struct{ Title, Address, Words string }
 	if err := t.run("({title: document.title, address: location.href, words: document.body ? document.body.innerText : ''})", &page); err != nil {
 		return agent.ToolResult{}, err
 	}
-	var shot struct{ Data string }
-	if err := t.call("Page.captureScreenshot", map[string]any{"format": "png"}, &shot); err != nil {
-		return agent.ToolResult{}, err
-	}
-	picture, err := base64.StdEncoding.DecodeString(shot.Data)
+	picture, err := t.picture()
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
@@ -617,6 +633,9 @@ func (p *Project) report(t *tab, name string, did, steps int, stuck string, room
 	} else {
 		out += "\nThe page reported no errors."
 	}
+	for i, earlier := range t.pictures {
+		out += p.keep(&result, earlier, fmt.Sprintf("%d-%s", i+1, name))
+	}
 	out += p.keep(&result, picture, name)
 	words := strings.TrimSpace(page.Words)
 	if len(words) > room {
@@ -635,6 +654,6 @@ func (p *Project) keep(result *agent.ToolResult, picture []byte, name string) st
 	if err != nil {
 		return "\nThe picture could not be kept: " + err.Error()
 	}
-	result.Images = []string{file}
+	result.Images = append(result.Images, file)
 	return "\nPicture: " + file
 }

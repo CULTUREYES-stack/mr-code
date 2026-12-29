@@ -164,3 +164,19 @@ func TestTheOwnerIsShownTheFinishedWork(t *testing.T) {
 		t.Fatalf("%q %s", shown, got.Content)
 	}
 }
+
+// One walk brings a picture of each screen it stops at, and of the last.
+func TestOneWalkPicturesEveryScreen(t *testing.T) {
+	if findBrowser() == "" {
+		t.Skip("no browser here")
+	}
+	p, _ := lookProject(t)
+	page := `<button onclick="document.body.textContent='second'">Next</button>`
+	if err := os.WriteFile(filepath.Join(p.Root, "index.html"), []byte(page), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.look(t.Context(), json.RawMessage(`{"address":"index.html","steps":[{"do":"picture"},{"do":"click","on":"Next"}]}`))
+	if err != nil || got.IsError || len(got.Images) != 2 || !strings.Contains(got.Content, "second") || !strings.Contains(got.Content, "Steps done: 2 of 2") {
+		t.Fatalf("%v %q %s", err, got.Images, got.Content)
+	}
+}

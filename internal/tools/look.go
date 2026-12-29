@@ -59,16 +59,16 @@ func (s lookStep) String() string {
 // uses it, and brings back what a person would see.
 func (p *Project) lookTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
-	return tool("look_at_app", "Open the app being built, use it, and see it: a picture, its words, its errors.\n- A private browser: only this computer's addresses and the project's pages.\n- "+WebsiteBrowser+"\n- start: the command that runs the app. It stops after the look.\n- show: opens it in the owner's browser too, to see the finished work. The app runs by itself: start it with run_command in the background first.\n- Each look begins fresh: put every step before the picture in steps.\n- A phone app: its web version at phone size. Say that a real phone was not seen.", map[string]any{
+	return tool("look_at_app", "Open the app being built, use it, and see it: a picture, its words, its errors.\n- A private browser: only this computer's addresses and the project's pages.\n- "+WebsiteBrowser+"\n- start: the command that runs the app. It stops after the look.\n- show: opens it in the owner's browser too, to see the finished work. The app runs by itself: start it with run_command in the background first.\n- One walk for the whole app: go through all its screens in steps, with a picture step at each. Each look begins fresh; the last screen is always pictured.\n- A phone app: its web version at phone size. Say that a real phone was not seen.", map[string]any{
 		"type": "object", "required": []string{"address"}, "additionalProperties": false,
 		"properties": map[string]any{
 			"address": words("The app's address on this computer (http://localhost:5173/settings), or the path of an HTML file in the project"),
 			"start":   words("The command that starts the app, when it is not running yet"),
 			"show":    map[string]any{"type": "boolean", "description": "Open it for the owner as well"},
 			"size":    map[string]any{"type": "string", "enum": []string{"computer", "phone"}},
-			"steps": map[string]any{"type": "array", "description": "What to do in the app, in order, before the picture", "items": map[string]any{
+			"steps": map[string]any{"type": "array", "description": "What to do in the app, in order", "items": map[string]any{
 				"type": "object", "required": []string{"do"}, "additionalProperties": false, "properties": map[string]any{
-					"do":   map[string]any{"type": "string", "enum": []string{"click", "type", "press", "scroll", "hover", "drag", "wait"}},
+					"do":   map[string]any{"type": "string", "enum": []string{"click", "type", "press", "scroll", "hover", "drag", "wait", "picture"}},
 					"to":   words(dragTo),
 					"on":   words("For click, type, hover and drag: the words on the button, link or field, or a CSS selector. For scroll: what to bring into view; empty goes one screen down"),
 					"text": words("What to type; the key to press (Enter, Tab, Escape); or the seconds to wait"),

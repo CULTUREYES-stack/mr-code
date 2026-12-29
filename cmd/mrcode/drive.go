@@ -584,7 +584,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				return "Not taken as the closing report yet: the advisors have not read these files. They read them now; what they say comes to you."
 			}
 		}
-		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, repair what broke; then report."
+		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Run the whole once with try_to_break, repair what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -1423,19 +1423,20 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if open := m.suggestedTests(ctx, plan); open != "" {
 		note += "\n\nWhat the advisors would test, yours to decide (try_to_break)" +
-			"\n- Nothing of it ran. Its number runs their test; with command, yours in its place; with objection, its author answers you; with leave, it goes without, and the owner sees why." +
+			"\n- Nothing of it ran. The ones you want go in points, in the same run as yours." +
 			"\n- What broke is repaired; the plan stays as it is." + open
 	}
 	live := ""
 	if m.beginText("design.md") != "" {
 		live = ", through the design's live test as a user"
 	}
-	return note + "\n\nTry to break it (try_to_break)" +
-		"\n- One try for each requirement not held yet, at what its check does not cover: what must not happen, wrong or empty input, the second use. One that holds is enough." +
-		"\n- Something private must stay out of what ships: one new example, through the real build." +
-		"\n- The plan closes when tries were made on these files and every one held." +
+	return note + "\n\nTry to break it: one run of the whole (try_to_break)" +
+		"\n- One script, start to end, every requirement in it: the way people use it, wrong or empty input, the second use, what must not happen. Leave out what the checks proved." +
+		"\n- Something private must stay out of what ships: one new example, through the real build, in that same script." +
+		"\n- It broke: repair everything it showed, together. The program runs it again by itself." +
+		"\n- The plan closes when the whole run held on these files." +
 		"\n\nSee it as the owner will" +
-		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, one look at each screen that changed, at the size they use." +
+		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, one walk through all that changed, with a picture step at each, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +
 		"\n- Broken in the code: try_to_break shows it, then repair only that, in the task it belongs to. The plan stays as it is." +
 		"\n- Missing from the plan: add its lines (propose_plan with changes), each task with its check." +

@@ -56,12 +56,16 @@ func (m *model) readTries(planID string) []breakTry {
 }
 
 func (m *model) tryToBreakTool() agent.Tool {
-	return orchestraTool(tryTool, "Try the finished work against one way it could be wrong.\n- mistake: one way it could be wrong, in plain words.\n- requirement: the one it goes against, such as R2, or an advisor's point, such as A1; several at once: A1, A2. An advisor's point alone runs the test as they wrote it.\n- command: fails when that mistake is there, or when the work is not there. It leaves the project's files as they are, and is no task's own check.\n- objection: why an advisor's test is itself wrong. That advisor answers you.\n- leave: why an advisor's point needs no test. The owner sees it; one that broke is theirs to leave.", []string{"mistake?", "requirement?", "command?", "objection?", "leave?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool(tryTool, "Run the whole finished work once, and see everything that breaks.\n- command: one script that goes through all of it from start to end, as people use it and as it can go wrong. It goes on past a failure, names what broke, and fails at the end if anything did. It fails when the work is not there, leaves the project's files as they are, and is no task's own check.\n- mistake: what it goes through and would catch, in one line.\n- points: the advisors' tests to run in the same go, such as A1, A3, as they wrote them.\n- requirement: one advisor's point to settle by itself, such as A1, with one of: command, yours in its place; objection, why their test is wrong, and that advisor answers; leave, why it needs no test. The owner sees it; one that broke is theirs to leave.", []string{"command?", "mistake?", "points?", "requirement?", "objection?", "leave?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
-		var args struct{ Mistake, Requirement, Command, Objection, Leave string }
+		var args struct{ Mistake, Requirement, Command, Points, Objection, Leave string }
 		err := json.Unmarshal(raw, &args)
 		plan := m.readSpec()
-		if several := severalPoints.FindAllString(strings.ToUpper(args.Requirement), -1); len(several) > 1 && strings.TrimSpace(args.Command+args.Objection+args.Leave) == "" && !requirementIn.MatchString(strings.ToUpper(args.Requirement)) {
+		several := advisorIDs.FindAllString(strings.ToUpper(args.Points), -1)
+		if ids := advisorIDs.FindAllString(strings.ToUpper(args.Requirement), -1); len(ids) > 1 {
+			several, args.Requirement = append(several, ids...), ""
+		}
+		if len(several) > 0 && strings.TrimSpace(args.Command) == "" {
 			return m.runPoints(ctx, plan, several)
 		}
 		var point advisorPoint
@@ -121,12 +125,23 @@ func (m *model) tryToBreakTool() agent.Tool {
 			return refuse(putBack)
 		}
 		against := args.Requirement
-		return m.runTry(ctx, plan, breakTry{What: strings.Join(strings.Fields(m.project.Hide(args.Mistake)), " "), For: against}, args.Command, left)
+		now := m.project.Workspace(ctx)
+		result, err := m.runTry(ctx, plan, breakTry{What: strings.Join(strings.Fields(m.project.Hide(args.Mistake)), " "), For: against}, args.Command, left)
+		if err != nil || len(several) == 0 || len(left) > 0 {
+			return result, err
+		}
+		if m.project.Workspace(ctx) != now {
+			result.Content += "\n" + strings.Join(several, ", ") + " did not run."
+			return result, nil
+		}
+		theirTests, err := m.runPoints(ctx, plan, several)
+		theirTests.Content, theirTests.IsError = result.Content+"\n\n"+theirTests.Content, result.IsError || theirTests.IsError
+		return theirTests, err
 	})
 }
 
-// severalPoints finds the advisors' points a try names.
-var severalPoints = regexp.MustCompile(`\bA\d+\b`)
+// advisorIDs finds the advisors' points a try names.
+var advisorIDs = regexp.MustCompile(`\bA\d+\b`)
 
 // runPoints runs the advisors' tests Main names, one after another.
 func (m *model) runPoints(ctx context.Context, plan spec.Spec, ids []string) (agent.ToolResult, error) {
@@ -269,7 +284,7 @@ func (m *model) tryAgain(ctx context.Context, plan spec.Spec) string {
 		if err != nil || !slices.ContainsFunc(m.readTries(plan.ID), func(t breakTry) bool { return same(t) && t.Workspace == now }) {
 			continue // it no longer serves: Main makes another
 		}
-		fmt.Fprintf(&out, "\n- %s: %s\n  %s", cmp.Or(try.For, "the work"), try.What, strings.ReplaceAll(m.shorten(strings.TrimSpace(result.Content), 1<<10), "\n", "\n  "))
+		fmt.Fprintf(&out, "\n- %s: %s\n  %s", cmp.Or(try.For, "the whole work"), try.What, strings.ReplaceAll(m.shorten(strings.TrimSpace(result.Content), 1<<10), "\n", "\n  "))
 		if m.project.Workspace(ctx) != now {
 			break
 		}
@@ -385,9 +400,16 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 	tried, held := map[string][]string{}, map[string]bool{}
 	var broke, missing, open []string
 	points := m.advisorPoints(plan.ID, now)
+	needed := spec.ReadBlueprint(text).Requirements
 	for _, try := range m.readTries(plan.ID) {
 		if try.Workspace != now || now == "" {
 			continue
+		}
+		if try.For == "" { // the whole work was run
+			for _, r := range needed {
+				tried[r.ID] = append(tried[r.ID], "the whole run "+try.verdict())
+				held[r.ID] = held[r.ID] || try.Held
+			}
 		}
 		i := slices.IndexFunc(points, func(p advisorPoint) bool { return p.ID == try.For })
 		if advisorID.MatchString(try.For) && (i < 0 || !try.of(points[i]) || points[i].Decided != "") {
@@ -424,7 +446,10 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 		}
 		fmt.Fprintf(&out, "%s %s · %s\n", id, what, strings.Join(append(shown, tried[id]...), " · "))
 	}
-	for _, r := range spec.ReadBlueprint(text).Requirements {
+	if len(needed) > 0 && len(tried[""]) > 0 {
+		fmt.Fprintf(&out, "The whole work · %s\n", strings.Join(tried[""], " · "))
+	}
+	for _, r := range needed {
 		if !held[r.ID] {
 			missing = append(missing, r.ID)
 		}
@@ -505,7 +530,8 @@ func (m *model) failedWithoutWork(planID string, task spec.Task) bool {
 	return err == nil && json.Unmarshal(data, &last) == nil && len(last.Joined) == 0 && last.Baseline != "" && last.Check == task.Check && last.ExitCode != nil && *last.ExitCode > 0 && !last.Passes
 }
 
-// triedFor says which requirement a try goes against, or why it is no try.
+// triedFor says what a try goes against, "" for the whole work, or why it is no
+// try.
 func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (against, refused string) {
 	same := func(a, b string) bool {
 		return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
@@ -526,8 +552,8 @@ func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (agai
 	} else if against == "" && n == 1 {
 		against = ids[0]
 	}
-	if (n > 0 || against != "") && !slices.Contains(ids, against) {
-		return "", "Name the requirement this try goes against: " + strings.Join(ids, ", ") + "."
+	if against != "" && !slices.Contains(ids, against) {
+		return "", "Leave requirement out to run the whole work, or name one of these this try goes against: " + strings.Join(ids, ", ") + "."
 	}
 	for _, try := range m.readTries(plan.ID) {
 		if try.Workspace != workspace || !same(try.Command, m.project.Hide(command)) {
@@ -539,7 +565,7 @@ func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (agai
 		if advisorID.MatchString(against) {
 			continue // an advisor may write what another or Main tried
 		}
-		return "", "The same command was already tried for " + try.For + ". Another way it could be wrong needs its own command."
+		return "", "The same command was already tried for " + cmp.Or(try.For, "the whole work") + ". Another way it could be wrong needs its own command."
 	}
 	return against, ""
 }
