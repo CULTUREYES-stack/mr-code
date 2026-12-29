@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -321,6 +323,41 @@ func (m *model) turnPhase() string {
 		return "Reconnecting"
 	default:
 		return "Working"
+	}
+}
+
+// memberAtWork is one of the team that was asked and has not answered yet.
+type memberAtWork struct{ role, model string }
+
+// memberEvent keeps who is at work: the header goes back to Main only when
+// nobody else is.
+func (m *model) memberEvent(event agent.JudgeEvent) {
+	role, _, _ := strings.Cut(event.Role, " · ")
+	m.orchestraRole, m.orchestraModel = "", ""
+	switch event.Kind {
+	case "verify":
+		return
+	case "start":
+		m.atWork = append(m.atWork, memberAtWork{role, event.Model})
+	default:
+		// Coders side by side end with one word for all of them.
+		ended := func(w memberAtWork) bool { return w.role == role && (role == "Coder" || w.model == event.Model) }
+		m.atWork = slices.DeleteFunc(m.atWork, ended)
+	}
+	if n := len(m.atWork); n > 0 {
+		m.orchestraRole, m.orchestraModel = m.atWork[n-1].role, m.atWork[n-1].model
+	}
+}
+
+// stepBy names the one who takes this step, as the step itself says.
+func (m *model) stepBy(call provider.ToolCall) {
+	role, _, _ := strings.Cut(call.Role, " · ")
+	if role == "Main" || role == "Mr. Code" {
+		role = ""
+	}
+	m.orchestraRole, m.orchestraModel = role, ""
+	if role != "" {
+		m.orchestraModel = call.Model
 	}
 }
 

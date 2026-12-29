@@ -647,6 +647,7 @@ type model struct {
 	// footerBranch is the git branch the footer shows, when chosen.
 	footerBranch   string
 	orchestraRole  string
+	atWork         []memberAtWork // who was asked and has not answered yet
 	orchestraModel string
 	// checkStarted is when the task's locked check began, while it runs.
 	checkStarted    time.Time
@@ -1136,7 +1137,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.busy && m.turnStarted != previousTurn {
 			m.turnStopped = false
 			m.modelRetry = ""
-			m.orchestraRole, m.orchestraModel = "", ""
+			m.orchestraRole, m.orchestraModel, m.atWork = "", "", nil
 			m.checkStarted = time.Time{}
 		}
 	}()
@@ -1475,13 +1476,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.foldAdvice(msg.event.Kind)
 			}
 			// Back to Main, which has no label of its own when it works alone.
-			m.orchestraRole, m.orchestraModel = "", ""
+			m.memberEvent(msg.event)
 			m.lastPromptTokens = 0
 			m.status = "Waiting for model · Esc cancels"
-			if msg.event.Kind == "start" {
-				m.orchestraRole, _, _ = strings.Cut(msg.event.Role, " · ")
-				m.orchestraModel = msg.event.Model
-			}
 			m.checkStarted = time.Time{}
 			if msg.event.Kind == "verify" {
 				m.status = "Running the check · Esc cancels"
@@ -2655,6 +2652,9 @@ func (m *model) handleEvent(e uiEvent) {
 			title := "Mr. Code"
 			if m.coderModel != "" || m.orchestraRole != "" {
 				role, model := m.activeOrchestraRole()
+				if role != "Coder" { // an advisor's words come as one answer, never live
+					role, model = "Main", m.modelName
+				}
 				title = role + " · " + ansi.Strip(model)
 			}
 			if m.reviewing {
@@ -2681,7 +2681,8 @@ func (m *model) handleEvent(e uiEvent) {
 			toolTitle = m.shortPaths(stepTitle(e.call.Name, e.call.Arguments))
 		}
 		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
-		if m.coderModel != "" || m.orchestraRole != "" {
+		if m.coderModel != "" || m.orchestraRole != "" || e.call.Role != "" {
+			m.stepBy(e.call)
 			role, model := m.activeOrchestraRole()
 			block.title = role + " · " + toolTitle
 			block.actor = role + " · " + ansi.Strip(model) + "\nFolder " + ansi.Strip(m.root)

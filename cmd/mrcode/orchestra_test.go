@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -642,20 +643,22 @@ func TestQuestionsDuringTheWorkClose(t *testing.T) {
 	m.steer = steer
 	var asked atomic.Int32
 	turns, refused, last := 0, 0, ""
+	var heard sync.Mutex
 	work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		if r.Model == "one" {
-			asked.Add(1)
+			heard.Lock()
 			last = requestText(r)
+			heard.Unlock()
+			asked.Add(1)
 			return &scriptStream{events: []provider.Event{{TextDelta: "This way."}}}, nil
 		}
 		turns++
-		if heard := r.Messages[len(r.Messages)-1]; strings.Contains(heard.Content, "this talk had its 3 rounds") {
+		// An answer may arrive after the refusal, so it is looked for in all of it.
+		if refused == 0 && strings.Contains(requestText(r), "this talk had its 3 rounds") {
 			refused++
-			if refused == 1 {
-				steer <- "Look at the other file."
-			}
+			steer <- "Look at the other file."
 		}
-		if turns > 6 {
+		if turns > 8 {
 			return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: which?"}}}, nil
 		}
 		return toolStep("consult_specialist", fmt.Sprintf(`{"role":"advisors","question":"Question %d?"}`, turns))
@@ -664,7 +667,13 @@ func TestQuestionsDuringTheWorkClose(t *testing.T) {
 	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if refused == 0 || asked.Load() != 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") || !strings.Contains(last, "The work is at task 1: ") || strings.Contains(last, "the plan's board now") {
+	// The last question is read beside the turn, which may end before it.
+	for end := time.Now().Add(10 * time.Second); asked.Load() < 4 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	heard.Lock()
+	defer heard.Unlock()
+	if refused == 0 || asked.Load() < 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") || !strings.Contains(last, "The work is at task 1: ") || strings.Contains(last, "the plan's board now") {
 		t.Fatalf("refused %d, asked %d; the last question had:\n%s", refused, asked.Load(), last[max(0, strings.Index(last, "What the owner said")):])
 	}
 }

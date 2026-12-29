@@ -1294,3 +1294,21 @@ func TestALockLetGoIsFreeWhileCommandsStart(t *testing.T) {
 		tools.UnlockFile(file)
 	}
 }
+
+// The final proof runs a command that several tasks share once, and every one
+// of them has its receipt.
+func TestTheFinalProofRunsASharedCheckOnce(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** first\n  touches: a.txt\n  scope: x\n  check: git hash-object a.txt\n- [ ] **2** second\n  touches: a.txt\n  scope: y\n  check: git hash-object a.txt\n- [ ] **3** third\n  touches: a.txt\n  scope: z\n  check: git grep --no-index -q . a.txt\n")
+	m.project.ApproveCommand = approveAll
+	var steps []string
+	m.passing = func(text string) { steps = append(steps, text) }
+	if out, err := m.finalProof(t.Context(), m.readSpec()); err != nil || !strings.Contains(out, "Final proof passed.") {
+		t.Fatal(out, err)
+	}
+	if n := strings.Count(strings.Join(steps, "\n"), "Checking task"); n != 2 {
+		t.Errorf("ran %d checks, want 2:\n%s", n, strings.Join(steps, "\n"))
+	}
+	if run, ran, err := m.lastCheck(m.readSpec().ID, "2"); err != nil || !ran || run.Status != "passed" || run.By != "final" {
+		t.Errorf("task 2 has no receipt: %+v %v", run, err)
+	}
+}

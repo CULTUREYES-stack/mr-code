@@ -400,3 +400,29 @@ func TestAStepSaysWhatItCameTo(t *testing.T) {
 		t.Errorf("a search opened reads %q", got)
 	}
 }
+
+// The header and each step name the one who is really at work, with advisors
+// reading beside Main.
+func TestEachStepNamesWhoTookIt(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.coderModel, m.modelName = "coder", "main"
+	event := func(role, model, kind string) { m.memberEvent(agent.JudgeEvent{Role: role, Model: model, Kind: kind}) }
+	event("Advisor", "one", "start")
+	event("Advisor", "two", "start")
+	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{ID: "m", Name: "read_file"}})
+	if step := m.blocks[len(m.blocks)-1]; !strings.HasPrefix(step.title, "Main · ") {
+		t.Errorf("Main's step is shown as %q", step.title)
+	}
+	m.handleEvent(uiEvent{kind: "tool", call: provider.ToolCall{ID: "a", Name: "read_file", Role: "Advisor", Model: "one"}})
+	if step := m.blocks[len(m.blocks)-1]; !strings.HasPrefix(step.title, "Advisor · ") || !strings.Contains(step.actor, "one") {
+		t.Errorf("an advisor's step is shown as %q by %q", step.title, step.actor)
+	}
+	event("Advisor", "one", "ok")
+	if role, model := m.activeOrchestraRole(); role != "Advisor" || model != "two" {
+		t.Errorf("the second still reads, and the header says %s %s", role, model)
+	}
+	event("Advisor", "two", "ok")
+	if role, _ := m.activeOrchestraRole(); role != "Main" {
+		t.Errorf("nobody else is at work, and the header says %s", role)
+	}
+}

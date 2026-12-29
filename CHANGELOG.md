@@ -10,6 +10,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - An advisor opens no card. What needs your yes, such as a folder outside the project, they name to Main.
 - A resumed chat waits for you. After the short brief a card asks whether the open plan's work goes on; nothing starts before you say so, here or on the phone.
 - You choose the plan in a run without a screen too: the run stops, the question waits in the window, and the talk goes on with your pick.
+- Each step on the screen names the one who took it, and the header who is really at work, also while advisors read beside Main.
+- The final proof runs a check that several tasks share once, not once for each.
 - A trial stays in its copy, also at trusted. With no sandbox on the computer and nobody watching, it is not run.
 
 ## 1.7.0

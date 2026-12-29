@@ -715,13 +715,33 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 			return report.String(), err
 		}
 	}
+	// The very same command, asked by several tasks, runs once in this proof.
+	same := map[string]string{}
 	for _, t := range plan.Tasks {
 		if t.Unproved || again && len(failed) > 0 {
 			continue
 		}
+		plain := t.Measure == "" && len(t.Answers) == 0
+		if first := same[strings.TrimSpace(t.Check)]; plain && first != "" {
+			run, ran, err := m.lastCheck(plan.ID, first)
+			if err != nil {
+				return report.String(), err
+			}
+			if ran && run.Status == "passed" && run.By == "final" {
+				run.Task = t.ID
+				if err := m.recordExecution(run); err != nil {
+					return report.String(), err
+				}
+				m.step("Task " + t.ID + "'s check is task " + first + "'s, and passed with it.")
+				continue
+			}
+		}
 		passed, output, err := m.checkTask(ctx, plan, t, "final")
 		if err != nil {
 			return report.String(), err
+		}
+		if passed && plain {
+			same[strings.TrimSpace(t.Check)] = t.ID
 		}
 		if !passed {
 			failed = append(failed, t.ID)
@@ -763,7 +783,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		m.step("Final proof passed: " + strings.TrimSuffix(strings.ToLower(proven[:1])+proven[1:], "."))
 		return "\nFinal proof passed.", m.savePass(plan.ID, state)
 	}
-	same := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)
+	stuck := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)
 	state.Final, state.LastFailed = nil, &result
 	state.Round++
 	state.RoundStarted = now
@@ -774,7 +794,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		return report.String(), err
 	}
 	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + "." + found)
-	if same {
+	if stuck {
 		return report.String(), fmt.Errorf("%w: the final proof failed the same way on the same files as the last time (%s)%s", errNoProgress, strings.Join(failed, ", "), report.String())
 	}
 	return report.String(), nil
