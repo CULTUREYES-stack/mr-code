@@ -597,7 +597,7 @@ func isMCPAdd(text string) bool {
 
 // mcpSubcommands are the words /mcp takes; anything else after it that
 // holds an address or a settings block is a server to add.
-var mcpSubcommands = []string{"add", "auth", "browse", "connect", "disable", "disconnect", "enable", "everywhere", "here", "list", "presets", "prompt", "prompts", "read", "remove", "resources", "search", "show", "stdio", "trust"}
+var mcpSubcommands = []string{"account", "add", "auth", "browse", "connect", "disable", "disconnect", "enable", "everywhere", "here", "list", "presets", "prompt", "prompts", "read", "remove", "resources", "search", "show", "signout", "stdio", "trust"}
 
 // bareAdd is /mcp followed straight by what a server's page gives: its
 // address, a name and its address, its settings block, or an install line.
@@ -741,9 +741,8 @@ func removeSharedMCP(name string) error {
 	// Its sign-in goes with it, unless another server in the list uses it.
 	shares := slices.ContainsFunc(slices.Collect(maps.Values(sharedMCP())), func(other mcpProfile) bool { return sameServer(other, was) })
 	if login := mcpLoginDir(was.URL); err == nil && was.URL != "" && login != "" && !shares {
-		if _, statErr := os.Stat(login); statErr == nil {
-			_, _ = keepSecret(login, "Mr. Code MCP sign-in", []byte("{}"))
-			_ = os.RemoveAll(login)
+		for _, account := range slices.Backward(mcpAccounts(was.URL)) { // main last: it holds the names
+			forgetLogin(mcpAccountDir(was.URL, account))
 		}
 	}
 	if keptMCPKeys(name) != nil {

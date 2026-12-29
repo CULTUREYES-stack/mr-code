@@ -80,6 +80,9 @@ func (m *model) mcpEntriesOf(needs bool) ([]mcpEntry, error) {
 		if server, ok := m.mcpClients[entry.name]; ok {
 			entry.connected, entry.tools, entry.group = true, len(server.tools), groupConnected
 			entry.detail = "connected · " + tasksWordAs(entry.tools, "tool")
+			if account := m.mcpAccount(entry.name); account != mainAccount {
+				entry.detail += " · account " + account
+			}
 		}
 		if entry.here {
 			entry.detail += " · only where you connected it"
@@ -227,6 +230,9 @@ func (m *model) mcpServerMenu(entry mcpEntry) {
 		if entry.auth {
 			items = append(items, menuItem{label: "Use a token instead…", detail: "the name of an environment variable that holds it", pick: typeCommand("/mcp auth " + name + " ")})
 		}
+	}
+	if m.mcpAddress(name) != "" {
+		items = append(items, menuItem{label: "Account: " + m.mcpAccount(name), detail: "use another one in this project, or sign out", pick: runChoice("/mcp account " + name)})
 	}
 	if entry.saved || entry.connected {
 		choice := menuItem{label: "Start it only where I connect it", detail: "now it starts in every project", pick: runChoice("/mcp here " + name)}

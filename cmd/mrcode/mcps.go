@@ -398,12 +398,12 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 	}
 	if len(parts) > 1 {
 		switch parts[1] {
-		case "connect", "trust", "add", "auth", "stdio", "disconnect", "remove", "resources", "prompts", "read", "prompt":
+		case "connect", "trust", "add", "auth", "stdio", "disconnect", "remove", "resources", "prompts", "read", "prompt", "account", "signout":
 			if m.mcpPending > 0 {
 				m.mcpNotice("MCP servers", "A connection is still being set up. Browse or inspect servers while it finishes.")
 				return nil
 			}
-			if m.busy && (parts[1] == "disconnect" || parts[1] == "remove") {
+			if m.busy && (parts[1] == "disconnect" || parts[1] == "remove" || parts[1] == "signout" || parts[1] == "account" && len(parts) > 3) {
 				m.mcpNotice("MCP servers", "Finish or cancel the current turn before you take away a server it may be using.")
 				return nil
 			}
@@ -530,6 +530,13 @@ func (m *model) mcpCommand(text string) tea.Cmd {
 		}
 		m.mcpNotice("MCP servers", message)
 		return nil
+	case parts[1] == "account" && len(parts) == 3:
+		m.mcpAccountMenu(name)
+		return nil
+	case parts[1] == "account" && len(parts) == 4:
+		return m.mcpUseAccount(name, parts[3])
+	case parts[1] == "signout" && len(parts) == 3:
+		return m.mcpSignOut(name)
 	case parts[1] == "disconnect" && len(parts) == 3:
 		server, ok := m.mcpClients[name]
 		if !ok {
