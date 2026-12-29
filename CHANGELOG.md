@@ -4,9 +4,14 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 
 ## Next version
 
+**New**
+- A new version shows on the start screen, once in an open chat, and in every new session, with how to install it. `/update later` puts it off until the next one.
+
 **Better**
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
 - One that broke is not his to soften: he repairs the work, or brings it to you and you decide.
+- A Coder that needs a file outside its task tells Main, and Main asks you for it when he hands the task over.
+- When tests get weaker, Main looks first and puts them back. You are asked only for what he stands by.
 - An advisor opens no card. What needs your yes, such as a folder outside the project, they name to Main.
 - A resumed chat waits for you. After the short brief a card asks whether the open plan's work goes on; nothing starts before you say so, here or on the phone.
 - You choose the plan in a run without a screen too: the run stops, the question waits in the window, and the talk goes on with your pick.

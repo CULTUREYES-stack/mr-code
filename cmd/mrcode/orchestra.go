@@ -232,7 +232,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if m.project == nil || m.project.ApproveCommand == nil {
 			return errors.New("this extra model needs owner approval")
 		}
-		ok, err := m.project.ApproveCommand(ctx, "Assign model", "Role: "+purpose+"\nModel: "+id+"\nFolder: "+m.root)
+		ok, err := m.project.ApproveCommand(ctx, "Assign model", "Role: "+purpose+"\nModel: "+id+"\nFolder: "+m.root+"\nMain asks for this model. It is not in your team.")
 		if err != nil {
 			return err
 		}
@@ -739,11 +739,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: report + "\nMr. Code's check: " + result.Content, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- A repair: say what was found and where, not the whole task again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.", []string{"task_id", "instructions?", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- A repair: say what was found and where, not the whole task again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.\n- files: a file the task needs beyond its list, separated by commas. The owner is asked for you.", []string{"task_id", "instructions?", "model_id?", "files?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
 				ModelID      string `json:"model_id"`
+				Files        string
 			}
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{}, err
@@ -787,7 +788,21 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if !found || args.ID != board.NextID && !first {
 				return agent.ToolResult{Content: "Not handed over: task " + args.ID + " is not ready. Ready now: " + strings.Join(slices.Compact(append([]string{board.NextID}, board.Ready...)), ", ") + ".", IsError: true}, nil
 			}
-			if why := m.failedWords(plan.ID, task, args.Instructions); why != "" {
+			var more []string // what Main asks for beyond the task's own files
+			for _, file := range strings.Split(args.Files, ",") {
+				if file = strings.TrimSpace(file); file != "" && !allowedNow(plan, task, board.Reopened)(file) {
+					more = append(more, file)
+				}
+			}
+			if len(more) > 0 {
+				if opened, err := m.openForTask(ctx, plan, task, more, "\nMain asks for it."); err != nil {
+					return agent.ToolResult{}, err
+				} else if !opened {
+					return agent.ToolResult{Content: "Not handed over: " + strings.Join(more, ", ") + " was not opened to task " + task.ID + ". Find a way within its files, or bring it to the owner with NEEDS_OWNER:.", IsError: true}, nil
+				}
+				plan = m.readSpec()
+				task, _ = plan.Task(args.ID)
+			} else if why := m.failedWords(plan.ID, task, args.Instructions); why != "" {
 				return agent.ToolResult{Content: why, IsError: true}, nil
 			}
 			coderID, err := coderFor(ctx, args.ModelID)

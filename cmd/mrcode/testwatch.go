@@ -529,9 +529,9 @@ func (m *model) watchTests(ctx context.Context, plan spec.Spec, task spec.Task, 
 	if !ask || m.project.ApproveCommand == nil {
 		return "The check passed, but the tests changed during this task, and the owner has not accepted them. Put back what was lost, or make the code pass the tests as they were:" + list, nil
 	}
-	if m.permissionMode == "trusted" && (m.headless || m.testsTold != task.ID+list) {
-		// The owner who trusts every step is asked only for what the model
-		// could not put back; a run nobody watches never takes it as a yes.
+	if m.headless || m.testsTold != task.ID+list {
+		// Main looks first: the owner is asked only for what he did not put
+		// back; a run nobody watches never takes it as a yes.
 		if m.testsTold == "" && m.headless {
 			m.say("Tests were weakened in task " + task.ID + ". Only you can accept that: open Mr. Code here with mrcode -c.")
 		}

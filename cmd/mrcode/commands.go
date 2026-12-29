@@ -434,7 +434,7 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if len(parts) == 2 && parts[1] == "later" {
-		m.updateVersion = ""
+		m.updatePutOff, m.updateVersion = m.updateVersion, ""
 		m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
 		return m, nil
 	}
@@ -1376,6 +1376,14 @@ func (m *model) handleNew(text string) (*model, tea.Cmd) {
 		m.newConversation()
 		m.status = "New session; the last one is saved (/sessions)"
 		m.addBlock("notice", "New session", "A fresh conversation in "+filepath.Base(m.root)+". The last one is saved: /sessions opens it. /new <folder> starts a new project instead.")
+		m.updateTold = "" // a new session says it again
+		if m.updateNews() == "" && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
+			return m, func() tea.Msg {
+				news := checkUpdate(false)
+				news.once = true // the window's own clock goes on
+				return news
+			}
+		}
 		return m, nil
 	}
 	home, _ := os.UserHomeDir()

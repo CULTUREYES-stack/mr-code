@@ -285,8 +285,8 @@ func TestStartupUpdateOfferCanBeDeferred(t *testing.T) {
 	updateOS = "darwin"
 	m := testModel()
 	_, cmd := m.Update(updateMsg{tag: "v9.0.0"})
-	if cmd != nil || m.updateVersion != "v9.0.0" || strings.Contains(m.transcript, "v9.0.0") || !strings.Contains(m.View(), "Update v9.0.0 · /update") {
-		t.Fatal("startup should offer the update in the footer only, without running commands")
+	if cmd != nil || m.updateVersion != "v9.0.0" || strings.Count(m.transcript, "New version 9.0.0 is out") != 1 || !strings.Contains(m.View(), "Update v9.0.0 · /update") {
+		t.Fatal("the update is offered on the screen and in the footer, without running commands")
 	}
 	m.runCommand("/update")
 	if m.menu == nil || m.menu.items[1].label != "Later" {
@@ -500,8 +500,8 @@ func TestWindowsUpdateInstallsInTheSession(t *testing.T) {
 	updateOS = "windows"
 	m := testModel()
 	m.Update(updateMsg{tag: "v9.0.0"})
-	if strings.Contains(m.transcript, "v9.0.0") || !strings.Contains(m.View(), "Update v9.0.0 · /update") {
-		t.Fatalf("the Windows offer is not in the footer: %s", m.transcript)
+	if !strings.Contains(m.transcript, "New version 9.0.0 is out") || !strings.Contains(m.View(), "Update v9.0.0 · /update") {
+		t.Fatalf("the Windows offer is not shown: %s", m.transcript)
 	}
 	if _, cmd := m.runCommand("/update install"); cmd == nil || !m.updateInstalling {
 		t.Fatal("Windows did not install in the session")

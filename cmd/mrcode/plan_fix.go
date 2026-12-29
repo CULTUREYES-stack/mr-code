@@ -218,7 +218,9 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 		}
 		detail += "\n" + strings.Join(lines, "\n")
 	}
-	if m.headless && m.decide(scopeAction, detail) != "allow" {
+	if own, _ := ctx.Value(coderRunKey{}).(bool); (own || m.headless) && m.decide(scopeAction, detail) != "allow" {
+		// A Coder opens no card: it names the file to Main, who asks the owner
+		// or finds another way.
 		return false, nil
 	}
 	answered := asking(ctx)

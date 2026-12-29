@@ -255,3 +255,29 @@ func TestANoToACommandsFileIsAskedOnce(t *testing.T) {
 		t.Fatalf("asked %d times", asked)
 	}
 }
+
+// A Coder that needs a file outside its task opens no card: Main asks for it
+// when he hands the task over, and the owner's yes opens it.
+func TestTheCoderAsksMainForAFile(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	cards := 0
+	m.project.ApproveCommand = func(_ context.Context, action, _ string) (bool, error) {
+		cards++
+		return true, nil
+	}
+	plan := m.readSpec()
+	coder := context.WithValue(t.Context(), coderRunKey{}, true)
+	if ok, err := m.openForTask(coder, plan, plan.Tasks[0], []string{"new.txt"}); ok || err != nil || cards != 0 {
+		t.Fatalf("the Coder opened a card: %t %v %d", ok, err, cards)
+	}
+	if ok, err := m.openForTask(t.Context(), plan, plan.Tasks[0], []string{"new.txt"}); !ok || err != nil || cards != 1 {
+		t.Fatalf("Main could not ask: %t %v %d", ok, err, cards)
+	}
+	// What the owner allowed for good needs no card, for the Coder too.
+	if err := m.addRule(normalizeTool(scopeAction), anyProjectFile, "allow"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := m.openForTask(coder, m.readSpec(), plan.Tasks[0], []string{"other.txt"}); !ok || err != nil {
+		t.Fatalf("their standing yes did not count: %t %v", ok, err)
+	}
+}

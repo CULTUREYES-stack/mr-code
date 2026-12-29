@@ -244,6 +244,9 @@ func TestWatchHoldsAcrossARevisedPlan(t *testing.T) {
 	var asked string
 	m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) { asked = detail; return false, nil }
 	m.rememberTestsAtStart(context.Background(), next.ID, "1")
+	if finding, err := m.watchTests(context.Background(), next, next.Tasks[0], true); err != nil || asked != "" || !strings.Contains(finding, "TestAdd") {
+		t.Fatalf("Main did not hear it first: %q %q %v", finding, asked, err)
+	}
 	if finding, err := m.watchTests(context.Background(), next, next.Tasks[0], true); err != nil || finding == "" || !strings.Contains(asked, "TestAdd") {
 		t.Fatalf("a revised plan started from weaker tests: %q %q %v", finding, asked, err)
 	}
@@ -277,8 +280,8 @@ func TestRejectedTestsStayUnproven(t *testing.T) {
 		}
 		registry, _ := agent.NewToolRegistry(m.project.Tools()...)
 		work := agent.Agent{Model: "main", Tools: registry, Provider: &scriptProvider{responses: [][]provider.Event{
-			write("a", "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n}\n"), say("Done."),
-			write("b", "package calc\n\nimport \"testing\"\n\n// Again.\nfunc TestAdd(t *testing.T) {\n}\n"), say("Done."),
+			write("a", "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n}\n"), say("Done."), say("It is right."),
+			write("b", "package calc\n\nimport \"testing\"\n\n// Again.\nfunc TestAdd(t *testing.T) {\n}\n"), say("Done."), say("It is right."),
 		}}}
 		m.drivePlan(&work, m.readSpec())
 		_, _ = m.runOrchestra(ctx, &work, nil, "build it", nil)
@@ -313,9 +316,18 @@ func TestRejectedTestsStayUnproven(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := m.readSpec()
+	first := func() { // Main hears it before the owner
+		t.Helper()
+		before := *asked
+		if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); passed || err != nil || *asked != before || !strings.Contains(out, "Put back what was lost") {
+			t.Fatalf("Main did not hear it first: %t %v, asked %d times: %s", passed, err, *asked, out)
+		}
+	}
+	first()
 	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); passed || err != nil || *asked != 3 || !strings.Contains(out, "BROKEN") {
 		t.Fatalf("a changed message: %t %v, asked %d times: %s", passed, err, *asked, out)
 	}
+	first()
 	m.project.ApproveCommand = approveAll
 	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); !passed || err != nil {
 		t.Fatalf("restored: %t %v %s", passed, err, out)
@@ -331,6 +343,7 @@ func TestRejectedTestsStayUnproven(t *testing.T) {
 	m, _, _ = rejected(t, one)
 	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
 	spec = m.readSpec()
+	first()
 	if passed, out, err := m.checkTask(ctx, spec, spec.Tasks[0], "mrcode"); !passed || err != nil {
 		t.Fatalf("accepted: %t %v %s", passed, err, out)
 	}
@@ -378,6 +391,9 @@ func TestRecheckKeepsTheOwnersDecision(t *testing.T) {
 		t.Fatalf("neighbour: %s tries=%d", board.Summary(), board.Rows[0].Tries)
 	}
 	accept = true
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[1], "mrcode"); passed || err != nil || asked != 0 || !strings.Contains(out, "TestAdd") {
+		t.Fatalf("Main did not hear it first: %t %v asked=%d", passed, err, asked)
+	}
 	if passed, _, err := m.checkTask(ctx, plan, plan.Tasks[1], "mrcode"); !passed || err != nil || asked != 1 {
 		t.Fatalf("accept: %t %v asked=%d", passed, err, asked)
 	}

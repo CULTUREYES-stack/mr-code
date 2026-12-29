@@ -433,6 +433,9 @@ type model struct {
 	sessionPlan              string
 	client                   *openai.Client
 	apiStatus, updateVersion string
+	// updateTold is the newer version this chat was told about; updatePutOff
+	// the one the owner put off.
+	updateTold, updatePutOff string
 	updateInstalled          bool
 	// updateReady names the version installed while this one runs.
 	updateReady string
@@ -981,6 +984,9 @@ func (m *model) welcome() string {
 		}
 	}
 	title := brandBlue.Render("C") + brandViolet.Render("✓") + " " + accentBold.Render("Mr. Code") + dimStyle.Render(" "+version)
+	if news := m.updateNews(); news != "" {
+		title += "\n" + warningStyle.Render(news)
+	}
 	body := title + "\n\n" + strings.Join(lines, "\n")
 	width := 0
 	for _, line := range strings.Split(body, "\n") {
@@ -1134,6 +1140,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.phaseStarted = time.Now()
 		}
 		m.lastPhase = phase
+		m.tellUpdate()
 		if m.busy && m.turnStarted != previousTurn {
 			m.turnStopped = false
 			m.modelRetry = ""
@@ -1265,8 +1272,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.updateInstalled {
 			return m, nil
 		}
-		if msg.err == nil {
+		if msg.err == nil && (msg.requested || msg.tag != m.updatePutOff) {
 			m.updateVersion = msg.tag
+		}
+		if msg.requested {
+			m.updateTold = m.updateNews() // said below
 		}
 		if msg.requested {
 			body := "Mr. Code " + version + " is up to date."
@@ -1278,11 +1288,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.addBlock("notice", "Update", body)
 		}
-		// Nothing new yet: an open window looks again later.
-		if !msg.requested && msg.tag == "" && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
+		// An open window looks again later, also after it found one.
+		if !msg.requested && !msg.once && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
 			return m, updateLater()
 		}
-		// Found at start, it waits in the footer: the chat stays clean.
 		return m, nil
 	case updateInstalledMsg:
 		m.updateInstalling = false
@@ -1295,6 +1304,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		} else {
 			m.updateInstalled, m.updateReady = true, m.updateVersion
 			m.updateVersion = ""
+			m.updateTold = m.updateNews() // said here
 			body := "/restart opens the new version, on this same chat."
 			if strings.TrimSpace(msg.output) != "" {
 				body = strings.TrimSpace(msg.output) + "\n\n" + body
