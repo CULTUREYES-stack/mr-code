@@ -58,6 +58,7 @@ var stepNames = map[string]string{
 	"propose_design":      "☰ Map and design drawn",
 	"propose_plan":        "☰ Plan drafted",
 	"start_work":          "▶ Start the work",
+	"set_aside":           "☰ Something to set aside",
 	"open_project":        "↪ Open the project",
 	"search_conversation": "⌕ Search the conversation",
 	"read_imported_chat":  "⌕ Read an imported chat",

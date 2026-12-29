@@ -36,11 +36,13 @@ type Blueprint struct {
 	Study []string
 	// Findings and Located open the plan of a fix, in place of requirements.
 	Findings, Located []string
-	Requirements      []Requirement
-	Design            []string
-	Rules             []Rule
-	RulesNote         []string
-	NotInPlan         []string
+	// Stays is what the fix must leave as it is.
+	Stays        []string
+	Requirements []Requirement
+	Design       []string
+	Rules        []Rule
+	RulesNote    []string
+	NotInPlan    []string
 	// What people are handed, the command that only builds it, and the files
 	// whose content and names never go with it.
 	Ships      []string
@@ -104,6 +106,8 @@ func sectionOf(line string) string {
 		return "study"
 	case strings.HasPrefix(line, "#") && (h == "findings" || h == "located"):
 		return h
+	case strings.HasPrefix(line, "#") && h == "stays as it is":
+		return "stays"
 	case strings.HasPrefix(h, "requirement"):
 		return "requirements"
 	case strings.HasPrefix(h, "design"):
@@ -149,6 +153,8 @@ func ReadBlueprint(text string) Blueprint {
 			b.Findings = append(b.Findings, item)
 		case "located":
 			b.Located = append(b.Located, item)
+		case "stays":
+			b.Stays = append(b.Stays, item)
 		case "requirements":
 			if m := requirementLine.FindStringSubmatch(line); m != nil && !criterionLine.MatchString(line) {
 				b.Requirements = append(b.Requirements, Requirement{ID: m[1], Text: strings.Trim(m[2], "* ")})
@@ -384,6 +390,9 @@ func Gaps(text string) (must, gaps []string) {
 	}
 	if fix && len(b.Located) == 0 {
 		gaps = append(gaps, "a Located part (each place the fault is in: the file and the lines)")
+	}
+	if fix && len(b.Stays) == 0 {
+		gaps = append(gaps, "a Stays as it is part (what works there today and must keep working)")
 	}
 	if len(b.Requirements) == 0 && !fix {
 		gaps = append(gaps, "a Requirements part (each line '- **R1** what must be true', with numbered conditions under it, each '- **C1** WHEN … THEN … because: … proof: 1')")

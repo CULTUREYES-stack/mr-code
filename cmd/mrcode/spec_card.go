@@ -530,6 +530,7 @@ func (m *model) phoneText(card specCard) string {
 	list("The short study", card.Parts.Study)
 	list("Findings", card.Parts.Findings)
 	list("Located", card.Parts.Located)
+	list("Stays as it is", card.Parts.Stays)
 	if len(card.Parts.Requirements) > 0 {
 		text = append(text, "## Requirements")
 		for _, r := range card.Parts.Requirements {
@@ -649,6 +650,7 @@ func (m *model) specCardView(card specCard, width int) []string {
 	bullets("The short study", "•", card.Parts.Study, plain)
 	bullets("Findings", "•", card.Parts.Findings, plain)
 	bullets("Located", "•", card.Parts.Located, plain)
+	bullets("Stays as it is", "•", card.Parts.Stays, plain)
 	if parts := card.Parts; len(parts.Requirements) > 0 {
 		lines = append(lines, section("Requirements"))
 		for _, r := range parts.Requirements {
@@ -827,15 +829,22 @@ func (m *model) approveSpec(blueprint []byte) error {
 			return err
 		}
 	}
+	if m.isNext(blueprint) {
+		// Another piece of work takes its place: the open plan closes as any
+		// plan does, and hands on no proof, spending or notes.
+		if err := writeState(m.beginPath("next.chat"), []byte(filepath.Base(m.sessionPath)), false); err != nil {
+			return err
+		}
+		if err := m.closePlan("the owner chose another plan in its place"); err != nil {
+			return err
+		}
+	}
 	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
 	way := m.wayBeside()
 	draft, work := m.ownDraft()
 	work = work && fileReadable(draft)
-	next, asked := m.isNext(blueprint), spec.Parse(string(blueprint)).ID
-	if next {
-		draft = m.beginPath("plan" + nextDraft)
-	}
+	asked := spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
 	if openPlan != "" {
@@ -863,9 +872,6 @@ func (m *model) approveSpec(blueprint []byte) error {
 	_ = os.Remove(m.planChangePath())
 	_ = os.Remove(m.beginPath("straight"))
 	switch {
-	case next:
-		m.dropNextPlan()
-		err = m.takeNext(way)
 	case way == studiedWay || way != "" && work || way == fullPlanKind:
 		err = m.setNextWay(way) // the open plan was changed; what comes next still does
 	default:

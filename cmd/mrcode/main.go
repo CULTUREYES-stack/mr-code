@@ -382,6 +382,8 @@ type model struct {
 	// workAfterTurn is set by start_work: the work turn starts when this
 	// turn ends, unless the owner stopped it.
 	workAfterTurn bool
+	// asideAfterTurn is "cancel" or "skip" once the owner agreed to it.
+	asideAfterTurn string
 	// reviewAfterTurn is set by start_work while a drafted plan waits: its
 	// card opens when this turn ends.
 	reviewAfterTurn bool
@@ -1943,9 +1945,20 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.specSelfOpened = time.Now()
 				m.addBlock("notice", "Your plan waits", "Nothing is built before you approve it. Here it is: approve it, or write what to change.")
 			}
-		} else if msg.err == nil && !worked && !msg.shell && !m.planReviewOpen() && !m.workAfterTurn && len(msg.turn.Messages) > 0 && strings.TrimSpace(msg.turn.AssistantText) == "" {
+		} else if msg.err == nil && !worked && !msg.shell && !m.planReviewOpen() && !m.workAfterTurn && m.asideAfterTurn == "" && len(msg.turn.Messages) > 0 && strings.TrimSpace(msg.turn.AssistantText) == "" {
 			// A turn never ends in silence.
 			m.addBlock("notice", "Mr. Code", "This step ended without a reply. Nothing is running now: say continue, or write what you want next.")
+		}
+		if part := m.asideAfterTurn; part != "" {
+			m.asideAfterTurn = ""
+			if msg.err == nil {
+				m.runTaskCommand("plan", "/plan "+part)
+				if len(m.queued) == 0 {
+					if cmd := m.goOnFrom("What the owner agreed to is done (/plan " + part + "). Go on from there with what they want."); cmd != nil {
+						return m, tea.Batch(next, cmd)
+					}
+				}
+			}
 		}
 		switch {
 		case errors.Is(msg.err, context.Canceled):

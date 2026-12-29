@@ -399,7 +399,7 @@ func (m *model) setSkipped(why string) error {
 }
 
 // fixIntoPlan is a fix chosen while a plan is open.
-const fixIntoPlan = "\n- Chosen: a fix. It goes into the open plan: propose_plan with changes. What was found, where it is, and the task that changes only those lines. The rest stays, and the work goes on after their yes."
+const fixIntoPlan = "\n- Chosen: a fix. It goes into the open plan: propose_plan with changes. What was found, where it is, what must stay as it is, and the task that changes only those lines and checks both. The rest stays, and the work goes on after their yes."
 
 // choose keeps the owner's choice and says what follows from it. Beside an
 // open plan a full one takes its place once approved, a fix goes into it, and
@@ -516,7 +516,9 @@ const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has t
 	"\n- Goal: what must be true when it is fixed, and what will show it." +
 	"\n- What is wrong, and the `command` or `file` that showed it. The cause, not only the sign." +
 	"\n## Located" +
-	"\n- `path/file:lines` what is at fault there. Also each file made for it, such as its test, and what those who use the place keep getting." +
+	"\n- `path/file:lines` what is at fault there. Also each file made for it, such as its test." +
+	"\n## Stays as it is" +
+	"\n- What works there today and must keep working, also for those who use the place, and the `command` or `file` that shows it." +
 	"\n## Design" +
 	"\nOnly when people are handed something:" +
 	"\n- Ships: the folder, made by `the command that only builds it`, used by `what who gets it runs`" +
@@ -526,7 +528,7 @@ const fixPlanShape = "\n\nChosen: a fix. Its plan, sent with propose_plan, has t
 	"\n      needs: —" +
 	"\n      touches: only files named under Located" +
 	"\n      scope: which lines change, and to what. Only the lines at fault; the rest stays." +
-	"\n      check: the command that passes only when the goal is met and the project's own tests still pass" +
+	"\n      check: the command that passes only when the goal is met, what stays still works, and the project's own tests still pass" +
 	"\n- When a person meets it, the last task walks only the part it changed."
 
 // choosePlanTool puts the kind of plan to the owner, with what Mr. Code
@@ -643,7 +645,7 @@ func (m *model) studyOpen() string {
 		return "the way here is judge_change, set_project_kind, propose_study, and the owner closes the study. Nobody has judged this change yet."
 	}
 	if allowed, _ := m.checkRule(straightAction, ""); judged.Study && allowed != "allow" {
-		return "this change is " + judged.Size + ", and its study is not closed: propose_study, and the owner closes it. Only the owner skips it, with /plan skip."
+		return "this change is " + judged.Size + ", and its study is not closed: propose_study, and the owner closes it. Only the owner decides to skip it, with /plan skip."
 	}
 	return ""
 }
@@ -1141,6 +1143,37 @@ func (m *model) asideDone() {
 // it. The model is told, so it does not go back to what was cancelled.
 func (m *model) cancelStart() (string, string) {
 	_, _, _, open := m.openPlan()
+	gone := m.toCancel()
+	if len(gone) == 0 {
+		if open {
+			return "Plan", "Nothing waits to be cancelled. The open plan stays; /unlock files it unfinished."
+		}
+		return "Plan", "Nothing waits to be cancelled."
+	}
+	if err := m.setAside(); err != nil {
+		return "Plan", err.Error()
+	}
+	if !open {
+		for _, name := range []string{"study.md", "design.md", "skipped", chosenFile, chooseQuestionFile, "talk", "judged.json", "ran.json", "views.md"} {
+			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "Plan", err.Error()
+			}
+		}
+	}
+	m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner cancelled " + strings.Join(gone, ", ") + ". Do not go back to it or build on it; start from what the owner says next."})
+	said := "Thrown away: " + strings.Join(gone, ", ") + ". Say what you want next."
+	if open {
+		said += " The open plan stays as it was."
+	}
+	if err := m.saveSession(m.messages); err != nil {
+		said += "\nThe note to Mr. Code could not be saved: " + err.Error()
+	}
+	return "Cancelled", said
+}
+
+// toCancel names what /plan cancel throws away now.
+func (m *model) toCancel() []string {
+	_, _, _, open := m.openPlan()
 	var gone []string
 	corrects := m.correcting()
 	if card, waiting := m.waitingBegin(); waiting && !(corrects && card.Next) {
@@ -1172,31 +1205,76 @@ func (m *model) cancelStart() (string, string) {
 			}
 		}
 	}
-	if len(gone) == 0 {
-		if open {
-			return "Plan", "Nothing waits to be cancelled. The open plan stays; /unlock files it unfinished."
-		}
-		return "Plan", "Nothing waits to be cancelled."
+	return gone
+}
+
+// toSkip says what /plan skip does now, or nothing where there is nothing to skip.
+func (m *model) toSkip() string {
+	card, waiting := m.waitingBegin()
+	switch stage := m.beginStage(); {
+	case waiting && card.Next && card.Kind == "design":
+		return "Skip the design and go straight to the plan. The study stays."
+	case waiting && (card.Next || card.Replaces != ""):
+		return "Set aside: " + strings.ToLower(card.waits()) + ". The open plan stays as it was."
+	case stage == "design":
+		return "Skip the design and go straight to the plan."
+	case stage != "" || m.nextWay() == judgedWay:
+		return "Skip the study and the design and go straight to the plan."
 	}
-	if err := m.setAside(); err != nil {
-		return "Plan", err.Error()
-	}
-	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped", chosenFile, chooseQuestionFile, "talk", "judged.json", "ran.json", "views.md"} {
-			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "Plan", err.Error()
+	return ""
+}
+
+// setAsideTool lets Mr. Code suggest what the owner can type as /plan cancel
+// and /plan skip. Their yes runs that same command as the turn ends.
+func (m *model) setAsideTool(agreed func(command string)) agent.Tool {
+	return agent.ToolFunc{
+		ToolSpec: provider.ToolSpec{
+			Name:        "set_aside",
+			Description: "Suggest to the owner what is no longer needed on the way to a plan. They decide.\n- cancel: throw away what is not approved yet, when it no longer fits what they want.\n- skip: go straight to the plan, when a study or design would add nothing.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"what":{"type":"string","enum":["cancel","skip"]},"why":{"type":"string","description":"For the owner: why, one plain line"},"owner_said":{"type":"string","description":"Only when the owner already asked for it: their words that say it, exactly as they wrote them"}},"required":["what","why"],"additionalProperties":false}`),
+		},
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			refuse := func(why string) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "Nothing changed: " + why, IsError: true}, nil
 			}
-		}
+			var args struct {
+				What, Why string
+				OwnerSaid string `json:"owner_said"`
+			}
+			err := json.Unmarshal(raw, &args)
+			if args.Why = strings.TrimSpace(args.Why); err != nil || args.Why == "" || args.What != "cancel" && args.What != "skip" {
+				return refuse("send what (cancel or skip) and why.")
+			}
+			does := m.toSkip()
+			if args.What == "cancel" {
+				if does = strings.Join(m.toCancel(), ", "); does != "" {
+					does = "Throw away: " + does + "."
+				}
+			}
+			if does == "" {
+				return refuse("there is nothing to " + args.What + ".")
+			}
+			if strings.TrimSpace(args.OwnerSaid) != "" {
+				if !ownerWrote(ctx, args.OwnerSaid) {
+					return refuse("the owner did not write owner_said in this chat. Give their exact words, or leave it out and they are asked.")
+				}
+			} else {
+				if m.project == nil || m.project.AskOwner == nil {
+					return refuse("nobody is here to answer. Say it in your reply; the owner can type /plan " + args.What + ".")
+				}
+				const yes = "Yes, do it"
+				answer, err := m.project.AskOwner(ctx, "Mr. Code suggests: "+does+"\n"+args.Why, []string{yes, "No, keep it"})
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				if answer != yes {
+					return agent.ToolResult{Content: "Nothing changed. Owner answer: " + cmp.Or(answer, "none; they closed the question"), Owner: true}, nil
+				}
+			}
+			agreed(args.What)
+			return agent.ToolResult{Content: "The owner agreed, and it is done now. " + does, EndTurn: true}, nil
+		},
 	}
-	m.messages = append(m.messages, provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner cancelled " + strings.Join(gone, ", ") + ". Do not go back to it or build on it; start from what the owner says next."})
-	said := "Thrown away: " + strings.Join(gone, ", ") + ". Say what you want next."
-	if open {
-		said += " The open plan stays as it was."
-	}
-	if err := m.saveSession(m.messages); err != nil {
-		said += "\nThe note to Mr. Code could not be saved: " + err.Error()
-	}
-	return "Cancelled", said
 }
 
 // skipBegin is the owner's own order to go without a study or a design.

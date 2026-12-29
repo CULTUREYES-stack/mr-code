@@ -517,7 +517,7 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	m, root := workerModel(t, "")
 	m.setProjectKind("app", "owner", "")
 	writeTree(t, root, map[string]string{"days.go": "package main\n", "main.go": "package main\n"})
-	fix := "# Tuesday is missing\n\n## Findings\n- The list skips Tuesday: `days.go` holds six names.\n\n## Located\n- `days.go:4` the list itself. Nothing else changes.\n\n## Tasks\n- [ ] **1** put Tuesday back\n      needs: \u2014\n      touches: days.go\n      scope: line 4 gets its missing name\n      check: grep -c Tuesday days.go\n"
+	fix := "# Tuesday is missing\n\n## Findings\n- The list skips Tuesday: `days.go` holds six names.\n\n## Located\n- `days.go:4` the list itself. Nothing else changes.\n\n## Stays as it is\n- The order of the days, which `main.go` reads.\n\n## Tasks\n- [ ] **1** put Tuesday back\n      needs: \u2014\n      touches: days.go\n      scope: line 4 gets its missing name\n      check: grep -c Tuesday days.go\n"
 	send := func(body string) agent.ToolResult {
 		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "unknown": []string{}, "can_undo": true, "undo": "git"})
 	}
@@ -539,8 +539,9 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 		}
 	}
 	for body, want := range map[string]string{
-		strings.Replace(fix, "`days.go` holds six names", "it holds six names", 1):                      "nothing that showed the fault",
-		strings.Replace(fix, "## Located\n- `days.go:4` the list itself. Nothing else changes.", "", 1): "a Located part",
+		strings.Replace(fix, "`days.go` holds six names", "it holds six names", 1):                          "nothing that showed the fault",
+		strings.Replace(fix, "## Located\n- `days.go:4` the list itself. Nothing else changes.", "", 1):     "a Located part",
+		strings.Replace(fix, "## Stays as it is\n- The order of the days, which `main.go` reads.\n", "", 1): "a Stays as it is part",
 	} {
 		if got := send(body); got.IsError || !strings.Contains(got.Content, want) {
 			t.Fatalf("Main is not told %q: %+v", want, got)
@@ -553,7 +554,7 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	m.specCard, m.draftReady, m.height = &card, true, 0
 	_, ask := m.remoteScreen()
 	view := strings.Join(m.specCardView(card, 160), "\n")
-	for _, want := range []string{"Findings", "Located", "skips Tuesday", "days.go:4"} {
+	for _, want := range []string{"Findings", "Located", "skips Tuesday", "days.go:4", "Stays as it is", "The order of the days"} {
 		if !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
 			t.Fatalf("a card lacks %q:\n%s\n%+v", want, view, ask)
 		}
@@ -1116,4 +1117,109 @@ func TestTheNextDesignIsItsOwn(t *testing.T) {
 		t.Fatalf("skipping the design took more with it: waits %v, stage %q, way %q", waits, m.beginStage(), m.nextWay())
 	}
 	ownKept(t, m, "after skipping the next design")
+}
+
+// Mr. Code can suggest what /plan cancel and /plan skip do: the owner reads
+// exactly what goes, and only their yes, or their own words, does it.
+func TestSettingAsideCanBeSuggested(t *testing.T) {
+	answer := fullPlanKind
+	for _, one := range []struct{ what, names string }{{"cancel", "study"}, {"skip", "design"}} {
+		m := besideOpen(t, &answer)
+		judged(t, m)
+		agreed, asked, says := "", "", "No, keep it"
+		tool := m.setAsideTool(func(what string) { agreed = what })
+		args := map[string]string{"what": one.what, "why": "It no longer fits."}
+		if one.what == "cancel" {
+			waitsFor(t, m, "study", sampleStudy)
+		} else {
+			yes(t, m, "study", sampleStudy)
+			if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+				t.Fatal(got)
+			}
+			waitsFor(t, m, "design", sampleDesign)
+		}
+		m.project.AskOwner = func(_ context.Context, question string, _ []string) (string, error) {
+			asked = question
+			return says, nil
+		}
+		if got := callTool(t, tool, args); agreed != "" || got.EndTurn || !strings.Contains(asked, one.names) || !strings.Contains(asked, "It no longer fits.") {
+			t.Fatalf("%s: a no was taken for a yes, or the question hides what goes: %q %q", one.what, asked, got.Content)
+		}
+		if got := callTool(t, tool, map[string]string{"what": one.what, "why": "x", "owner_said": "never said"}); !got.IsError || agreed != "" {
+			t.Fatalf("%s: words the owner never wrote were taken: %s", one.what, got.Content)
+		}
+		if _, waits := m.waitingBegin(); !waits {
+			t.Fatalf("%s: it was gone before the yes", one.what)
+		}
+		says = "Yes, do it"
+		if got := callTool(t, tool, args); agreed != one.what || !got.EndTurn {
+			t.Fatalf("%s: the yes was not taken: %s", one.what, got.Content)
+		}
+		// The window runs the owner's own command as the turn ends.
+		m.asideAfterTurn = agreed
+		m.Update(turnDoneMsg{})
+		if _, waits := m.waitingBegin(); waits || m.asideAfterTurn != "" {
+			t.Fatalf("%s: it still waits after the yes", one.what)
+		}
+		ownKept(t, m, "after "+one.what)
+	}
+	m, _ := workerModel(t, "")
+	if got := callTool(t, m.setAsideTool(func(string) {}), map[string]string{"what": "cancel", "why": "x"}); !got.IsError {
+		t.Fatalf("nothing waits, and it was offered: %s", got.Content)
+	}
+}
+
+// A plan for other work that takes the open one's place starts clean: the old
+// one is closed with its proof, and its spending, notes and answers stay with it.
+func TestAnotherPlanInItsPlaceStartsClean(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	was := m.readSpec().ID
+	addSpend(m.planSpendPath(was), 3)
+	for _, name := range []string{"notes", "weighed", "decided"} {
+		if err := writeState(filepath.Join(m.stateDir, "jobs", was, name), []byte("of the old plan"), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatal(got)
+	}
+	m.runCommand("/plan skip")
+	other := strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1)
+	if err := m.keepDraft(other); err != nil {
+		t.Fatal(err)
+	}
+	// Approved from another chat than the one that sent it.
+	m.sessionPath = ""
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.approveSpec([]byte(other)); err != nil {
+		t.Fatal(err)
+	}
+	now := m.readSpec().ID
+	if now == "" || now == was {
+		t.Fatal("the new plan is not open")
+	}
+	if spent := readSpend(m.planSpendPath(now)); spent != 0 {
+		t.Fatalf("it starts with the old plan's spending: %v", spent)
+	}
+	for _, name := range []string{"notes", "weighed", "decided"} {
+		if _, err := os.Stat(filepath.Join(m.stateDir, "jobs", now, name)); err == nil {
+			t.Fatalf("it starts with the old plan's %s", name)
+		}
+		if _, err := os.Stat(filepath.Join(m.stateDir, "jobs", was, name)); err != nil {
+			t.Fatalf("the old plan lost its %s", name)
+		}
+	}
+	filed, _ := filepath.Glob(filepath.Join(m.stateDir, "closed", "*", "plan.json"))
+	drafts, _ := filepath.Glob(filepath.Join(filepath.Dir(m.sessionPath), "*.draft.md"))
+	if card, waits := m.waitingDraft(); len(filed) != 1 || len(drafts) != 0 || waits || m.nextWay() != "" {
+		t.Fatalf("something was left behind: filed %d, drafts %v, waits %v %s, way %q", len(filed), drafts, waits, card.Kind, m.nextWay())
+	}
+	if !strings.Contains(m.beginText("study.md"), strings.TrimSpace(sampleStudy)) || m.beginText("design.md") != "" {
+		t.Fatal("its own study is not in place, or the old design stayed")
+	}
 }

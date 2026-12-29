@@ -201,6 +201,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if m.workTool != nil && !strings.HasPrefix(text, agent.NotePrefix) {
 				offered = append(offered, m.workTool)
 			}
+			offered = append(offered, m.setAsideTool(func(part string) { m.asideAfterTurn = part }))
 			offer := func(names ...string) {
 				for _, name := range names {
 					if m.agent.Tools == nil {
