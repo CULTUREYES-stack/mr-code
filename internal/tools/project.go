@@ -1045,7 +1045,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
-	if !outside && p.SandboxImage == "" && p.opened() && sandboxHere("") != SandboxNone {
+	if !outside && p.SandboxImage == "" && p.opened() && trial == "" && sandboxHere("") != SandboxNone {
 		outside, reason = true, "the owner set this project to trusted"
 	}
 	// The sandbox keeps private files shut by itself; outside it, and on a
@@ -1186,6 +1186,9 @@ fi`
 		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodedScript(script))
 	}
 	cmd.Dir = p.Root
+	if trial != "" {
+		cmd.Dir = trial
+	}
 	cmd.Env = p.privateAttributes(CommandEnv(os.Environ()))
 	if IsOwnerCommand(ctx) {
 		cmd.Env = os.Environ()
@@ -1209,7 +1212,11 @@ fi`
 	mode, container := SandboxNone, ""
 	if !free {
 		root, open := p.sandboxFolders(ctx, folders)
-		mode, container = sandbox(cmd, root, p.SandboxImage, network, open...)
+		hidden := ""
+		if trial != "" {
+			hidden = p.Root
+		}
+		mode, container = sandboxHidden(cmd, root, hidden, p.SandboxImage, network, open...)
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))

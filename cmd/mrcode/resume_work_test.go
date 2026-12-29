@@ -1,32 +1,68 @@
 package main
 
 import (
-	"strings"
 	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 )
 
-// A chat carried into a project goes on by itself. When it works on that
-// project's open plan, it goes on inside the work; otherwise as a chat turn.
-func TestACarriedChatOnTheOpenPlanGoesOnInsideTheWork(t *testing.T) {
+// A chat that moves with a request goes on by itself, inside the work when it
+// has an open plan. A chat the owner resumes waits: the brief, then a question
+// about its open plan, answered here or on the phone.
+func TestAResumedChatWaitsForTheOwner(t *testing.T) {
 	t.Setenv("MRCODE_NO_UPDATE", "1")
-	for _, onPlan := range []bool{true, false} {
+	opened := func(onPlan bool) *model {
 		m, _ := workerModel(t, workerBlueprint)
 		m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+		m.approvalQueue = make(chan approvalMsg, 2)
 		if !onPlan {
 			m.sessionPlan = ""
 		}
-		m.continueOpened = true
+		return m
+	}
+	for _, onPlan := range []bool{true, false} {
+		m := opened(onPlan)
+		m.continueOpened, m.goOnDue = true, true
 		m.Init()
-		if !m.busy || m.continueOpened {
-			t.Fatalf("onPlan=%v: the carried chat did not go on", onPlan)
+		if !m.busy || m.working != onPlan || m.goOnDue {
+			t.Errorf("onPlan=%v: a request that moved did not go on: busy %v, working %v", onPlan, m.busy, m.working)
 		}
-		if m.working != onPlan {
-			t.Fatalf("onPlan=%v: working=%v", onPlan, m.working)
+	}
+	for answer, starts := range map[string]bool{goOnYes: true, "Not now": false, "Do task 2 first.": true} {
+		for _, phone := range []bool{false, true} {
+			m := opened(true)
+			m.nextStep()
+			ask := m.askToGoOn()
+			if m.busy || m.working || ask == nil || m.askToGoOn() != nil {
+				t.Fatalf("%q: it began before the owner answered, or was asked twice", answer)
+			}
+			ask()
+			m.Update(<-m.approvalQueue)
+			if m.pending == nil || m.pending.options[0] != goOnYes {
+				t.Fatalf("no question after the brief: %+v", m.pending)
+			}
+			m.pending.opened = time.Now().Add(-time.Second)
+			if phone {
+				m.remote = &remote{askFor: m.pending, askID: "a"}
+				m.remoteApplyAnswer(remoteAnswerMsg{id: "a", text: answer})
+			} else {
+				m.questionInput.SetValue(answer)
+				m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			}
+			if m.pending != nil || m.busy != starts || m.working != (answer == goOnYes) {
+				t.Errorf("%q, phone %v: busy %v, working %v", answer, phone, m.busy, m.working)
+			}
 		}
-		if onPlan && !strings.Contains(m.status, "Working") {
-			t.Fatalf("work did not start: %q", m.status)
-		}
+	}
+	// Without an open plan there is nothing to go on with, and nothing is asked.
+	m := opened(true)
+	if err := m.closePlan("test"); err != nil {
+		t.Fatal(err)
+	}
+	if m.nextStep(); m.askToGoOn() != nil {
+		t.Error("asked about work that is not there")
 	}
 }

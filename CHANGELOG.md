@@ -2,6 +2,16 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
+## Next version
+
+**Better**
+- Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
+- One that broke is not his to soften: he repairs the work, or brings it to you and you decide.
+- An advisor opens no card. What needs your yes, such as a folder outside the project, they name to Main.
+- A resumed chat waits for you. After the short brief a card asks whether the open plan's work goes on; nothing starts before you say so, here or on the phone.
+- You choose the plan in a run without a screen too: the run stops, the question waits in the window, and the talk goes on with your pick.
+- A trial stays in its copy, also at trusted. With no sandbox on the computer and nobody watching, it is not run.
+
 ## 1.7.0
 
 **New**

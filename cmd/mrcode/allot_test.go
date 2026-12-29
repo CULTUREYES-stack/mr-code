@@ -397,6 +397,15 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 		defer server.Close()
 		studied(t, root)
 		out := runProgram(t, root, server.URL+target.Path, nil, "run", "--trusted", "change it")
+		// The question which plan waits for the owner, who picks the full plan in the window.
+		if out.code != 4 || m.chooseQuestionWaiting() == nil {
+			t.Fatalf("the question which plan did not wait: %+v", out)
+		}
+		if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(m.beginPath(chooseQuestionFile))
+		out = runProgram(t, root, server.URL+target.Path, nil, "-c", "run", "--trusted", "continue")
 		drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 		if out.code != 4 || len(drafts) != 1 {
 			t.Fatalf("no plan was proposed: %+v", out)

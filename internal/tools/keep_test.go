@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
@@ -204,6 +205,38 @@ func TestACommandRunsInTheCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "made.txt")); err == nil {
 		t.Error("the command wrote in the project")
+	}
+}
+
+// A trial is boxed around its copy alone, even in a trusted project: the
+// project is out of reach, whatever path the command builds.
+func TestATrialIsBoxedAroundItsCopy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Trusted = func() bool { return true }
+	dir, done, err := p.Copy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if boxed, writable := p.sandboxFolders(context.WithValue(context.WithValue(context.Background(), copyKey{}, dir), trialKey{}, dir), nil); boxed != dir || len(writable) != 0 {
+		t.Fatalf("a trial's box is built around %s %v, want the copy alone (%s)", boxed, writable, dir)
+	}
+	if sandboxHere("") == SandboxNone {
+		t.Skip("no sandbox on this system")
+	}
+	result, err := p.TryInCopy(context.Background(), dir, "echo ok > made.txt", false, 30*time.Second)
+	if err != nil || strings.Contains(result.Content, "not sandboxed") {
+		t.Fatalf("a trusted project's trial ran outside the sandbox: %v %s", err, result.Content)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); err != nil {
+		t.Errorf("the copy stayed writable: %s", result.Content)
 	}
 }
 

@@ -55,6 +55,44 @@ func (m *model) beginText(name string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// chooseQuestionFile keeps the question which plan the owner answers in the
+// window, when a run without a screen stops at choose_plan.
+const chooseQuestionFile = "choose.q"
+
+type chooseQuestion struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options"`
+}
+
+// chooseQuestionWaiting is the question which plan that waits for the owner, or nil.
+func (m *model) chooseQuestionWaiting() *chooseQuestion {
+	var q chooseQuestion
+	if json.Unmarshal([]byte(m.beginText(chooseQuestionFile)), &q) != nil || q.Question == "" {
+		return nil
+	}
+	return &q
+}
+
+// askChooseQuestion puts the waiting question which plan on the window's card.
+// The owner's pick is kept and the talk goes on with it, as with their own words.
+func (m *model) askChooseQuestion(q *chooseQuestion) tea.Cmd {
+	return m.putQuestion(q.Question, q.Options, func(m *model, answer string) tea.Cmd {
+		kind := planKindOf(answer)
+		if kind == "" && answer == "" {
+			m.status = "Ready"
+			return nil // closed: it waits for the owner next time
+		}
+		if kind != "" {
+			if err := writeState(m.beginPath(chosenFile), []byte(kind), false); err != nil {
+				m.addBlock("notice", "Plan", err.Error())
+				return nil
+			}
+		}
+		_ = os.Remove(m.beginPath(chooseQuestionFile))
+		return m.sendMessage(answer)
+	})
+}
+
 // beginStage is what comes next before a plan can be sent: "study", "choose"
 // once the study is closed, "design", or "" when the way to the plan is open. An open plan is already
 // past it, and the owner can skip it.
@@ -120,7 +158,7 @@ func (m *model) clearBegin() {
 		}
 		_ = os.Remove(m.beginPath(kind + ".md"))
 	}
-	for _, name := range []string{"skipped", chosenFile, "talk", "judged.json", "ran.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "rounds.study", "rounds.design", "rounds.plan", "apart.design"} {
+	for _, name := range []string{"skipped", chosenFile, chooseQuestionFile, "talk", "judged.json", "ran.json", "redesigned", "design.kept.md", "views.md", "read.study", "read.design", "read.plan", "rounds.study", "rounds.design", "rounds.plan", "apart.design"} {
 		_ = os.Remove(m.beginPath(name))
 	}
 	_ = os.Remove(m.advisedPath())
@@ -283,9 +321,24 @@ func (m *model) choosePlanTool() agent.Tool {
 				return refuse(open)
 			}
 			kind := args.Kind
+			if chosen := m.beginText(chosenFile); chosen != "" && strings.TrimSpace(args.OwnerSaid) == "" && chosen == kind {
+				// The owner already chose: the same answer, and nothing is asked again.
+				_ = os.Remove(m.beginPath(chooseQuestionFile))
+				next := m.beginRule()
+				if chosen == fixPlanKind {
+					next = fixPlanShape
+				}
+				return agent.ToolResult{Content: "Chosen: " + planLabel(chosen) + "." + next}, nil
+			}
 			// What a full plan must show follows from what the project is.
 			if kind == fullPlanKind && m.projectKind() == "" {
 				return refuse("no project kind is recorded yet: read the facts and record it with set_project_kind.")
+			}
+			options := []string{planLabel(kind)}
+			for _, one := range planKinds {
+				if one.kind != kind {
+					options = append(options, one.label)
+				}
 			}
 			switch {
 			case strings.TrimSpace(args.OwnerSaid) != "":
@@ -296,13 +349,18 @@ func (m *model) choosePlanTool() agent.Tool {
 				if kind == openPlanKind {
 					return refuse("nobody is here to go on with. Choose full or fix; its card waits for the owner.")
 				}
-			default:
-				options := []string{planLabel(kind)}
-				for _, one := range planKinds {
-					if one.kind != kind {
-						options = append(options, one.label)
+				if m.headless && m.project != nil {
+					// Nobody answers in the run: the question waits for the owner in the window, as on screen.
+					data, err := json.Marshal(chooseQuestion{Question: args.Found + "\n\nMr. Code proposes the first: " + args.Why + "\nWhich plan?", Options: options})
+					if err != nil {
+						return refuse(err.Error())
 					}
+					if err := writeState(m.beginPath(chooseQuestionFile), data, false); err != nil {
+						return refuse(err.Error())
+					}
+					return agent.ToolResult{Content: "The owner chooses which plan: the question waits for them in the window. End your reply now and wait for their answer.", AwaitOwner: true}, nil
 				}
+			default:
 				answer, err := m.project.AskOwner(ctx, args.Found+"\n\nMr. Code proposes the first: "+args.Why+"\nWhich plan?", options)
 				if err != nil {
 					return agent.ToolResult{}, err
@@ -317,6 +375,7 @@ func (m *model) choosePlanTool() agent.Tool {
 			if err := writeState(m.beginPath(chosenFile), []byte(kind), false); err != nil {
 				return refuse(err.Error())
 			}
+			_ = os.Remove(m.beginPath(chooseQuestionFile))
 			next := m.beginRule()
 			if kind == fixPlanKind {
 				next = fixPlanShape
@@ -711,6 +770,7 @@ func (m *model) approveBegin() tea.Cmd {
 	was := ""
 	if card.Kind == "study" {
 		_ = os.Remove(m.beginPath(chosenFile))
+		_ = os.Remove(m.beginPath(chooseQuestionFile))
 		_ = os.Remove(m.beginPath("talk"))     // the next study has a talk of its own
 		_ = os.Remove(m.beginPath("views.md")) // said of the study before this one
 		// A design drawn for an earlier study no longer holds.
@@ -806,7 +866,7 @@ func (m *model) cancelStart() (string, string) {
 		return "Plan", err.Error()
 	}
 	if !open {
-		for _, name := range []string{"study.md", "design.md", "skipped", chosenFile, "talk", "judged.json", "ran.json", "views.md"} {
+		for _, name := range []string{"study.md", "design.md", "skipped", chosenFile, chooseQuestionFile, "talk", "judged.json", "ran.json", "views.md"} {
 			if err := os.Remove(m.beginPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "Plan", err.Error()
 			}

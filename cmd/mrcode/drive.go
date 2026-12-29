@@ -98,7 +98,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	}
 	began := time.Now()
 	m.laneInit()
-	// The end being prepared: what the advisors read and their tests.
+	// The end being prepared: what the advisors read, and the tries run again.
 	var ending *bgLane
 	endNote := ""
 	users, usersFor := "", ""
@@ -811,7 +811,7 @@ func (m *model) openForRepair(ctx context.Context, plan spec.Spec, id, path stri
 	broke, points := "", m.advisorPoints(plan.ID, now)
 	for _, try := range m.readTries(plan.ID) {
 		// A test its author took back or corrected shows nothing broken.
-		if advisorID.MatchString(try.For) && !slices.ContainsFunc(points, func(p advisorPoint) bool { return p.ID == try.For && m.ranAs(try, p) }) {
+		if advisorID.MatchString(try.For) && !slices.ContainsFunc(points, func(p advisorPoint) bool { return try.of(p) }) {
 			continue
 		}
 		if !try.Held && now != "" && try.Workspace == now {
@@ -1323,7 +1323,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		closed := earlier != "" && m.readings(plan.ID) >= roundsMost
 		switch {
 		case closed:
-			m.say(fmt.Sprintf("The advisors read the finished work %d times. The last repair goes without another reading; their tests run on it again.", roundsMost))
+			m.say(fmt.Sprintf("The advisors read the finished work %d times. The last repair goes without another reading; the tests made so far run on it again.", roundsMost))
 		case earlier != "":
 			what, body = repairedWork, changed
 			m.step("Every check passed. The advisors now read what the repair changed.")
@@ -1360,12 +1360,6 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
-		if ran := m.runAdvisorTests(ctx, plan); ran != "" {
-			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke is repaired; the plan stays as it is. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
-		}
-		if ctx.Err() != nil {
-			return ""
-		}
 	}
 	if again := m.tryAgain(ctx, plan); again != "" {
 		note += "\n\nEarlier tries, run again on these files\n- They count: only what is new, or broke, needs a try." + again
@@ -1373,15 +1367,17 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if ctx.Err() != nil {
 		return ""
 	}
-	leftOut, live := "", ""
-	if len(m.judgeModels) > 0 {
-		leftOut = " the advisors' tests leave out"
+	if open := m.suggestedTests(ctx, plan); open != "" {
+		note += "\n\nWhat the advisors would test, yours to decide (try_to_break)" +
+			"\n- Nothing of it ran. Its number runs their test; with command, yours in its place; with objection, its author answers you; with leave, it goes without, and the owner sees why." +
+			"\n- What broke is repaired; the plan stays as it is." + open
 	}
+	live := ""
 	if m.beginText("design.md") != "" {
 		live = ", through the design's live test as a user"
 	}
 	return note + "\n\nTry to break it (try_to_break)" +
-		"\n- One try for each requirement not held yet" + leftOut + ", and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
+		"\n- One try for each requirement not held yet, and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
 		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
 		"\n- The plan closes when tries were made on these files and every one held." +
 		"\n\nSee it as the owner will" +

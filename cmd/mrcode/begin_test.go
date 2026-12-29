@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -601,5 +602,39 @@ func TestNobodyThereMeansTheStudyWaits(t *testing.T) {
 	}
 	if got, bad := choose(map[string]string{"kind": "open", "found": "x", "why": "y"}); !bad {
 		t.Fatal(got)
+	}
+}
+
+// A run without a screen stops at choose_plan with the question which plan;
+// the window's card puts it to the owner, and their pick is kept as the choice.
+func TestTheQuestionWhichPlanIsAnsweredInTheWindow(t *testing.T) {
+	m, _ := workerModel(t, "")
+	m.approvalQueue = make(chan approvalMsg, 1)
+	q := &chooseQuestion{Question: "Mr. Code proposes the first. Which plan?", Options: []string{planKinds[0].label, planKinds[1].label, planKinds[2].label}}
+	data, _ := json.Marshal(q)
+	if err := writeState(m.beginPath(chooseQuestionFile), data, false); err != nil {
+		t.Fatal(err)
+	}
+	waiting := m.chooseQuestionWaiting()
+	if waiting == nil || waiting.Question != q.Question || len(waiting.Options) != 3 {
+		t.Fatalf("the question which plan is not waiting: %+v", waiting)
+	}
+	m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+	m.askChooseQuestion(waiting)()
+	m.Update(<-m.approvalQueue)
+	if m.pending == nil || m.pending.prompt != q.Question || len(m.pending.options) != 3 {
+		t.Fatalf("the window was not asked the question: %+v", m.pending)
+	}
+	m.pending.opened = time.Now().Add(-time.Second)
+	m.questionInput.SetValue(planKinds[1].label)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.busy {
+		t.Error("the talk did not go on with the pick")
+	}
+	if got := m.beginText(chosenFile); got != fixPlanKind {
+		t.Fatalf("the owner's pick was not kept: %q", got)
+	}
+	if m.chooseQuestionWaiting() != nil {
+		t.Error("the question still waits after the answer")
 	}
 }

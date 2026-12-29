@@ -862,7 +862,7 @@ func (m *model) remoteApplyAnswer(msg remoteAnswerMsg) tea.Cmd {
 		case a.reply <- answer:
 		default:
 		}
-		return waitApproval(m.approvalQueue)
+		return m.goOnAfter(a, answer)
 	}
 	value := strings.ToLower(strings.TrimSpace(msg.value))
 	switch value {

@@ -28,6 +28,12 @@ type orchestraTaskKey struct{}
 // coderReport is how the Coder ends a handoff, wherever in its reply.
 var coderReport = regexp.MustCompile(`(?m)^[\s*_#>-]*(READY|NEEDS_MAIN)\b`)
 
+// advisorRunKey marks a step an advisor takes. It opens no card: only Main
+// brings something to the owner.
+type advisorRunKey struct{}
+
+var errAdvisorAsks = errors.New("not opened: it needs the owner's yes, and an advisor does not ask them. Name it in your answer and why; Main decides")
+
 // coderRunKey marks a step the Coder takes, apart from Main's own check.
 type coderRunKey struct{}
 
@@ -1768,7 +1774,7 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		observeOrchestraAgent(advisor, main, label, fmt.Sprintf("%s%d-", prefix, i+1))
 		team.Judges = append(team.Judges, advisor)
 	}
-	return team.Consult(ctx, nil, question)
+	return team.Consult(context.WithValue(ctx, advisorRunKey{}, true), nil, question)
 }
 
 // handOver keeps the words a task was last handed over with.

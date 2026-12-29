@@ -187,7 +187,11 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			offered := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool())
 			if m.reviewTools != nil {
 				for _, one := range m.reviewTools.Specs() {
-					offered = append(offered, m.reviewTools.Lookup(one.Name))
+					tool := m.reviewTools.Lookup(one.Name)
+					if one.Name == "shell_output" && (draft || guided || m.launch) {
+						tool = talkShellOutput(tool)
+					}
+					offered = append(offered, tool)
 				}
 			}
 			// Work starts on the owner's ask, never in a step Mr. Code goes on
@@ -384,6 +388,18 @@ func (m *model) refreshLimits() tea.Cmd {
 		models, err := client.Models(ctx)
 		return connectionMsg{client: client, models: models, err: err, quiet: true}
 	}
+}
+
+// talkShellOutput reads a command running in the background; it types nothing
+// into it: no command runs while an idea is talked through or planned.
+func talkShellOutput(tool agent.Tool) agent.Tool {
+	return agent.ToolFunc{ToolSpec: tool.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var a struct{ Input *string }
+		if json.Unmarshal(raw, &a) == nil && a.Input != nil && *a.Input != "" {
+			return agent.ToolResult{Content: "No command runs while an idea is talked through or planned, so nothing was typed into the shell.", IsError: true}, nil
+		}
+		return tool.Call(ctx, raw)
+	}}
 }
 
 // onlyLooks is look_at_app where no command runs: it sees an app that is up.

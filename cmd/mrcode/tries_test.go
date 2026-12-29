@@ -327,51 +327,53 @@ func TestEveryRequirementIsTried(t *testing.T) {
 	}
 }
 
-// An advisor's test of the finished work is run as the advisor wrote it. Main
-// can object, never change it; its author keeps, rewrites or withdraws it.
+// An advisor's test runs when Main sends it. Main can object: its author keeps,
+// rewrites or withdraws it, and what came back is Main's to move on.
 func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
-	send := func(args map[string]string) []provider.Event {
-		data, _ := json.Marshal(args)
-		return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "answer", Name: tryTool, Arguments: data}}}}
+	send := func(more ...string) []provider.Event {
+		args := map[string]string{"requirement": "A1"}
+		for i := 0; i < len(more); i += 2 {
+			args[more[i]] = more[i+1]
+		}
+		return callsFor(tryTool, args)
 	}
-	own := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "command": "git grep --no-index -q corrected a.txt"})
-	object := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1", "objection": "Nobody asked for Arabic."})
-	again := send(map[string]string{"mistake": "It is not in Arabic.", "requirement": "A1"})
+	run, object, soft := send(), send("objection", "Nobody asked for Arabic."), "git grep --no-index -q corr a.txt"
 	broken, done := "git grep --no-index -q marhaba a.txt", says("It is finished.")
-	open := func(test string) []provider.Event {
-		return says("- **OPEN:** The word may be missing.\n  TEST: `" + test + "`\nSuggestion: a title.")
-	}
 	for name, c := range map[string]struct {
 		test    string
 		replies [][]provider.Event
 		closed  bool
 		why     string
 	}{
-		"it holds, and Main sends nothing": {"git grep --no-index -q corrected a.txt", [][]provider.Event{done}, true, ""},
-		"Main sends a softer one":          {broken, [][]provider.Event{own, done, done, done}, false, "The word may be missing."},
-		"Main runs it again":               {broken, [][]provider.Event{again, done, done, done}, false, "The word may be missing."},
-		"its author keeps it":              {broken, [][]provider.Event{object, reads("a.txt"), says("KEEP: they did."), object, done, done, done}, false, "The word may be missing."},
-		"its author rewrites it":           {broken, [][]provider.Event{object, reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
-		"its author withdraws it":          {broken, [][]provider.Event{object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
-		"its answer had no colon":          {broken, [][]provider.Event{object, reads("a.txt"), says("TESTset -e"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
-		"its answer had no command":        {broken, [][]provider.Event{object, reads("a.txt"), says("TEST:\n\nThe objection is right.\n\nWhy: x"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
-		"never readable, asked once more":  {broken, [][]provider.Event{object, reads("a.txt"), says("TESTset -e"), says("TESTset -e"), object, reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
-		"its author opens no file":         {broken, [][]provider.Event{object, says("WITHDRAWN"), says("WITHDRAWN"), done, done, done}, false, "The word may be missing."},
-		"it cannot run, then it can":       {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
-		"it cannot run, and is withdrawn":  {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
-		"it still cannot run":              {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("TEST: no-such-program-either"), done, done, done}, false, "their test cannot be used: it did not run to its end"},
-		"what it runs is not there":        {"no-such-program-here", [][]provider.Event{reads("a.txt"), says("KEEP: it was asked for."), done, done, done}, false, "a try to break it did: The word may be missing."},
-		"the shell cannot read it":         {"git grep 'corrected a.txt", [][]provider.Event{reads("a.txt"), says("KEEP: it is right."), done, done, done}, false, "their test cannot be used: the shell cannot read it"},
-		"it looks at nothing":              {"git --version", [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
+		"it holds":                        {"git grep --no-index -q corrected a.txt", [][]provider.Event{run, done}, true, ""},
+		"it holds, and nobody sent it":    {"git grep --no-index -q corrected a.txt", [][]provider.Event{done, done, done}, false, "The word may be missing."},
+		"Main sends a softer one":         {broken, [][]provider.Event{run, send("command", soft), done, done, done}, false, "The word may be missing."},
+		"Main runs it again":              {broken, [][]provider.Event{run, run, done, done, done}, false, "The word may be missing."},
+		"its author keeps it":             {broken, [][]provider.Event{run, object, reads("a.txt"), says("KEEP: they did."), object, done, done, done}, false, "The word may be missing."},
+		"its author rewrites it":          {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST: " + soft), run, done}, true, ""},
+		"rewritten, and nobody sent it":   {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST: " + soft), done, done, done}, false, "The word may be missing."},
+		"its author withdraws it":         {broken, [][]provider.Event{run, object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", soft), done}, true, ""},
+		"its answer had no colon":         {broken, [][]provider.Event{run, object, reads("a.txt"), says("TESTset -e"), says("TEST: " + soft), run, done}, true, ""},
+		"its answer had no command":       {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST:\n\nThe objection is right.\n\nWhy: x"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", soft), done}, true, ""},
+		"never readable, asked once more": {broken, [][]provider.Event{run, object, reads("a.txt"), says("TESTset -e"), says("TESTset -e"), send("objection", "Arabic is not in the plan."), reads("a.txt"), says("TEST: " + soft), run, done}, true, ""},
+		"its author opens no file":        {broken, [][]provider.Event{run, object, says("WITHDRAWN"), says("WITHDRAWN"), done, done, done}, false, "The word may be missing."},
+		"it cannot run, then it can":      {"no-such-program-here", [][]provider.Event{run, object, reads("a.txt"), says("TEST: " + soft), run, done}, true, ""},
+		"it cannot run, and Main has one": {"no-such-program-here", [][]provider.Event{run, send("command", soft), done}, true, ""},
+		"it still cannot run":             {"no-such-program-here", [][]provider.Event{run, object, reads("a.txt"), says("TEST: no-such-program-either"), run, done, done, done}, false, "their test cannot be used: it did not run to its end"},
+		"it looks at nothing":             {"git --version", [][]provider.Event{run, done, done, done}, false, "it also passes in an empty folder"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, _, _ := noteDone(t)
 			m.judgeModels = []string{"advisor"}
 			m.reviewTools, _ = agent.NewToolRegistry(m.project.Tools()...)
-			reading := [][]provider.Event{reads("a.txt"), says("The word is there."), open(c.test)}
+			reading := [][]provider.Event{reads("a.txt"), says("The word is there."), says("- **OPEN:** The word may be missing.\n  TEST: `" + c.test + "`\nSuggestion: a title.")}
 			closed, why, p := workToTheEnd(t, m, append(reading, c.replies...)...)
 			if closed != c.closed || !strings.Contains(why, c.why) {
-				t.Fatalf("closed %t, %q after %d replies", closed, why, p.i)
+				heard := ""
+				for _, message := range p.last.Messages {
+					heard += message.Role + ": " + clipRunes(message.Content, 300) + "\n"
+				}
+				t.Fatalf("closed %t, %q after %d replies\n%s", closed, why, p.i, heard)
 			}
 		})
 	}

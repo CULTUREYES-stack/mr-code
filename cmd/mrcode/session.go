@@ -697,6 +697,7 @@ func (m *model) nextStep() {
 			where = " · " + m.board.Count()
 		}
 		note("Plan "+record.Name+where, "/work or just ask, and the work continues.")
+		m.goOnDue = !m.draftWaits()
 	}
 }
 

@@ -44,7 +44,7 @@ func TestVerifyJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	results := checkJourney(exe, t.TempDir())
-	if len(results) != 4 {
+	if len(results) != 5 {
 		t.Errorf("%d steps ran: %+v", len(results), results)
 	}
 	for _, r := range results {

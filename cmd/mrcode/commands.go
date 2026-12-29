@@ -515,7 +515,7 @@ func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
 		if err := m.resume(parts[1:]...); err != nil {
 			m.addBlock("notice", "Resume", err.Error())
 		}
-		return m, m.refreshLimits()
+		return m, tea.Batch(m.refreshLimits(), m.askToGoOn())
 	}
 	sessions, err := m.savedSessions()
 	if err != nil || len(sessions) == 0 && len(everyProject()) == 0 {
@@ -1435,12 +1435,12 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 	}
 	carry := func(m *model) tea.Cmd {
 		// The model is told whose choice this was, so it never moves back.
-		messages, waits := m.messages, m.openWaits
+		messages := m.messages
 		m.messages = append(slices.Clip(m.messages), provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
-		m.openWaits = !m.launch
+		m.openGoesOn = m.launch // what was asked at home goes on there
 		name, err := m.carryToProject(path, false)
 		if err != nil {
-			m.messages, m.openWaits = messages, waits // it did not happen
+			m.messages, m.openGoesOn = messages, false // it did not happen
 			m.addBlock("notice", "Project", "Could not open "+path+": "+err.Error())
 			return nil
 		}

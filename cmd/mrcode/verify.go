@@ -239,11 +239,28 @@ func checkJourney(exe, parent string) (results []verifyResult) {
 	if err := writeState(filepath.Join(dir, "start", "skipped"), []byte("a check of Mr. Code itself"), false); err != nil {
 		return broke(err)
 	}
+	// The question which plan waits for the owner, and nothing else changes.
+	if !run(4, "the question which plan waits for the owner", func(string) bool {
+		drafts, _ := filepath.Glob(filepath.Join(dir, "*.draft.md"))
+		_, hasQuestion := os.Stat(filepath.Join(dir, "start", chooseQuestionFile))
+		_, err := os.Stat(file)
+		return len(drafts) == 0 && hasQuestion == nil && os.IsNotExist(err)
+	}, []string{callReply("set_project_kind", map[string]any{"kind": "data", "why": "one text file"}), callReply("choose_plan", map[string]any{"kind": "full", "found": "One new file.", "why": "It shows the whole way."})}, "run", "--trusted", "plan a file") {
+		return results
+	}
+	// The owner's pick on the question card in the window.
+	if err := writeState(filepath.Join(dir, "start", chosenFile), []byte(fullPlanKind), false); err != nil {
+		return broke(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "start", chooseQuestionFile)); err != nil {
+		return broke(err)
+	}
+	step = "a draft changes nothing"
 	if !run(4, "the plan waits for approval", func(string) bool {
 		drafts, _ := filepath.Glob(filepath.Join(dir, "*.draft.md"))
 		_, err := os.Stat(file)
 		return len(drafts) == 1 && os.IsNotExist(err)
-	}, []string{callReply("set_project_kind", map[string]any{"kind": "data", "why": "one text file"}), callReply("choose_plan", map[string]any{"kind": "full", "found": "One new file.", "why": "It shows the whole way."}), callReply("propose_plan", map[string]any{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), textReply("The plan is ready.")}, "run", "--trusted", "plan a file") {
+	}, []string{callReply("propose_plan", map[string]any{"plan": plan, "straight": "a one-file check of Mr. Code itself", "unknown": []string{}, "can_undo": true, "undo": "delete the file"}), textReply("The plan is ready.")}, "-c", "run", "--trusted", "go on") {
 		return results
 	}
 

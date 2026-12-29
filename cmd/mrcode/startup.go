@@ -704,11 +704,16 @@ func run(args []string) error {
 		})}
 		tools = append(tools, m.proposeBeginTools(nil, func(kind string) { began = kind })...)
 		for _, spec := range m.reviewTools.Specs() {
-			tools = append(tools, m.reviewTools.Lookup(spec.Name))
+			tool := m.reviewTools.Lookup(spec.Name)
+			if spec.Name == "shell_output" {
+				tool = talkShellOutput(tool)
+			}
+			tools = append(tools, tool)
 		}
 		if drafting {
 			work.Here += "\n- No approved plan has open work. Files change only in work on one." +
-				"\n- A question: read and answer. A change: study it; the owner closes the study; then choose_plan." + m.lastWorkWords() + m.beginRule()
+				"\n- A question: read and answer. A change: study it; the owner closes the study; then choose_plan." +
+				"\n- A card stops this run: the owner answers it later, and the work goes on from there." + m.lastWorkWords() + m.beginRule()
 		} else {
 			work.Here += "\n\nThe open plan: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
 				"\n- Files change only in its work. A question: read and answer." + m.openPlanWay()
@@ -776,6 +781,13 @@ func run(args []string) error {
 				return ends(5, friendlyError(err))
 			}
 			return ends(1, friendlyError(err))
+		}
+		// The question which plan waits for the owner: the run stops for it as it does for a card.
+		if q := m.chooseQuestionWaiting(); q != nil {
+			note := "Which plan waits for your answer: nothing is chosen yet. Open Mr. Code here with mrcode -c and answer its question, then run continue."
+			emit(map[string]interface{}{"type": "question", "question": q.Question, "options": q.Options, "status": note})
+			fmt.Fprintln(os.Stderr, note)
+			return exitCode(4)
 		}
 		// A card that waits says so below, with its own exit code.
 		if turn.NeedsOwner && began == "" && proposed == 0 {
@@ -903,7 +915,7 @@ func run(args []string) error {
 		if m.launch {
 			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
 		}
-		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: m.openWaits, remote: phoneOn, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
+		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: !m.openGoesOn, remote: phoneOn, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
 			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists, Places: m.memberPlaces()}}
 	}
 	return err
@@ -938,6 +950,9 @@ func (m *model) approver(ask askFunc, refused func(action, rule string)) askFunc
 			if !tools.MustAsk(ctx) {
 				return true, nil
 			}
+		}
+		if advising, _ := ctx.Value(advisorRunKey{}).(bool); advising {
+			return false, errAdvisorAsks
 		}
 		return ask(ctx, action, detail)
 	}

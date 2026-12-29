@@ -296,12 +296,21 @@ func TestHeadlessPendingDraft(t *testing.T) {
 		})
 		root := t.TempDir()
 		studied(t, root)
-		if out := runProgram(t, root, model, nil, "run", "--trusted", "make a file"); out.code != 4 {
-			t.Fatalf("drafting: %+v", out)
-		}
+		out := runProgram(t, root, model, nil, "run", "--trusted", "make a file")
 		m := testModel()
 		real, _ := filepath.EvalSymlinks(root)
 		m.stateDir, _ = sessionDir(real)
+		if q := m.chooseQuestionWaiting(); out.code != 4 || q == nil || len(q.Options) != 3 || !strings.HasPrefix(q.Options[0], "Full plan") {
+			t.Fatalf("%s: the question which plan is not waiting: %+v", starts, out)
+		}
+		// The owner picks the plan in the window; the run goes on from it.
+		if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(m.beginPath(chooseQuestionFile))
+		if out := runProgram(t, root, model, nil, "-c", "run", "--trusted", "continue"); out.code != 4 {
+			t.Fatalf("%s: drafting after the owner chose: %+v", starts, out)
+		}
 		if by := m.beginText("kind.by"); by != "owner" {
 			t.Fatalf("the owner's words of this turn were not found: %q", by)
 		}
@@ -582,6 +591,14 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 			real, _ := filepath.EvalSymlinks(root)
 			m.root = real
 			m.stateDir, _ = sessionDir(real)
+			if out.code == 4 && m.chooseQuestionWaiting() != nil {
+				// The question which plan waits for the owner: their pick goes on to the plan.
+				if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(m.beginPath(chooseQuestionFile))
+				out = runProgram(t, root, model, nil, append([]string{"-c"}, args...)...)
+			}
 			_, study := m.waitingBegin()
 			drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 			if out.code != 4 || study != (tc.waits == "study") || refused != study || (len(drafts) == 1) != (tc.waits == "plan") {

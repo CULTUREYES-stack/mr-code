@@ -412,6 +412,10 @@ func (m *model) tryInCopyTool() agent.Tool {
 			if m.launch || m.project == nil {
 				return refuse("No project is open to copy.")
 			}
+			if m.headless && m.project.SandboxImage == "" && tools.SandboxAvailable() == tools.SandboxNone {
+				// Only a sandbox keeps a command in its copy, and nobody is here to see.
+				return refuse("Not run: this computer has no sandbox to keep a trial in its copy, and nobody is watching. Read the files instead. The owner can install bubblewrap (Linux) or name a container with --sandbox-image.")
+			}
 			before, err := m.project.FileSums(ctx)
 			if err != nil {
 				return agent.ToolResult{}, err

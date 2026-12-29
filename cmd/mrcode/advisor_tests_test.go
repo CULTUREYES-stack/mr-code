@@ -14,6 +14,7 @@ import (
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
 // A test is the command on its line, or the whole block of code under it;
@@ -53,88 +54,108 @@ func advisedWork(t *testing.T, test string) (*model, *[]string, [][]provider.Eve
 	return m, said, [][]provider.Event{reads("a.txt"), says("OPEN: R1 The word may be missing.\n" + test)}
 }
 
-// The words an advisor puts before its command are not run, and what went
-// wrong and who has it now is said.
+// aboutPoint is Main's word on an advisor's point.
+func aboutPoint(args map[string]string) []provider.Event {
+	if args["requirement"] == "" {
+		args["requirement"] = "A1"
+	}
+	return callsFor(tryTool, args)
+}
+
+// A test that cannot be used comes back to Main, never by itself to its author.
+// Main asks the author, and the new test runs when Main sends it.
 func TestAReturnedTestIsRunWhole(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a sh script")
 	}
 	m, said, replies := advisedWork(t, "TEST: git grep \"corrected a.txt")
-	closed, why, _ := workToTheEnd(t, m, append(replies, reads("a.txt"),
-		says("TEST: run from the project root\n\n```bash\nset -euo pipefail\ncat a.txt |\n  grep -q corrected\n```\n\nWhy: the quotes were not closed."), says("It is finished."))...)
-	all := strings.Join(*said, "\n")
-	if !closed || !strings.Contains(all, "A1 returned to the advisor (advisor): the shell cannot read it") || !strings.Contains(all, "and it has a new test") {
-		t.Fatalf("closed %t, %q\n%s", closed, why, all)
+	closed, why, p := workToTheEnd(t, m, append(replies, aboutPoint(map[string]string{}), aboutPoint(map[string]string{"objection": "The quotes are not closed."}), reads("a.txt"),
+		says("TEST: run from the project root\n\n```bash\nset -euo pipefail\ncat a.txt |\n  grep -q corrected\n```\n\nWhy: the quotes were not closed."), aboutPoint(map[string]string{}), says("It is finished."))...)
+	heard := ""
+	for _, message := range p.last.Messages {
+		heard += message.Content + "\n"
+	}
+	for _, want := range []string{"Nothing of it ran.", "It cannot be used: the shell cannot read it", "It has a new test, and nothing ran."} {
+		if !strings.Contains(heard, want) {
+			t.Errorf("Main did not hear %q", want)
+		}
+	}
+	if !closed {
+		t.Fatalf("%q\n%s", why, strings.Join(*said, "\n"))
 	}
 }
 
-// A test that cannot be used after it went back is the owner's to settle, who
-// sees the test itself. With nobody there the plan stays open.
-func TestAnUnusableTestIsTheOwnersToSettle(t *testing.T) {
-	back := [][]provider.Event{reads("a.txt"), says("TEST: git grep 'still corrected a.txt")}
-	done := says("It is finished.")
+// What an advisor suggests is Main's to settle: no test of theirs runs, goes
+// back or reaches the owner without him.
+func TestAnUnusableTestIsMainsToSettle(t *testing.T) {
+	done, wrong := says("It is finished."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt")
 	for name, c := range map[string]struct {
-		answers []string
 		replies [][]provider.Event
 		closed  bool
 		why     string
 	}{
-		"ask again":           {[]string{"Ask the advisor again"}, [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
-		"their word":          {[]string{"Look for corr only."}, [][]provider.Event{reads("a.txt"), says("TEST: git grep --no-index -q corr a.txt"), done}, true, ""},
-		"decide":              {[]string{"Close it without a test, I decide"}, [][]provider.Event{tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), done}, true, ""},
-		"leave":               {[]string{"Leave the plan open"}, [][]provider.Event{done, done, done}, false, "their test cannot be used"},
-		"closed the question": {[]string{""}, [][]provider.Event{done, done, done}, false, "their test cannot be used"},
-		"nobody":              {nil, [][]provider.Event{done, done, done}, false, "their test cannot be used"},
+		"Main sends nothing": {[][]provider.Event{wrong, done, done, done}, false, "The word may be missing."},
+		"his own command":    {[][]provider.Event{aboutPoint(map[string]string{}), aboutPoint(map[string]string{"command": "git grep --no-index -q corr a.txt"}), done}, true, ""},
+		"he leaves it out":   {[][]provider.Event{aboutPoint(map[string]string{}), aboutPoint(map[string]string{"leave": "task 1 checks it already"}), wrong, done}, true, ""},
+		"he only runs it":    {[][]provider.Event{aboutPoint(map[string]string{}), done, done, done}, false, "their test cannot be used: the shell cannot read it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m, _, replies := advisedWork(t, "TEST: git grep 'corrected a.txt")
-			var asked []string
-			planID := m.readSpec().ID
-			m.project.AskOwner = func(_ context.Context, question string, options []string) (string, error) {
-				asked = append(asked, question)
-				return c.answers[len(asked)-1], nil
+			m, said, replies := advisedWork(t, "TEST: git grep 'corrected a.txt")
+			m.project.AskOwner = func(_ context.Context, question string, _ []string) (string, error) {
+				t.Errorf("the owner was asked: %s", question)
+				return "", nil
 			}
-			if m.headless = c.answers == nil; m.headless {
-				m.permissionMode = "trusted"
+			closed, why, p := workToTheEnd(t, m, append(replies, c.replies...)...)
+			if closed != c.closed || !strings.Contains(why, c.why) {
+				t.Fatalf("closed %t, %q after %d replies", closed, why, p.i)
 			}
-			closed, why, p := workToTheEnd(t, m, append(append(replies, back...), c.replies...)...)
-			if closed != c.closed || !strings.Contains(why, c.why) || len(asked) != len(c.answers) {
-				t.Fatalf("closed %t, %q after %d replies, asked %d", closed, why, p.i, len(asked))
-			}
-			if len(asked) > 0 && !strings.Contains(asked[0], "Their test: git grep 'still corrected a.txt") {
-				t.Errorf("the owner did not see their test: %s", asked[0])
-			}
-			if name == "decide" {
-				kept, _ := os.ReadFile(m.reviewPath(planID, m.project.Workspace(context.Background())) + ".answers")
-				if !strings.Contains(string(kept), "closed by the owner without a test") {
-					t.Errorf("their decision is not kept: %s", kept)
-				}
+			if told := strings.Contains(strings.Join(*said, "\n"), "task 1 checks it already"); told != (name == "he leaves it out") {
+				t.Errorf("the owner told why: %t", told)
 			}
 		})
 	}
 }
 
-// Main's own command never stands in for an advisor's test: under its number
-// it is refused, and one that holds beside it does not close the plan.
-func TestMainHasNoTestInTheirPlace(t *testing.T) {
-	m, _, replies := advisedWork(t, "TEST: git grep 'corrected a.txt")
-	m.headless, m.permissionMode = true, "trusted"
-	rewrite := []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: tryTool, Arguments: []byte(`{"mistake":"x","requirement":"A1","command":"git grep --no-index -q corr a.txt"}`)}}}}
-	closed, why, p := workToTheEnd(t, m, append(replies, reads("a.txt"), says("KEEP"), rewrite, tryCall("Wrong word.", "git grep --no-index -q corr a.txt"), says("Done."), says("Done."), says("Done."))...)
-	if closed || !strings.Contains(why, "A1") {
-		t.Fatalf("closed %t, %q", closed, why)
-	}
-	heard := ""
-	for _, message := range p.last.Messages {
-		heard += message.Content + "\n"
-	}
-	if !strings.Contains(heard, "A1 is advisor's test, and only they change it. Nothing was run.") {
-		t.Error("the rewrite was not refused by name")
-	}
-	for _, try := range m.readTries(m.readSpec().ID) {
-		if try.For == "A1" {
-			t.Errorf("something was recorded as their test: %+v", try)
+// Once it broke, Main puts no softer test in its place and does not leave it
+// out by himself: he repairs, or brings it to the owner in his own words.
+func TestWhatBrokeIsNotMainsToLeave(t *testing.T) {
+	done, wrong := says("Done."), tryCall("Wrong word.", "git grep --no-index -q corr a.txt")
+	for answer, closes := range map[string]bool{"nobody": false, "": false, "Keep it open": false, "Leave it, close this point": true, "Greet them first.": false} {
+		m, _, replies := advisedWork(t, "TEST: git grep --no-index -q marhaba a.txt")
+		asked := ""
+		if m.headless = answer == "nobody"; m.headless {
+			m.permissionMode = "trusted"
 		}
+		m.project.AskOwner = func(_ context.Context, question string, _ []string) (string, error) {
+			asked = question
+			return answer, nil
+		}
+		closed, why, p := workToTheEnd(t, m, append(replies, aboutPoint(map[string]string{}), aboutPoint(map[string]string{"command": "git grep --no-index -q corr a.txt"}),
+			aboutPoint(map[string]string{"leave": "nobody asked for Arabic"}), wrong, done, done, done)...)
+		heard := ""
+		for _, message := range p.last.Messages {
+			heard += message.Content + "\n"
+		}
+		if closed != closes || !closes && !strings.Contains(why, "The word may be missing.") || !strings.Contains(heard, "A1 broke, so no other command takes its place") {
+			t.Errorf("%q: closed %t, %q", answer, closed, why)
+		}
+		if (asked == "") != m.headless || asked != "" && !strings.Contains(asked, "Why leave it: nobody asked for Arabic") {
+			t.Errorf("%q: asked %q", answer, asked)
+		}
+	}
+}
+
+// An advisor's reading opens no card: what needs the owner's yes goes to Main.
+func TestAnAdvisorOpensNoCard(t *testing.T) {
+	m, _ := workerModel(t, "")
+	asked := 0
+	approve := m.approver(func(context.Context, string, string) (bool, error) { asked++; return true, nil }, func(string, string) {})
+	m.permissionMode = "approve"
+	if ok, err := approve(context.WithValue(t.Context(), advisorRunKey{}, true), tools.ReadFolderAction, "Folder: /elsewhere"); ok || err == nil || asked != 0 {
+		t.Errorf("an advisor asked the owner: %t %v", ok, err)
+	}
+	if ok, err := approve(t.Context(), tools.ReadFolderAction, "Folder: /elsewhere"); !ok || err != nil || asked != 1 {
+		t.Errorf("Main could not ask: %t %v", ok, err)
 	}
 }
 
@@ -236,7 +257,7 @@ func TestAnUnwatchedRunAndTheAdvisorsTest(t *testing.T) {
 			ownSettings(t)
 			m, root := projectWithPlan(t, "- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git grep --no-index -q . a.txt\n")
 			var mu sync.Mutex
-			mains, advisor := 0, []string{}
+			mains, sent, advisor := 0, 0, []string{}
 			server := localModel(t, func(_ int, body string) []frame {
 				mu.Lock()
 				defer mu.Unlock()
@@ -256,6 +277,11 @@ func TestAnUnwatchedRunAndTheAdvisorsTest(t *testing.T) {
 				case 2:
 					return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
 				}
+				// Main moves each step on: the test, the objection, the test again.
+				if steps := []frame{{"requirement": "A1"}, {"requirement": "A1", "objection": "the shell cannot read it"}, {"requirement": "A1"}}; strings.Contains(body, "Nothing of it ran.") && sent < len(steps) {
+					sent++
+					return callsTool("t"+strconv.Itoa(sent), tryTool, steps[sent-1])
+				}
 				return saysText("Done.")
 			})
 			m.baseURL, m.modelName, m.judgeModels = server, "local", []string{"advisor"}
@@ -263,7 +289,7 @@ func TestAnUnwatchedRunAndTheAdvisorsTest(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := runProgram(t, root, server, nil, "--trusted", "-c", "run", "go on")
-			if out.code != c.code || !strings.Contains(out.stderr, c.said) || len(advisor) != 4 || !strings.Contains(advisor[3], "Mr. Code could not use this test: the shell cannot read it") {
+			if out.code != c.code || !strings.Contains(out.stderr, c.said) || len(advisor) != 4 || !strings.Contains(advisor[3], "The objection: the shell cannot read it") {
 				t.Fatalf("%+v\nthe advisor was asked %d times", out, len(advisor))
 			}
 			_, _, _, open := m.openPlan()
@@ -315,14 +341,17 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 	}
 }
 
-// A test that already ran on these files is not sent back to its author for
-// that, and one that Main or another advisor also tried still runs.
+// Main runs several of their tests with one word, each once on these files, also
+// when two are the same command.
 func TestATestThatRanStaysWhereItIs(t *testing.T) {
-	m, said, replies := advisedWork(t, "TEST: git grep --no-index -q marhaba a.txt\nOPEN: again.\nTEST: git grep --no-index -q marhaba a.txt")
-	again := []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: tryTool, Arguments: []byte(`{"mistake":"x","requirement":"A1"}`)}}}}
-	_, why, p := workToTheEnd(t, m, append(replies, again, says("Done."), says("Done."), says("Done."))...)
-	if all := strings.Join(*said, "\n"); strings.Contains(all, "returned") || p.i != 6 || len(m.readTries(m.readSpec().ID)) != 2 {
-		t.Fatalf("%q after %d replies, %+v\n%s", why, p.i, m.readTries(m.readSpec().ID), all)
+	m, _, replies := advisedWork(t, "TEST: git grep --no-index -q marhaba a.txt\nOPEN: again.\nTEST: git grep --no-index -q marhaba a.txt")
+	_, why, p := workToTheEnd(t, m, append(replies, aboutPoint(map[string]string{"requirement": "A1, A2"}), aboutPoint(map[string]string{"mistake": "x"}), says("Done."), says("Done."), says("Done."))...)
+	heard := ""
+	for _, message := range p.last.Messages {
+		heard += message.Content + "\n"
+	}
+	if tries := m.readTries(m.readSpec().ID); len(tries) != 2 || !strings.Contains(heard, "A1 already ran on these files") {
+		t.Fatalf("%q, %+v\n%s", why, tries, heard)
 	}
 }
 
@@ -361,7 +390,7 @@ func TestARepairIsReadAlone(t *testing.T) {
 	}
 	first := says("OPEN: R1 The word is there.\nTEST: git grep --no-index -q corr a.txt\nOPEN: It is signed.\nTEST: git grep --no-index -q signed a.txt")
 	write := callsFor("write_file", map[string]string{"path": "a.txt", "content": "corrected and signed\n"})
-	closed, why, p := workToTheEnd(t, m, reads("a.txt"), first, write, says("Repaired."), reads("a.txt"), says("NOTHING OPEN"), says("It is finished."))
+	closed, why, p := workToTheEnd(t, m, reads("a.txt"), first, aboutPoint(map[string]string{"requirement": "A1, A2"}), write, says("Repaired."), reads("a.txt"), says("NOTHING OPEN"), says("It is finished."))
 	if !closed {
 		t.Fatalf("%q after %d replies\n%s", why, p.i, strings.Join(said, "\n"))
 	}
@@ -442,13 +471,13 @@ func TestAnObjectionEnds(t *testing.T) {
 		asked++
 		return agent.Reading{Said: "KEEP: it is right.", Read: 1}
 	})
-	if got, _, err := m.objectTo(ctx, plan, point, "No.", nil); err != nil || !got.IsError || asked != 0 || !strings.Contains(got.Content, "it stands") {
+	if got, err := m.objectTo(ctx, plan, point, "No."); err != nil || !got.IsError || asked != 0 || !strings.Contains(got.Content, "rounds about the test for A1 are over") {
 		t.Fatalf("%+v %v, asked %d", got, err, asked)
 	}
 	if err := m.keepAnswer(plan.ID, now, "A1", pointAnswer{Test: "false"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := m.objectTo(ctx, plan, point, "No.", nil); err != nil || asked != 1 || readAnswers(m.reviewPath(plan.ID, now) + ".answers")["A1"].Rounds != 1 {
+	if _, err := m.objectTo(ctx, plan, point, "No."); err != nil || asked != 1 || readAnswers(m.reviewPath(plan.ID, now) + ".answers")["A1"].Rounds != 1 {
 		t.Fatalf("%v, asked %d", err, asked)
 	}
 }

@@ -296,12 +296,15 @@ type copyKey struct{}
 
 func (p *Project) sandboxFolders(ctx context.Context, folders []string) (string, []string) {
 	dir, _ := ctx.Value(copyKey{}).(string)
-	switch {
-	case dir == "":
+	if dir == "" {
 		return p.Root, folders
-	case p.SandboxImage != "":
+	}
+	if _, trial := ctx.Value(trialKey{}).(string); trial || p.SandboxImage != "" {
+		// A trial is boxed around the copy alone: the project stays out of reach.
 		return dir, folders
 	}
+	// A check Mr. Code runs in a copy keeps the project's own folders (linked
+	// packages in it) writable, as before.
 	return p.Root, append(slices.Clone(folders), dir)
 }
 

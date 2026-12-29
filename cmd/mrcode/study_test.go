@@ -487,3 +487,17 @@ func TestTheStudysShapeComesBeforeIt(t *testing.T) {
 		}
 	}
 }
+
+// With no sandbox and nobody watching, nothing is tried: only a sandbox keeps
+// a command in its copy. With the owner there, their permissions decide.
+func TestATrialNobodyWatchesNeedsASandbox(t *testing.T) {
+	t.Setenv("MRCODE_SANDBOX", "off")
+	for _, headless := range []bool{true, false} {
+		m, _ := workerModel(t, "")
+		m.project.ApproveCommand, m.headless = approveAll, headless
+		got := callTool(t, m.tryInCopyTool(), map[string]any{"command": "git --version", "seconds": 20})
+		if refused := strings.Contains(got.Content, "no sandbox to keep a trial"); refused != headless {
+			t.Errorf("headless %v: %s", headless, got.Content)
+		}
+	}
+}

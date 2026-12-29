@@ -38,17 +38,24 @@ const (
 // else. `MRCODE_SANDBOX=off` is the owner's explicit way out, and the note then
 // says so plainly instead of implying protection that is not there.
 func sandbox(cmd *exec.Cmd, projectRoot, image string, network bool, writable ...string) (SandboxMode, string) {
-	return sandboxWith(cmd, projectRoot, image, network, true, writable)
+	return sandboxWith(cmd, projectRoot, "", image, network, true, writable)
+}
+
+// sandboxHidden is sandbox with a second root whose private files stay out of
+// reach: a trial is boxed around its copy, while the project's own private
+// files are still the project's.
+func sandboxHidden(cmd *exec.Cmd, projectRoot, hiddenRoot, image string, network bool, writable ...string) (SandboxMode, string) {
+	return sandboxWith(cmd, projectRoot, hiddenRoot, image, network, true, writable)
 }
 
 // sandboxGit protects a step of the git tool: a step the owner approved may
 // change git's settings (a remote, a branch's upstream); hooks stay closed.
 func sandboxGit(cmd *exec.Cmd, projectRoot string, approved bool, writable ...string) SandboxMode {
-	mode, _ := sandboxWith(cmd, projectRoot, "", false, !approved, writable)
+	mode, _ := sandboxWith(cmd, projectRoot, "", "", false, !approved, writable)
 	return mode
 }
 
-func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings bool, writable []string) (SandboxMode, string) {
+func sandboxWith(cmd *exec.Cmd, projectRoot, hiddenRoot, image string, network, keepSettings bool, writable []string) (SandboxMode, string) {
 	if cmd == nil {
 		return SandboxNone, ""
 	}
@@ -78,7 +85,7 @@ func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings
 		}
 	}
 	// Otherwise the platform's own tool, if it is installed.
-	return wrapNative(cmd, projectRoot, network, keepSettings, writable), ""
+	return wrapNative(cmd, projectRoot, hiddenRoot, network, keepSettings, writable), ""
 }
 
 // secretPlaces are the folders and files under the home folder that hold

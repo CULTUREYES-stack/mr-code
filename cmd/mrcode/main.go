@@ -100,6 +100,8 @@ type approvalMsg struct {
 	reply  chan string
 	// secret is the name of a key the owner types unseen; it goes only to reply.
 	secret string
+	// then goes on with the answer to a question no turn waits for.
+	then func(m *model, answer string) tea.Cmd
 	// options are the answers a question offers; the owner picks one or types
 	// their own.
 	options []string
@@ -365,6 +367,10 @@ type model struct {
 	newChat string
 	// openWaits: the owner chose the folder, so the next word is theirs.
 	openWaits bool
+	// openGoesOn: the chat moves with a request still to do, which goes on there.
+	openGoesOn bool
+	// goOnDue: a resumed chat has an open plan, and the owner is asked about it.
+	goOnDue bool
 	// openContinue: the owner means earlier work there; its latest
 	// conversation goes on.
 	openContinue bool
@@ -1016,6 +1022,7 @@ func (m *model) Init() tea.Cmd {
 		m.continueOpened = false
 		m.addBlock("notice", "Project opened", m.root)
 		opened := agent.NotePrefix + "The project folder " + m.root + " is now open, with its own tools and storage. Continue with the owner's request from here"
+		m.goOnDue = false // the owner's request moved here: it goes on
 		if m.sessionPlan != "" && m.blueprintLocked {
 			// A chat on the open plan goes on inside the work: Coder, file gate, proof.
 			resume = m.startWork(opened + ", through the work on the approved plan, from the proof board.")
@@ -1024,6 +1031,11 @@ func (m *model) Init() tea.Cmd {
 			m.status = "Waiting for model · Esc cancels"
 			resume = m.runTurn(opened + ".")
 		}
+	} else if ask := m.askToGoOn(); ask != nil {
+		resume = ask
+	}
+	if q := m.chooseQuestionWaiting(); q != nil && !m.inEditor() {
+		resume = tea.Batch(resume, m.askChooseQuestion(q))
 	}
 	var phone tea.Cmd
 	if m.rejoinPhone {
@@ -1031,6 +1043,48 @@ func (m *model) Init() tea.Cmd {
 		phone = m.handleRemote("/remote-control")
 	}
 	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote(), phone)
+}
+
+// goOnYes is the answer that lets the open plan's work go on.
+const goOnYes = "Continue"
+
+// askToGoOn asks, after the brief of a resumed chat, whether the work on its
+// open plan goes on. Nothing runs until the owner says so.
+func (m *model) askToGoOn() tea.Cmd {
+	due := m.goOnDue
+	m.goOnDue = false
+	if !due || m.inEditor() || m.client == nil || m.modelName == "" || m.busy || m.working {
+		return nil
+	}
+	return m.putQuestion("Continue the work on the approved plan where it stopped?", []string{goOnYes, "Not now"}, func(m *model, answer string) tea.Cmd {
+		switch answer {
+		case goOnYes:
+			return m.startWork("continue")
+		case "", "Not now":
+			m.status = "Ready"
+			return nil
+		}
+		return m.sendMessage(answer)
+	})
+}
+
+// putQuestion asks the owner something outside a turn; then goes on with what
+// they said, wherever they answered.
+func (m *model) putQuestion(question string, options []string, then func(*model, string) tea.Cmd) tea.Cmd {
+	ask := approvalMsg{ctx: context.Background(), prompt: question, reply: make(chan string, 1), options: options, then: then}
+	return func() tea.Msg {
+		m.approvalQueue <- ask
+		return nil
+	}
+}
+
+// goOnAfter goes on after a question's answer: the turn that asked reads it, or
+// what was to follow begins.
+func (m *model) goOnAfter(a *approvalMsg, answer string) tea.Cmd {
+	if a.then == nil {
+		return waitApproval(m.approvalQueue)
+	}
+	return tea.Batch(waitApproval(m.approvalQueue), a.then(m, answer))
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -1731,6 +1785,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		if m.openAfterTurn != "" {
 			path, cont := m.openAfterTurn, m.openContinue
+			m.openGoesOn = true
 			m.openAfterTurn, m.openContinue = "", false
 			// The tool already told the model the project is open, so the move
 			// happens unless the owner stopped the turn.
@@ -2220,11 +2275,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						// Left without answering: the words are not lost.
 						m.input.SetValue(strings.TrimSpace(m.input.Value() + "\n" + words))
 					}
-					m.pending.reply <- answer
+					asked := m.pending
+					asked.reply <- answer
 					m.pending = nil
 					m.questionInput.Reset()
 					m.status = "Continuing"
-					return m, waitApproval(m.approvalQueue)
+					return m, m.goOnAfter(asked, answer)
 				default:
 					var cmd tea.Cmd
 					m.questionInput, cmd = m.questionInput.Update(msg)
