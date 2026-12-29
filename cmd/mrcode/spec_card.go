@@ -310,7 +310,7 @@ func (m *model) specPageSize() int {
 //
 // Beside an open plan they can also leave the card and go on with that plan.
 func (m *model) planChoices() []string {
-	if m.specCard != nil && m.specCard.Replaces != "" {
+	if m.specCard != nil && (m.specCard.Next || m.specCard.Replaces != "") {
 		return append(m.cardAnswers(), "back")
 	}
 	return m.cardAnswers()
