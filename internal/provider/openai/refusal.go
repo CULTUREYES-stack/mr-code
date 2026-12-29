@@ -18,6 +18,8 @@ var (
 	// spent is money, a free allowance or a set spending limit used up: no
 	// wait of minutes brings it back.
 	spent = regexp.MustCompile(`(?i)credit_balance_exhausted|credit balance is too low|insufficient (?:balance|credits?|funds)|billing_(?:not_active|error)|payment[ _]required|(?:spend|usage)_limit_(?:exceeded|reached)|(?:spend|usage) limits?\b.{0,40}(?:reached|exceeded)|freetieronly|free (?:tier|quota).{0,60}exhausted|arrearage|overdue[ -]payment|exceeded_current_quota|reached your (?:specified )?.{0,20}usage limits`)
+	// soon is a limit that starts again by itself within minutes.
+	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b`)
 	// closed is a model or an account that is not open to this key.
 	closed = regexp.MustCompile(`(?i)model_?not_?found|model_(?:decommissioned|deprecated|retired)|decommissioned|unpurchased|(?:does not|do not|don't) have access to (?:the |this )?model`)
 )
@@ -28,6 +30,8 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 	switch {
 	case status == http.StatusPaymentRequired && header("Retry-After") != "":
 		return c.refusal(header, err) // costs still settling, not an empty account
+	case status == http.StatusTooManyRequests && soon.MatchString(message):
+		return c.refusal(header, err)
 	case spent.MatchString(message) && status != http.StatusUnprocessableEntity:
 		return &provider.Out{Why: "has no credit or allowance left", Err: err}
 	case busyStatus(status) && !strings.EqualFold(header("X-Should-Retry"), "false"):

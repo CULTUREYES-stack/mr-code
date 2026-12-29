@@ -27,6 +27,7 @@ func TestWhatARefusalMeans(t *testing.T) {
 		{"alibaba minute", `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}`, "", "busy", 429},
 		{"alibaba free", `{"error":{"code":"AllocationQuota.FreeTierOnly","message":"The free tier of the model has been exhausted."}}`, "", "out", 403},
 		{"alibaba overdue", `{"error":{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}}`, "", "out", 400},
+		{"a minute's limit", `{"error":{"message":"Token usage limit per minute exceeded, retry shortly"}}`, "2", "busy", 429},
 		{"moonshot", `{"error":{"type":"exceeded_current_quota_error"}}`, "", "out", 429},
 		{"deepseek", `{"error":{"message":"Insufficient Balance"}}`, "", "out", 402},
 		{"openrouter settling", `{"error":{"message":"in-flight budget"}}`, "3", "busy", 402},

@@ -921,13 +921,15 @@ func (p *Project) runCommands(ctx context.Context, commands []string, timeout ti
 		if err != nil {
 			result.Content += "\n" + err.Error()
 		}
+		// The next command's guards know a key this one showed.
+		result.Content = p.secrets.hide(result.Content)
 		fmt.Fprintf(&out, "\n\n[%d] $ %s\n%s", i+1, command, strings.TrimSpace(result.Content))
 		run := result.Execution
 		if ctx.Err() != nil {
 			group.Status = "interrupted"
 			return agent.ToolResult{Content: strings.TrimSpace(out.String()), Execution: group}, ctx.Err()
 		}
-		if run != nil && run.Status == "not run" {
+		if run != nil && run.Status == "not run" && (strings.HasPrefix(result.Content, OwnerDenied) || strings.HasPrefix(result.Content, NobodyAllowed)) {
 			group.Status = "not run"
 			if done > 0 {
 				group.Status = "failed"

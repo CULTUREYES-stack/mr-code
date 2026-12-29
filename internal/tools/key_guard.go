@@ -156,8 +156,9 @@ var everydayValue = regexp.MustCompile(`(?i)^([a-z]{1,11}([_-][a-z]{1,11})*|\w+:
 // that no copy was kept of, stays and is left for the model to mend. It is a
 // step of its own, so /undo brings back what was taken.
 func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time) (back []string) {
+	strays := p.StrayKeys(since)
 	keys := p.secrets.guarded(true)
-	for _, stray := range p.StrayKeys(since) {
+	for _, stray := range strays {
 		rel, name, _ := strings.Cut(stray, ": ")
 		if start.unheld[rel] || generatedPath(rel) {
 			continue
@@ -191,12 +192,7 @@ func (h *heldSecrets) guarded(all bool) map[string]string {
 	if !HideFoundKeys {
 		return out
 	}
-	public := map[string]bool{}
-	for name, value := range h.private {
-		if publicWord.MatchString(name) {
-			public[value] = true
-		}
-	}
+	public := h.public()
 	for name, value := range h.values {
 		if !public[value] && (all || !h.inFiles[value] || len(shapedKeys(value)) > 0) {
 			out[name] = value
@@ -208,6 +204,23 @@ func (h *heldSecrets) guarded(all bool) map[string]string {
 		}
 	}
 	return out
+}
+
+// public are the values the project's .env gives a public name. It needs mu.
+func (h *heldSecrets) public() map[string]bool {
+	public := map[string]bool{}
+	for name, value := range h.private {
+		if publicWord.MatchString(name) {
+			public[value] = true
+		}
+	}
+	return public
+}
+
+func (h *heldSecrets) isPublic(value string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.public()[value]
 }
 
 // foundNames are the names of the keys found so far.
@@ -253,6 +266,9 @@ func (h *heldSecrets) keyInText(text, had string) string {
 	return ""
 }
 
+// shapedMost is the largest file searched for keys nobody has seen yet.
+const shapedMost = 4 << 20
+
 // shippedDir names the folders a build or a site is handed over in.
 var shippedDir = regexp.MustCompile(`(^|/)(dist|build|out|public|static|release|releases|target|\.next|\.nuxt|\.output|\.svelte-kit|www|_site)/`)
 
@@ -262,7 +278,8 @@ var shippedDir = regexp.MustCompile(`(^|/)(dist|build|out|public|static|release|
 func (p *Project) StrayKeys(since time.Time) []string {
 	p.secrets.learnEnv(p.Root)
 	keys, known := p.secrets.guarded(true), p.secrets.guarded(false)
-	if len(keys) == 0 || p.Launch {
+	fresh := !since.IsZero() && HideFoundKeys // a key nobody has seen yet counts too
+	if len(keys) == 0 && !fresh || p.Launch {
 		return nil
 	}
 	var out []string
@@ -295,6 +312,12 @@ func (p *Project) StrayKeys(since time.Time) []string {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
+		if fresh && len(data) <= shapedMost && !bytes.ContainsRune(data, 0) {
+			if shaped := shapedKeys(string(data)); len(shaped) > 0 {
+				p.secrets.hide(strings.Join(shaped, "\n")) // gives each its name
+				keys, known = p.secrets.guarded(true), p.secrets.guarded(false)
+			}
+		}
 		here := known
 		if shippedDir.MatchString(rel) {
 			here = keys
@@ -417,6 +440,11 @@ func (p *Project) commitRefusal(command string) string {
 		for _, name := range sortedNames(keys) {
 			if strings.Contains(gains[rel], keys[name]) && !strings.Contains(p.committed(rel), keys[name]) {
 				return "Not committed: " + rel + " holds the key " + name + ", which would stay in git's history. Take it out first. " + keepKeyAdvice
+			}
+		}
+		for _, key := range shapedKeys(gains[rel]) {
+			if !p.secrets.isPublic(key) && !strings.Contains(p.committed(rel), key) {
+				return "Not committed: " + rel + " holds what looks like a real key (" + key[:min(4, len(key))] + "…), which would stay in git's history. Take it out first. " + keepKeyAdvice
 			}
 		}
 	}

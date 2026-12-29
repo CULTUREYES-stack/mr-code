@@ -289,3 +289,43 @@ func TestKeysOfDeepAndChangedFiles(t *testing.T) {
 		t.Errorf("the new key is shown: %q", got)
 	}
 }
+
+// A key nobody has seen is known by its shape: a script that writes one
+// silently has its file put back, and no commit takes one in, also when the
+// file was written in the same step. A refused commit stops no other command.
+func TestAnUnseenKeyIsNotCommitted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	key := "AKIA" + "Q7ZP4M2N8VB3KD1X"
+	p := gitProject(t, map[string]string{"gen.sh": "a=AKIAQ7ZP\nprintf 'aws = \"%s4M2N8VB3KD1X\"\\n' $a > cfg.py\n"})
+	commit := "git add -A && git -c user.name=T -c user.email=t@t.test commit -qm x"
+	clean := func(when, said string) {
+		t.Helper()
+		if log, _ := exec.Command("git", "-C", p.Root, "log", "-p").CombinedOutput(); strings.Contains(string(log), key) || strings.Contains(said, key) {
+			t.Fatalf("%s: the key got through:\n%s", when, said)
+		}
+	}
+	got := use(t, p, "run_command", map[string]any{"command": "sh gen.sh"})
+	if data, _ := os.ReadFile(filepath.Join(p.Root, "cfg.py")); strings.Contains(string(data), key) && !strings.Contains(got, "cfg.py") {
+		t.Fatalf("it stayed and nothing was said: %s", got)
+	}
+	clean("written by a script", got)
+	got = use(t, p, "run_command", map[string]any{"commands": []string{"printf 'aws = \"" + key + "\"\\n' > cfg.py", commit, "echo later"}})
+	if !strings.Contains(got, "later") || strings.Contains(got, "Not run after that") {
+		t.Fatalf("the rest did not run: %s", got)
+	}
+	clean("in one step", got)
+	if err := os.WriteFile(filepath.Join(p.Root, "cfg.py"), []byte("aws = '"+key+"'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewProject(p.Root, p.ApproveCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = use(t, fresh, "run_command", map[string]any{"commands": []string{commit, "echo later"}})
+	if !strings.Contains(got, "Not committed: cfg.py") || !strings.Contains(got, "[2] $ echo later\n") || strings.Contains(got, "Not run after that") {
+		t.Fatalf("already there: %s", got)
+	}
+	clean("already there", got)
+}
