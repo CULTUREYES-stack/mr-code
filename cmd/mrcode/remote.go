@@ -210,6 +210,8 @@ type remoteBlock struct {
 	// Fold is what stays on screen of a long message to or from an advisor
 	// until it is opened.
 	Fold string `json:"fold,omitempty"`
+	// Lines is the owner's thinking_lines: how much of a bubble stays.
+	Lines int `json:"lines,omitempty"`
 	// ID is for an editor, which gets each block once.
 	ID string `json:"id,omitempty"`
 	// Tool names a step for an editor; the phone gets only "thinking", which
@@ -625,6 +627,9 @@ func (m *model) remoteBlocksPayload() remoteBlocks {
 			Streaming: b.kind == "assistant" && m.streamBlock > 0 && i == m.streamBlock-1,
 			Clock:     messageClock(b) + doneClock(b),
 			Detail:    remoteCapBody(strings.TrimSpace(ansi.Strip(b.actor + "\n" + b.detail))),
+		}
+		if m.bubble(b) && !whole {
+			block.Lines = thinkingLines
 		}
 		if m.bubble(b) && b.toolName == "thinking" {
 			block.Tool = b.toolName

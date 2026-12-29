@@ -754,6 +754,7 @@
     head.appendChild(makeEl('span', 'think__title', !thinks ? block.title : running ? 'Thinking' : 'Thought'));
     if (block.clock) head.appendChild(makeEl('span', 'think__took', block.clock));
     var body = makeEl('div', 'think__body');
+    if (block.lines) body.style.setProperty('--lines', block.lines);
     var said = String(block.body || '').trim();
     var words = makeEl('div', 'think__words');
     body.appendChild(words);

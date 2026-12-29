@@ -1499,7 +1499,7 @@ func (m *model) keepNoteTool() agent.Tool {
 		defer notesMu.Unlock()
 		path := filepath.Join(m.stateDir, "jobs", plan.ID, "notes")
 		kept, _ := os.ReadFile(path)
-		if err := writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(args.Note), " ")+"\n")...), false); err != nil {
+		if err := writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(m.project.Hide(args.Note)), " ")+"\n")...), false); err != nil {
 			return agent.ToolResult{}, err
 		}
 		return agent.ToolResult{Content: "Kept for the closing report."}, nil

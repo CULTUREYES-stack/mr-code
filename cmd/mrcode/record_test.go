@@ -307,3 +307,18 @@ func TestTheWayToLiveIsKeptWithTheProject(t *testing.T) {
 		t.Fatal(notes)
 	}
 }
+
+// A key he found and wrote in his notes is not readable in MRCODE.md, and the
+// owner's own rules above the record are left as they are.
+func TestTheRecordHoldsNoKey(t *testing.T) {
+	m, root := workerModel(t, "")
+	key, rules := "sk-proj-"+strings.Repeat("Ab3dE9", 8), "# Rules\n\n- Calm colours.\n"
+	putFile(t, root, tools.OwnRules, rules)
+	if err := m.saveRecord("Built with "+key, "the page sends "+key); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, tools.OwnRules))
+	if text := string(data); strings.Contains(text, key) || !strings.HasPrefix(text, rules) || !strings.Contains(text, "the page sends ") {
+		t.Fatal(text)
+	}
+}

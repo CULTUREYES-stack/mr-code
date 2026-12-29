@@ -380,6 +380,10 @@ func TestARunningCommandIsAnOpenBubble(t *testing.T) {
 		t.Errorf("a change does not show what went out and what came in:\n%s", view)
 	}
 	defer func(was int) { thinkingLines = was }(thinkingLines)
+	thinkingLines = 5
+	if blocks := m.remoteBlocksPayload().Blocks; blocks[len(blocks)-1].Lines != 5 {
+		t.Errorf("the phone is not told how many lines stay: %+v", blocks[len(blocks)-1])
+	}
 	thinkingLines = 0
 	m.refreshTranscript()
 	if view = ansi.Strip(m.transcript); strings.Contains(view, "│  -old") {

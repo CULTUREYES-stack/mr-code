@@ -155,12 +155,18 @@ func (m *model) saveRecord(logLine, note string) error {
 		b.WriteString("\n" + recordLog + "\n" + strings.Join(log, "\n") + "\n")
 	}
 	b.WriteString("\n" + recordPlan + "\n" + plan + "\n" + tools.RecordEnd + "\n")
+	text := b.String()
+	if rules != "" {
+		rules += "\n\n"
+	}
+	// The owner's rules stay as they wrote them; the record holds no key.
+	text = rules + m.project.Hide(strings.TrimPrefix(text, rules))
 	tmp, err := os.CreateTemp(m.root, ".mrcode-record-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.WriteString(b.String()); err == nil {
+	if _, err = tmp.WriteString(text); err == nil {
 		err = tmp.Chmod(mode)
 	}
 	if closeErr := tmp.Close(); err == nil {
@@ -182,7 +188,7 @@ func (m *model) recordDrift() string {
 		return ""
 	}
 	_, _, written := recordParts(record)
-	if written == strings.TrimSpace(text) || written == m.recordWarned {
+	if written == strings.TrimSpace(m.project.Hide(text)) || written == m.recordWarned {
 		return ""
 	}
 	m.recordWarned = written

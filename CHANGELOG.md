@@ -31,6 +31,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
 - A test of his own that broke is never quietly replaced by a softer one: you see both, and the report says why.
+- A key he wrote in his own notes is taken out of MRCODE.md; your rules there stay as you wrote them.
+- The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
 - A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
 - One that broke is not his to soften: he repairs the work, or brings it to you and you decide.
 - A Coder that needs a file outside its task tells Main, and Main asks you for it when he hands the task over.
