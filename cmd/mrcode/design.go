@@ -346,7 +346,7 @@ func conditionChanges(old, text string) string {
 func (m *model) redesignFault(text, why string) error {
 	// After a corrected study there is none: the study is the reason.
 	old := m.agreed("design")
-	if _, _, _, open := m.openPlan(); !open || old == "" {
+	if _, _, _, open := m.openPlan(); !open || old == "" || m.forNext("design") {
 		return nil
 	}
 	if strings.TrimSpace(why) == "" {

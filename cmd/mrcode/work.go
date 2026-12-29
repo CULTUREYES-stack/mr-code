@@ -342,7 +342,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return unsaved("this conversation has no saved session yet.")
 			}
 			plan := spec.Parse(body)
-			unstudied := m.beginStage() != ""
+			unstudied := m.stageOf(body, plan) != ""
 			judged := m.judgeChange(ctx, planAreas(plan), args.saidOfChange)
 			straightWhy := strings.TrimSpace(args.Straight)
 			way, err := m.wayToPlan(ctx, straightWhy, plan, body, judged, false)

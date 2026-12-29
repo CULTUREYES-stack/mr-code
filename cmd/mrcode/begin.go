@@ -126,6 +126,16 @@ func (m *model) beginStage() string {
 	return "study"
 }
 
+// stageOf is the same for this plan. The open plan sent again with what the
+// owner adds is past it, whatever is to be chosen for the next one.
+func (m *model) stageOf(body string, plan spec.Spec) string {
+	stage := m.beginStage()
+	if text, open, _, ok := m.openPlan(); ok && stage == "choose" && planName(text, open) == planName(body, plan) {
+		return ""
+	}
+	return stage
+}
+
 // waitingBegin is a study or a design the owner has not answered yet.
 func (m *model) waitingBegin() (specCard, bool) {
 	_, _, record, open := m.openPlan()
@@ -321,8 +331,7 @@ func (m *model) nextWay() string {
 }
 
 // correcting is whether the open plan's own study, design or plan is being
-// corrected: its card waits, the plan must still follow it, or a fault its
-// work named is not mended.
+// corrected: its card waits, or the plan must still follow it.
 func (m *model) correcting() bool {
 	_, plan, _, open := m.openPlan()
 	if !open {
@@ -335,7 +344,7 @@ func (m *model) correcting() bool {
 		return true
 	}
 	cause, held := m.openCause(plan.ID, time.Time{})
-	return held && cause.Where != "owner"
+	return held && cause.Where == "study" && m.studyCorrected(cause)
 }
 
 // forNext is whether a piece sent now is for what comes next, and not the open
@@ -471,6 +480,9 @@ func (m *model) keepNextDrafts() error {
 		if text := m.beginText(kind + nextDraft); text != "" {
 			if err := writeState(path, []byte(text+"\n"), false); err != nil {
 				return err
+			}
+			if kind == "plan" && path != m.sessionPath+".draft.md" {
+				go m.say("The next plan waits in the conversation that sent it: /sessions opens it.") // also called from the window itself
 			}
 			_ = os.Remove(m.beginPath(kind + nextDraft))
 		}
@@ -918,7 +930,7 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 	if m.beginWaits() {
 		return "the owner has not answered what you already sent them. End your reply and let them read it in its card", nil
 	}
-	switch stage := m.beginStage(); {
+	switch stage := m.stageOf(body, plan); {
 	case stage == "study" || stage == "choose":
 		return notChosen, nil
 	case stage == "" && m.beginText(chosenFile) == openPlanKind:
@@ -934,7 +946,7 @@ func (m *model) wayToPlan(ctx context.Context, straight string, plan spec.Spec, 
 			return "the study is no part of a plan. Take \"## Study\" out: a full plan begins with its requirements", nil
 		}
 	}
-	if m.beginStage() == "" {
+	if m.stageOf(body, plan) == "" {
 		if m.beginText("skipped") == "" && !m.launch {
 			gap := m.planGap(body)
 			if err := m.liveTestFault(body, plan); err != nil {
@@ -1051,6 +1063,9 @@ func (m *model) approveBegin() tea.Cmd {
 	said, next := "Saved. Next: which plan it needs.", "The owner approved the study, and it is closed. Next, apart from it: propose which plan it needs (choose_plan)."
 	if corrects {
 		said, next = "Saved. Next: the plan follows it.", "The owner approved the corrected study. Correct what it changes: the design where there is one (propose_design), then the plan (propose_plan with changes)."
+	}
+	if beside && card.Kind == "design" {
+		_ = os.Remove(m.beginPath("plan" + nextDraft)) // drawn for the design before this one
 	}
 	if beside && m.correcting() {
 		said, next = "Saved. The open plan's correction comes first.", "The owner approved this for what comes next. The correction of the open plan comes first; then go on with it."

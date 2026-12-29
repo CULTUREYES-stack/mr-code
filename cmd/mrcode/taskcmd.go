@@ -42,9 +42,15 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 			m.addBlock("notice", title, said)
 			return m, nil
 		case "skip":
+			card, waiting := m.waitingBegin()
+			if waiting && card.Next && card.Kind == "design" && !m.busy && !m.working {
+				// The study and the choice stay: only the design is skipped.
+				m.dropNextPlan()
+				waiting = false
+			}
 			if m.busy || m.working {
 				m.waitsForWork(command)
-			} else if card, waiting := m.waitingBegin(); waiting && (card.Next || card.Replaces != "") {
+			} else if waiting && (card.Next || card.Replaces != "") {
 				said := "The open plan stays as it was. Say continue, or type /work."
 				aside := m.setAside
 				if card.Next {

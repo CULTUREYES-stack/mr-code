@@ -1073,3 +1073,47 @@ func TestDesignedFirstKeepsTheNextStudy(t *testing.T) {
 	}
 	ownKept(t, m, "after designing first")
 }
+
+// Skipping the next plan's design keeps its study; another design needs no
+// reason about the open plan; and a fault the open plan's work named does not
+// turn what is written for the next plan into a correction.
+func TestTheNextDesignIsItsOwn(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	judged(t, m)
+	yes(t, m, "study", sampleStudy)
+
+	// The owner adds to the open plan before choosing the next.
+	added := fullPlan(twoTasks) + "\n"
+	if m.beginStage() != "choose" || m.stageOf(added, spec.Parse(added)) != "" || m.stageOf("# Another\n", spec.Spec{}) != "choose" {
+		t.Fatal("an addition to the open plan is held for the next one's choice")
+	}
+	if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
+		t.Fatal(got)
+	}
+	if err := m.keepCause(m.readSpec().ID, faultCause{Task: "1", Where: "plan", Shown: "x", At: time.Now().Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.forNext("design") || !m.forNext("plan") || m.correcting() {
+		t.Fatal("what is written for the next plan would correct the open one")
+	}
+	yes(t, m, "design", sampleDesign)
+	if err := m.redesignFault(sampleDesign+"\n- more", ""); err != nil {
+		t.Fatalf("the next design is held to the open plan: %v", err)
+	}
+	if err := m.keepDraft(strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1)); err != nil {
+		t.Fatal(err)
+	}
+	yes(t, m, "design", sampleDesign+"\n- more")
+	if card, waits := m.waitingDraft(); waits {
+		t.Fatalf("a plan for the design before still waits: %+v", card.Next)
+	}
+
+	_ = os.Remove(m.beginPath("design" + nextPart))
+	waitsFor(t, m, "design", sampleDesign)
+	m.runCommand("/plan skip")
+	if _, waits := m.waitingBegin(); waits || m.beginStage() != "" || m.nextWay() != fullPlanKind || m.beginText("study"+nextPart) == "" {
+		t.Fatalf("skipping the design took more with it: waits %v, stage %q, way %q", waits, m.beginStage(), m.nextWay())
+	}
+	ownKept(t, m, "after skipping the next design")
+}
