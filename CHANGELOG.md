@@ -26,6 +26,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **Every provider's own facts.** What a model holds, its longest reply, its prices for long requests and whether it sees pictures are read from its provider's list each time Mr. Code opens, also for team members and backup models at other providers. Where a provider names no size, the model itself says when it is full, and that is remembered.
 - **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. A provider that is only busy is waited for as long as it says.
 - **A summary is a summary.** When the model answers with a step of the work instead, it is asked again, and without one the conversation stays as it is.
+- **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When a file changes, and for the finished work, it reads again.
 
 ## 1.7.0
 

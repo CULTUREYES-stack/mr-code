@@ -713,3 +713,45 @@ func TestTheWordsOfTheWorkStayInTheWork(t *testing.T) {
 		}
 	}
 }
+
+// An advisor does not open the same files again for the design and the plan. It
+// reads anew once a file changed, and always for the finished work.
+func TestAnAdvisorKeepsWhatItReadUntilFilesChange(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	putFile(t, root, "code.txt", "THE CODE AS IT IS")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	knew, began := false, true
+	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		has := slices.ContainsFunc(r.Messages, func(one provider.Message) bool { return strings.Contains(one.Content, "THE CODE AS IT IS") })
+		if began {
+			knew, began = has, false
+		}
+		if !has {
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: "read_file", Arguments: json.RawMessage(`{"path":"code.txt"}`)}}}}}, nil
+		}
+		return sayStep("Fine.")
+	})}
+	for _, step := range []struct {
+		what         string
+		open, change bool
+		knows        bool
+	}{
+		{what: "study"},
+		{what: ownView, knows: true},
+		{what: "design", knows: true},
+		{what: "plan", knows: true},
+		{what: ownView}, // it knows the design now
+		{what: finishedWork, open: true},
+		{what: "plan", change: true},
+	} {
+		if step.change {
+			putFile(t, root, "other.txt", "new")
+		}
+		began = true
+		reading := m.consult(context.Background(), main, "Advisor", []string{"one"}, wholeReview(step.what, "BODY", "- words"), "x", step.open, nil, func(string, string, string, string) {})
+		if reading.Read != 1 || knew != step.knows {
+			t.Fatalf("%+v: it came with what it read: %v; %+v", step, knew, reading)
+		}
+	}
+}

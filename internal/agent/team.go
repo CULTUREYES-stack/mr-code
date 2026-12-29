@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,6 +24,10 @@ type Team struct {
 	Validate     func(string) error // check on an advisor's answer
 	Judges       []*Agent
 	OnJudgeEvent func(JudgeEvent)
+	// Earlier is what an advisor still has of its last reading, Keep what it
+	// has after this one. nil: each reading starts new.
+	Earlier func(model string) []provider.Message
+	Keep    func(model string, messages []provider.Message)
 }
 
 // Consult asks every advisor the same question at once and returns every
@@ -60,7 +65,14 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 					judge.OnToolResult(call, result, err)
 				}
 			}
-			turn, err := reader.RunTurn(ctx, messages, question)
+			before := messages
+			if t.Earlier != nil {
+				before = append(slices.Clone(messages), t.Earlier(judge.Model)...)
+			}
+			turn, err := reader.RunTurn(ctx, before, question)
+			if t.Keep != nil && err == nil && !turn.Paused {
+				t.Keep(judge.Model, turn.Messages)
+			}
 			event := JudgeEvent{Model: judge.Model}
 			text := strings.TrimSpace(turn.AssistantText)
 			switch {

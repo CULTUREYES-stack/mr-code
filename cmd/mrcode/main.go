@@ -569,6 +569,9 @@ type model struct {
 	coderModel  string
 	// coderHistory is what each Coder did in earlier handoffs of one task.
 	coderHistory map[string][]provider.Message
+	// advisorTalks is what each advisor read and said last, by its role, model
+	// and chat.
+	advisorTalks map[string]advisorTalk
 	// keptWords are instructions Main gave for a task before the work ran, by
 	// plan and task, until they are handed over.
 	keptWords map[string]string

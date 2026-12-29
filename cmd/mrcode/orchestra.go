@@ -1743,8 +1743,41 @@ func noLane(name string) string {
 	return "No such lane now: " + name + "."
 }
 
+// advisorTalk is an advisor's reading so far, and the project it was made of.
+type advisorTalk struct {
+	workspace string
+	messages  []provider.Message
+}
+
+var advisorTalksMu sync.Mutex
+
+// talkedBefore is what an advisor has already read and said, while the project
+// is still the same. Its own answer to the study is given before it knows the
+// design, so a talk that went past the study is not brought to it.
+func (m *model) talkedBefore(key, workspace string, alone bool) []provider.Message {
+	advisorTalksMu.Lock()
+	defer advisorTalksMu.Unlock()
+	talk := m.advisorTalks[key]
+	if workspace == "" || talk.workspace != workspace || alone && slices.ContainsFunc(talk.messages, func(one provider.Message) bool {
+		return slices.ContainsFunc([]string{"design", "plan", finishedWork, repairedWork}, func(what string) bool { return strings.Contains(one.Content, wholeOf(what)) })
+	}) {
+		return nil
+	}
+	return talk.messages
+}
+
+func (m *model) keepTalked(key, workspace string, messages []provider.Message) {
+	advisorTalksMu.Lock()
+	defer advisorTalksMu.Unlock()
+	if m.advisorTalks == nil {
+		m.advisorTalks = map[string]advisorTalk{}
+	}
+	m.advisorTalks[key] = advisorTalk{workspace, messages}
+}
+
 // consult asks the named models at once, each read-only and on its own, and
-// returns every answer, a failed one included.
+// returns every answer, a failed one included. Until files change, each goes on
+// from what it read before; the finished work is always read new.
 func (m *model) consult(ctx context.Context, main *agent.Agent, label string, ids []string, question, prefix string, mustOpen bool, lacks func(string) error, emitRole func(role, model, kind, text string)) agent.Reading {
 	team := agent.Team{MustOpen: mustOpen, Validate: lacks, OnJudgeEvent: func(event agent.JudgeEvent) {
 		emitRole(label, event.Model, event.Kind, event.Text)
@@ -1758,11 +1791,21 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		right = "" // these are answered in the form the question asks for
 	}
 	inherited := main.Instructions
-	if alone := strings.Contains(question, wholeOf(ownView)); alone || strings.Contains(question, wholeOf("design")) {
+	alone := strings.Contains(question, wholeOf(ownView))
+	if alone || strings.Contains(question, wholeOf("design")) {
 		inherited = strings.Replace(inherited, m.beginPart("design"), "", 1)
 		if text, _, _, open := m.openPlan(); alone && open {
 			inherited = strings.Replace(inherited, lockedNote(text), "", 1)
 		}
+	}
+	workspace := ""
+	if !mustOpen && m.project != nil {
+		workspace = m.project.Workspace(ctx)
+	}
+	talkOf := func(id string) string { return strings.Join([]string{label, id, m.sessionPath}, "\x00") }
+	team.Earlier = func(id string) []provider.Message { return m.talkedBefore(talkOf(id), workspace, alone) }
+	if workspace != "" {
+		team.Keep = func(id string, messages []provider.Message) { m.keepTalked(talkOf(id), workspace, messages) }
 	}
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock,
@@ -1771,6 +1814,9 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 				"\n- Answer the question at the end: what you see, what you would do, why." +
 				"\n- Name files and facts. No status report." +
 				right}
+		if len(team.Earlier(id)) > 0 {
+			advisor.Instructions += "\n- No project file changed since you read them: what you read above still stands. Open only what you have not read and need."
+		}
 		if strings.Contains(question, wholeOf(finishedWork)) {
 			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(), func(p advisorPoint) bool { return p.Author != id }))
 		}
