@@ -747,8 +747,27 @@ func (m *model) installCmd(market marketplaceRecord, entry marketEntry) tea.Cmd 
 // fetched from one before the owner picks it.
 var knownMarkets = []struct{ label, source, detail string }{
 	{"Anthropic's official plugins", "anthropics/claude-plugins-official", "plugins from many makers, for coding, data, design and more"},
+	{"Anthropic's office plugins", "anthropics/knowledge-work-plugins", "sales, marketing, finance, legal, support and more"},
 	{"Anthropic's skills", "anthropics/skills", "documents, design and examples"},
-	{"NVIDIA's skills", "NVIDIA/skills", "NVIDIA's own tools and libraries"},
+	{"Cloudflare", "cloudflare/skills", "Cloudflare's own"},
+	{"Google Gemini", "google-gemini/gemini-skills", "Google's own, for its models"},
+	{"Hugging Face", "huggingface/skills", "models and data"},
+	{"Microsoft", "microsoft/skills", "Microsoft's own"},
+	{"NVIDIA", "NVIDIA/skills", "NVIDIA's own tools and libraries"},
+	{"Stripe", "stripe/ai", "Stripe's own, for payments"},
+}
+
+// knownMarketsMenu lists those not added yet.
+func (m *model) knownMarketsMenu(state pluginState) (items []menuItem) {
+	for _, known := range knownMarkets {
+		if slices.ContainsFunc(state.Marketplaces, func(mk marketplaceRecord) bool { return strings.EqualFold(mk.Source, known.source) }) {
+			continue
+		}
+		items = append(items, menuItem{label: known.label, detail: known.source + " on GitHub · " + known.detail, pick: func(m *model) tea.Cmd {
+			return m.pluginsCommand([]string{"/plugins", "add", known.source})
+		}})
+	}
+	return items
 }
 
 func (m *model) pluginsMenu() {
@@ -759,12 +778,10 @@ func (m *model) pluginsMenu() {
 		market := mk
 		items = append(items, menuItem{label: "Marketplace " + market.Name, detail: market.Source + " · browse, install all, update or remove", pick: func(m *model) tea.Cmd { m.marketMenu(market); return nil }})
 	}
-	for _, known := range knownMarkets {
-		if slices.ContainsFunc(state.Marketplaces, func(mk marketplaceRecord) bool { return strings.EqualFold(mk.Source, known.source) }) {
-			continue
-		}
-		items = append(items, menuItem{label: "Add " + known.label, detail: known.source + " on GitHub · " + known.detail, pick: func(m *model) tea.Cmd {
-			return m.pluginsCommand([]string{"/plugins", "add", known.source})
+	if known := m.knownMarketsMenu(state); len(known) > 0 {
+		items = append(items, menuItem{label: "Known marketplaces…", detail: fmt.Sprintf("%d from Anthropic, Microsoft, Google, NVIDIA and others, one press each", len(known)), pick: func(m *model) tea.Cmd {
+			m.openMenu("Known marketplaces", known)
+			return nil
 		}})
 	}
 	groups := pluginGroups(state)

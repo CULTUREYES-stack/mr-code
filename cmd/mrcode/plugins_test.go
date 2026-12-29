@@ -309,6 +309,12 @@ func TestKnownMarketplacesAreOfferedUntilAdded(t *testing.T) {
 		t.Helper()
 		m.pluginsMenu()
 		for _, item := range m.menu.items {
+			if strings.HasPrefix(item.label, "Known marketplaces") {
+				item.pick(&m)
+				break
+			}
+		}
+		for _, item := range m.menu.items {
 			if strings.Contains(item.detail, " on GitHub · ") {
 				n++
 			}
