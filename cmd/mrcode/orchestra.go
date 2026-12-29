@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1849,9 +1851,12 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 			inherited = strings.Replace(inherited, lockedNote(text), "", 1)
 		}
 	}
-	var files map[string]string
-	if !mustOpen && m.project != nil {
-		files, _ = m.project.FileSums(ctx)
+	var now, files map[string]string // files stays nil where the reading starts new
+	if m.project != nil {
+		now, _ = m.project.FileSums(ctx)
+	}
+	if !mustOpen {
+		files = now
 	}
 	talkOf := func(id string) string { return strings.Join([]string{label, id, m.sessionPath}, "\x00") }
 	team.Earlier = func(id string) []provider.Message {
@@ -1861,11 +1866,23 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	if files != nil {
 		team.Keep = func(id string, messages []provider.Message) { m.keepTalked(talkOf(id), files, messages) }
 	}
+	team.Enclose = func(ctx context.Context, id string) (string, bool) {
+		said, changed := m.talkedBefore(talkOf(id), files, alone)
+		text := ""
+		if len(said) > 0 && len(changed) == 0 {
+			text = "No project file changed since you read them: what you read above still stands. Open only what you have not read and need.\n\n"
+		} else if len(said) > 0 {
+			text = "Changed since you read them: " + strings.Join(changed, ", ") + ". The rest of what you read above still stands.\n\n"
+		}
+		held := m.filesFor(agent.ForModel(ctx, m.orchestraBudget(id)), reads, question, now, said, changed)
+		return text + held, held != ""
+	}
 	duty := "- You advise Mr. Code's Main (" + label + "). You read, and change nothing. A closed file stays closed: name it and go on." +
 		"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer."
 	way := "\n\nHow you advise" +
 		"\n- Answer the question at the end: what you see, what you would do, why." +
 		"\n- Name files and facts. No status report." +
+		"\n- Files that come with the question need no opening. What else you need, open together in one step." +
 		right
 	if label == readerRole {
 		duty = "- You find things in the project for Mr. Code's Main. You read, and change nothing. A closed file stays closed: name it and go on."
@@ -1877,11 +1894,6 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	for i, id := range ids {
 		advisor := &agent.Agent{Effort: m.effortOf("Advisor", id, main.Drive), Provider: m.memberProvider(id, main.Provider), Model: id, Tools: reads, ContextBytes: m.orchestraBudget(id), SessionID: main.SessionID, Lock: main.Lock, Spill: main.Spill,
 			Instructions: m.asRole(inherited, duty, reads) + way}
-		if said, changed := m.talkedBefore(talkOf(id), files, alone); len(said) > 0 && len(changed) == 0 {
-			advisor.Instructions += "\n- No project file changed since you read them: what you read above still stands. Open only what you have not read and need."
-		} else if len(said) > 0 {
-			advisor.Instructions += "\n- Changed since you read them: " + strings.Join(changed, ", ") + ". Read those again where the question touches them. The rest of what you read above still stands."
-		}
 		if strings.Contains(question, wholeOf(finishedWork)) {
 			advisor.Instructions += viewsText(slices.DeleteFunc(m.viewPoints(), func(p advisorPoint) bool { return p.Author != id }))
 		}
@@ -1902,6 +1914,43 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 		team.Judges = append(team.Judges, advisor)
 	}
 	return team.Consult(context.WithValue(ctx, advisorRunKey{}, true), nil, question)
+}
+
+// filesFor is the text of the project files a question names, so an advisor
+// answers from one request. A file it read before comes again only when changed.
+func (m *model) filesFor(ctx context.Context, reads *agent.ToolRegistry, question string, now map[string]string, said []provider.Message, changed []string) string {
+	tool := reads.Lookup("batch_read")
+	if tool == nil {
+		return ""
+	}
+	var paths []string
+	for _, name := range namesIn(question) {
+		_, exists := now[name]
+		if !exists || pictureFile(name) || !slices.Contains(changed, name) && slices.ContainsFunc(said, func(one provider.Message) bool {
+			return strings.Contains(one.Content, "--- "+name+" ---") || slices.ContainsFunc(one.ToolCalls, func(call provider.ToolCall) bool {
+				return strings.Contains(string(call.Arguments), strconv.Quote(name))
+			})
+		}) {
+			continue
+		}
+		paths = append(paths, name)
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(map[string]any{"paths": paths})
+	if err != nil {
+		return ""
+	}
+	held, err := tool.Call(ctx, raw)
+	if err != nil || !held.ReadFile {
+		return ""
+	}
+	return "The files the question names, as they are now:\n" + held.Content + "\n"
+}
+
+func pictureFile(name string) bool {
+	return slices.Contains([]string{".png", ".jpg", ".jpeg", ".gif", ".webp"}, strings.ToLower(filepath.Ext(name)))
 }
 
 // handOver keeps the words a task was last handed over with.

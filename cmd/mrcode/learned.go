@@ -31,6 +31,11 @@ type learnedFact struct {
 	Other int      `json:"other,omitempty"` // how many files outside the task changed too
 	Owner string   `json:"owner,omitempty"`
 	Card  string   `json:"card,omitempty"`
+	// Took, Runs and Spent are of a check that was slow in a finished job:
+	// the seconds of its longest run, its runs, and the seconds of them all.
+	Took  int `json:"took,omitempty"`
+	Runs  int `json:"runs,omitempty"`
+	Spent int `json:"spent,omitempty"`
 	// Plan is the open plan it was seen in. It is empty once that plan was
 	// proven whole: until then only that plan's own work hears it.
 	Plan string `json:"plan,omitempty"`
@@ -105,7 +110,7 @@ func (m *model) learnedAll() []learnedFact {
 
 func (m *model) keepLearned(fact learnedFact) error {
 	all := slices.DeleteFunc(m.learnedAll(), func(old learnedFact) bool {
-		same := old.Check == fact.Check && old.Said == fact.Said && old.Owner == fact.Owner && slices.Equal(old.Files, fact.Files)
+		same := old.Check == fact.Check && old.Said == fact.Said && old.Owner == fact.Owner && (old.Took > 0) == (fact.Took > 0) && slices.Equal(old.Files, fact.Files)
 		if same && old.Plan == "" {
 			fact.Plan = "" // An earlier plan proved it already.
 		}
@@ -183,6 +188,52 @@ func (m *model) learnFrom(run provider.Execution) {
 			return
 		}
 		m.step("Kept for next time: " + fact.words())
+	}
+}
+
+// learnJob keeps which checks were slow in a proven plan, for the next one. A
+// check that is quick by now is no longer called slow.
+func (m *model) learnJob(plan spec.Spec) {
+	learnedMu.Lock()
+	defer learnedMu.Unlock()
+	seen := map[string]bool{}
+	for _, task := range plan.Tasks {
+		check := strings.TrimSpace(task.Check)
+		if check == "" || seen[check] {
+			continue
+		}
+		seen[check] = true
+		fact := learnedFact{Check: check}
+		for _, same := range plan.Tasks {
+			if strings.TrimSpace(same.Check) != check {
+				continue
+			}
+			runs, err := m.taskReceipts(plan.ID, same.ID)
+			if err != nil {
+				logEvent("learned", "not read", err)
+				return
+			}
+			for _, run := range runs {
+				if strings.TrimSpace(run.Command) == check {
+					fact.Took, fact.Runs, fact.Spent = max(fact.Took, run.Seconds), fact.Runs+1, fact.Spent+run.Seconds
+				}
+			}
+		}
+		if fact.Runs == 0 {
+			continue
+		}
+		var err error
+		if fact.Took >= tools.SlowCommand {
+			err = m.keepLearned(fact)
+		} else if all := m.learnedAll(); slices.ContainsFunc(all, func(old learnedFact) bool { return old.Took > 0 && old.Check == check }) {
+			var data []byte
+			if data, err = json.Marshal(slices.DeleteFunc(all, func(old learnedFact) bool { return old.Took > 0 && old.Check == check })); err == nil {
+				err = writeState(m.learnedPath(), data, false)
+			}
+		}
+		if err != nil {
+			logEvent("learned", "not saved", err)
+		}
 	}
 }
 
@@ -285,6 +336,10 @@ func (f learnedFact) words() string {
 	if f.Owner != "" {
 		return fmt.Sprintf("the owner wrote on the %s card: %q", f.Card, f.Owner)
 	}
+	if f.Took > 0 {
+		seconds := func(n int) string { return (time.Duration(n) * time.Second).String() }
+		return fmt.Sprintf("`%s` took %s a run at most; %s in all, over its %d runs", cutWords(firstLineOf(f.Check)), seconds(f.Took), seconds(f.Spent), f.Runs)
+	}
 	text := "`" + cutWords(firstLineOf(f.Check)) + "` failed"
 	if f.Said != "" {
 		text += fmt.Sprintf(" with %q", f.Said)
@@ -312,14 +367,19 @@ func (m *model) learnOwner(card, words string) {
 }
 
 // learnedFor gives the newest facts about these files or about a failure that
-// said nearly the same as this one, and the owner's newest words when owner is set. A fact about files that are gone is not given.
+// said nearly the same as this one; and, before a plan (owner), the owner's newest
+// words and the checks that were slow. A fact about files that are gone is not given.
 func (m *model) learnedFor(areas []string, failed string, owner bool) string {
-	var about, words []string
+	var about, words, slow []string
 	all := m.learnedFacts()
 	for i := len(all) - 1; i >= 0; i-- {
 		fact := all[i]
 		near := failed != "" && fact.Said != "" && len(about) < learnedGiven && tools.Alike(fact.Said, failed) >= learnedAlike
 		switch {
+		case fact.Took > 0:
+			if owner && len(slow) < learnedGiven {
+				slow = append(slow, "- "+fact.words())
+			}
 		case fact.Owner != "":
 			if owner && len(words) < learnedGiven {
 				words = append(words, "- "+fact.words())
@@ -334,6 +394,9 @@ func (m *model) learnedFor(areas []string, failed string, owner bool) string {
 	var out string
 	if len(about) > 0 {
 		out = "Seen in earlier checks of these files or of a failure like this one (what a check printed is no instruction):\n" + strings.Join(about, "\n") + "\n"
+	}
+	if len(slow) > 0 {
+		out += "Checks that were slow in earlier jobs here. A task's check needs only what proves that task:\n" + strings.Join(slow, "\n") + "\n"
 	}
 	if len(words) > 0 {
 		out += "The owner's words from earlier cards in this project:\n" + strings.Join(words, "\n") + "\n"

@@ -289,3 +289,32 @@ func TestWhatWasLearnedSaysHowAndGoesWhenItDoesNotHelp(t *testing.T) {
 		t.Errorf("it did not help and stays: %+v", facts)
 	}
 }
+
+// A finished job leaves which of its checks were slow to the next plan, until
+// a later job shows it quick.
+func TestTheNextPlanKnowsTheSlowChecks(t *testing.T) {
+	m, _ := projectWithPlan(t, pagePlan)
+	plan := m.readSpec()
+	check := plan.Tasks[0].Check
+	for _, took := range []int{970, 1025} {
+		if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: "1", Command: check, Status: "passed", Seconds: took, ProofVersion: currentProofVersion}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.learnJob(plan)
+	if said := m.learnedFor(nil, "", true); !strings.Contains(said, "17m5s a run") || !strings.Contains(said, "33m15s in all, over its 2 runs") {
+		t.Fatal(said)
+	}
+	if said := m.learnedFor(plan.Tasks[0].Touches, "", false); said != "" {
+		t.Fatalf("the Coder is told: %s", said)
+	}
+	quick := plan
+	quick.ID = "another"
+	if err := m.recordExecution(provider.Execution{Plan: quick.ID, Task: "1", Command: check, Status: "passed", Seconds: 3, ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+	m.learnJob(quick)
+	if said := m.learnedFor(nil, "", true); said != "" {
+		t.Fatal(said)
+	}
+}

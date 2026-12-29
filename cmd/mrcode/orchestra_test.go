@@ -813,3 +813,34 @@ func TestTheReaderBringsBackPlaces(t *testing.T) {
 		t.Fatalf("asked %t, came back %t after %d turns", reader != "", back, turns)
 	}
 }
+
+// An advisor gets the files a question names with it and answers from one
+// request; what it had already comes again only when it changed.
+func TestAnAdvisorAnswersFromOneRequest(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	putFile(t, root, "code.txt", "THE CODE AS IT IS")
+	putFile(t, root, "other.txt", "NOT NAMED")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("batch_read"))
+	requests, newest := 0, ""
+	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		requests++
+		newest = r.Messages[len(r.Messages)-1].Content
+		return sayStep("Fine.")
+	})}
+	ask := func(what string, open bool) agent.Reading {
+		return m.consult(context.Background(), main, "Advisor", []string{"one"}, wholeReview(what, "It changes code.txt.", "- words"), "x", open, nil, func(string, string, string, string) {})
+	}
+	for i, step := range []struct {
+		what, put  string
+		open, held bool
+	}{{what: "study", held: true}, {what: "design"}, {what: "plan", put: "NOW CHANGED", held: true}, {what: finishedWork, open: true, held: true}} {
+		if step.put != "" {
+			putFile(t, root, "code.txt", step.put)
+		}
+		reading := ask(step.what, step.open)
+		if reading.Read != 1 || requests != i+1 || strings.Contains(newest, "--- code.txt ---") != step.held || strings.Contains(newest, "NOT NAMED") {
+			t.Fatalf("%+v: %d requests, %+v\n%s", step, requests, reading, newest)
+		}
+	}
+}

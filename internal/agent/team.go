@@ -28,6 +28,9 @@ type Team struct {
 	// has after this one. nil: each reading starts new.
 	Earlier func(model string) []provider.Message
 	Keep    func(model string, messages []provider.Message)
+	// Enclose is what goes with the question to one advisor, before it, and
+	// whether that holds files: those count as opened.
+	Enclose func(ctx context.Context, model string) (text string, files bool)
 }
 
 // Consult asks every advisor the same question at once and returns every
@@ -56,7 +59,12 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			continue
 		}
 		wg.Go(func() {
-			reader, opened := *judge, false
+			reader, opened, asked := *judge, false, question
+			if t.Enclose != nil {
+				var text string
+				text, opened = t.Enclose(ctx, judge.Model)
+				asked = text + question
+			}
 			reader.OnToolResult = func(call provider.ToolCall, result ToolResult, err error) {
 				if err == nil && result.ReadFile && !result.IsError {
 					opened = true
@@ -69,7 +77,7 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			if t.Earlier != nil {
 				before = append(slices.Clone(messages), t.Earlier(judge.Model)...)
 			}
-			turn, err := reader.RunTurn(ctx, before, question)
+			turn, err := reader.RunTurn(ctx, before, asked)
 			if t.Keep != nil && err == nil && !turn.Paused {
 				t.Keep(judge.Model, turn.Messages)
 			}

@@ -641,7 +641,7 @@ func TestHeadlessBesideAnOpenPlan(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "a.txt")); out.code != 4 || err == nil || !strings.Contains(out.stderr, "waits for your approval") {
 		t.Fatalf("a yes to the study: %+v", out)
 	}
-	if out = runProgram(t, root, model, nil, "-c", "run", "--trusted", "go on with the open plan"); out.code != 0 {
+	if out = runProgram(t, root, model, nil, "-c", "run", "--trusted", "go on with the open plan"); out.code != 4 || !strings.Contains(out.stderr, "1/1 proven") || !strings.Contains(out.stderr, "A card still waits") {
 		t.Fatalf("the open plan's work: %+v", out)
 	}
 	if _, _, _, open := m.openPlan(); open {

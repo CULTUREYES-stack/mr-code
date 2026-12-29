@@ -147,6 +147,7 @@ func (m *model) closePlanFiles(reason string) error {
 	}
 	if reason == "proven" {
 		m.learnedMoves(plan.ID, spec.Spec{})
+		m.learnJob(plan)
 	}
 	// The study and design belong to the work, and outlive a revised plan.
 	if reason != replacedReason {
