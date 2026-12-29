@@ -815,7 +815,8 @@ func TestTheReaderBringsBackPlaces(t *testing.T) {
 }
 
 // An advisor gets the files a question names with it and answers from one
-// request; what it had already comes again only when it changed.
+// request; what it had already comes again only when it changed. The finished
+// work it opens itself: an answer without that does not count.
 func TestAnAdvisorAnswersFromOneRequest(t *testing.T) {
 	m, root := workerModel(t, oneNote)
 	putFile(t, root, "code.txt", "THE CODE AS IT IS")
@@ -834,12 +835,12 @@ func TestAnAdvisorAnswersFromOneRequest(t *testing.T) {
 	for i, step := range []struct {
 		what, put  string
 		open, held bool
-	}{{what: "study", held: true}, {what: "design"}, {what: "plan", put: "NOW CHANGED", held: true}, {what: finishedWork, open: true, held: true}} {
+	}{{what: "study", held: true}, {what: "design"}, {what: "plan", put: "NOW CHANGED", held: true}, {what: finishedWork, open: true}} {
 		if step.put != "" {
 			putFile(t, root, "code.txt", step.put)
 		}
 		reading := ask(step.what, step.open)
-		if reading.Read != 1 || requests != i+1 || strings.Contains(newest, "--- code.txt ---") != step.held || strings.Contains(newest, "NOT NAMED") {
+		if (reading.Read == 1) == step.open || requests != i+1 || strings.Contains(newest, "--- code.txt ---") != step.held || strings.Contains(newest, "NOT NAMED") {
 			t.Fatalf("%+v: %d requests, %+v\n%s", step, requests, reading, newest)
 		}
 	}

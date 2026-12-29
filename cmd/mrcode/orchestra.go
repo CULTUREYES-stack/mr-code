@@ -1851,12 +1851,9 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 			inherited = strings.Replace(inherited, lockedNote(text), "", 1)
 		}
 	}
-	var now, files map[string]string // files stays nil where the reading starts new
-	if m.project != nil {
-		now, _ = m.project.FileSums(ctx)
-	}
-	if !mustOpen {
-		files = now
+	var files map[string]string
+	if !mustOpen && m.project != nil {
+		files, _ = m.project.FileSums(ctx)
 	}
 	talkOf := func(id string) string { return strings.Join([]string{label, id, m.sessionPath}, "\x00") }
 	team.Earlier = func(id string) []provider.Message {
@@ -1866,23 +1863,27 @@ func (m *model) consult(ctx context.Context, main *agent.Agent, label string, id
 	if files != nil {
 		team.Keep = func(id string, messages []provider.Message) { m.keepTalked(talkOf(id), files, messages) }
 	}
-	team.Enclose = func(ctx context.Context, id string) (string, bool) {
-		said, changed := m.talkedBefore(talkOf(id), files, alone)
-		text := ""
-		if len(said) > 0 && len(changed) == 0 {
-			text = "No project file changed since you read them: what you read above still stands. Open only what you have not read and need.\n\n"
-		} else if len(said) > 0 {
-			text = "Changed since you read them: " + strings.Join(changed, ", ") + ". The rest of what you read above still stands.\n\n"
+	given := ""
+	if !mustOpen { // the finished work he opens himself
+		given = "\n- Files that come with the question need no opening."
+		team.Enclose = func(ctx context.Context, id string) string {
+			said, changed := m.talkedBefore(talkOf(id), files, alone)
+			text := ""
+			if len(said) > 0 && len(changed) == 0 {
+				text = "No project file changed since you read them: what you read above still stands. Open only what you have not read and need.\n\n"
+			} else if len(said) > 0 {
+				text = "Changed since you read them: " + strings.Join(changed, ", ") + ". The rest of what you read above still stands.\n\n"
+			}
+			return text + m.filesFor(agent.ForModel(ctx, m.orchestraBudget(id)), reads, question, files, said, changed)
 		}
-		held := m.filesFor(agent.ForModel(ctx, m.orchestraBudget(id)), reads, question, now, said, changed)
-		return text + held, held != ""
 	}
 	duty := "- You advise Mr. Code's Main (" + label + "). You read, and change nothing. A closed file stays closed: name it and go on." +
 		"\n- You write no file and run no command. What should be changed, run or tried, you say in your answer."
 	way := "\n\nHow you advise" +
 		"\n- Answer the question at the end: what you see, what you would do, why." +
 		"\n- Name files and facts. No status report." +
-		"\n- Files that come with the question need no opening. What else you need, open together in one step." +
+		given +
+		"\n- What you need to open, open together in one step." +
 		right
 	if label == readerRole {
 		duty = "- You find things in the project for Mr. Code's Main. You read, and change nothing. A closed file stays closed: name it and go on."
