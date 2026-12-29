@@ -83,6 +83,10 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 		return planRecord{}, err
 	}
 	text, _, current, open := m.openPlan()
+	study := current.Study
+	if m.ownStart() {
+		study = cmp.Or(m.beginText(studyPlace), study)
+	}
 	if open {
 		if text == string(blueprint) {
 			return current, nil
@@ -91,8 +95,8 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 			return planRecord{}, err
 		}
 	}
-	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339), Study: cmp.Or(m.beginText(studyPlace), current.Study), Settled: true}
-	record.Size, record.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
+	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339), Study: study, Settled: true}
+	record.Size, record.SizeFacts, _ = strings.Cut(m.planSizeText(), "\n")
 	if change, found := m.plannedChange(); found {
 		record.Change, record.Allotted = &change, m.allotted(change)
 	}

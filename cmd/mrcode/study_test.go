@@ -418,7 +418,7 @@ func TestTheStudyNamesACommandThatRan(t *testing.T) {
 			t.Errorf("%s: another chat's commands count", name)
 		}
 		m.sessionPath = chat
-		if m.settleStart(); len(m.ran()) != 0 {
+		if m.settleStart(false); len(m.ran()) != 0 {
 			t.Errorf("%s: closed work's commands count", name)
 		}
 	}

@@ -122,7 +122,7 @@ func (m *model) buildPlanCard() (specCard, error) {
 	card.Parts = spec.ReadBlueprint(text)
 	card.Objective, card.Decisions, card.OutOfScope = readSpecSections(text)
 	card.Why, card.Straight = m.beginText("why"), m.beginText("straight")
-	card.Size, card.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
+	card.Size, card.SizeFacts, _ = strings.Cut(m.planSizeText(), "\n")
 	if current, old, record, ok := m.openPlan(); ok && current != text {
 		card.Changes = m.planChanges(old, parsed) + planDetails(old, parsed) + shipsChange(current, text)
 		if gone := conditionChanges(current, text); gone != "" {
@@ -378,8 +378,14 @@ func (m *model) approvePlanCard(edits bool) tea.Cmd {
 // studyFirst sets a plan aside that came without a map and design: the owner wants the
 // work understood and designed before it is planned.
 func (m *model) studyFirst() tea.Cmd {
+	guard, err := m.lockWork()
+	if err != nil {
+		m.addBlock("notice", "Plan", err.Error())
+		return nil
+	}
+	defer guard.Close()
 	studied := m.beginText("study.md") != ""
-	paths := []string{m.draftPath(), m.beginPath("chat"), m.beginPath("skipped")}
+	paths := []string{m.draftPath(), m.beginPath("skipped")}
 	if !studied {
 		paths = append(paths, m.beginPath(chosenFile))
 	}
@@ -781,6 +787,20 @@ func (m *model) openText() string {
 	return open
 }
 
+// ownStart is whether what was judged, studied and chosen goes into the plan
+// that is approved. Beside an open plan it does not when the work corrected
+// itself, nor while something new is studied or not chosen yet.
+func (m *model) ownStart() bool {
+	if _, _, _, open := m.openPlan(); !open {
+		return true
+	}
+	if draft, work := m.ownDraft(); work && fileReadable(draft) {
+		return false
+	}
+	way := m.stageWay()
+	return way != studiedWay && way != openPlanKind && m.beginText("study.draft.md")+m.beginText("read.study")+m.beginText("rounds.study") == ""
+}
+
 // approveSpec locks the reviewed bytes through the same path for the card and /lock.
 func (m *model) approveSpec(blueprint []byte) error {
 	if m.launch {
@@ -789,14 +809,18 @@ func (m *model) approveSpec(blueprint []byte) error {
 	if err := spec.Parse(string(blueprint)).Validate(); err != nil {
 		return err
 	}
-	if fault := m.lockFault(string(blueprint), m.openText()); fault != "" {
-		return errors.New("This plan cannot be locked: " + fault + ".")
-	}
 	guard, err := m.lockWork()
 	if err != nil {
 		return err
 	}
 	defer guard.Close()
+	// A close that failed is finished first, so this plan begins without the last one's design.
+	if err := m.finishClosing(); err != nil {
+		return err
+	}
+	if fault := m.lockFault(string(blueprint), m.openText()); fault != "" {
+		return errors.New("This plan cannot be locked: " + fault + ".")
+	}
 	if m.sessionPath == "" {
 		if err := m.saveSession(m.messages); err != nil {
 			return err
@@ -804,12 +828,8 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
-	// What was chosen, or judged small, went into this plan. A study under way
-	// belongs to none and stays, and so does all of it when the work corrected itself.
-	way := m.stageWay()
-	studying := m.beginText("study.draft.md")+m.beginText("read.study")+m.beginText("rounds.study") != "" || way == studiedWay || way == openPlanKind
-	draft, work := m.ownDraft()
-	work = work && fileReadable(draft)
+	draft, _ := m.ownDraft()
+	starts := m.ownStart()
 	asked := spec.Parse(string(blueprint)).ID
 	blueprint = []byte(openTicked(string(blueprint), m.tickedWrongly(old, spec.Parse(string(blueprint)))))
 	openPlan, openTask := m.sessionPlan, ""
@@ -832,13 +852,13 @@ func (m *model) approveSpec(blueprint []byte) error {
 		return err
 	}
 	// The next plan, or a change to this one, is read by the advisors anew.
-	for _, name := range []string{"rounds.plan", "rounds.design", "read.plan", "read.design", "why", "change.json", "straight", "revision", "redesigned", "design.kept.md"} {
+	for _, name := range []string{"rounds.plan", "rounds.design", "read.plan", "read.design", "why", planSize, "change.json", "straight", "revision", "redesigned", "design.kept.md"} {
 		if err := removeState(m.beginPath(name)); err != nil {
 			return err
 		}
 	}
-	if old.ID == "" || !work && !studying {
-		if err := m.settleStart(); err != nil {
+	if starts {
+		if err := m.settleStart(m.beginText("study.draft.md") != ""); err != nil {
 			return err
 		}
 	}
@@ -994,7 +1014,12 @@ func (m *model) choosePlan() tea.Cmd {
 		if m.planOutdated() {
 			said = "The open plan goes on as it was, with the design it was made for."
 		}
-		if err := m.setAside(cmp.Or(m.specCard.Kind, "plan")); err != nil {
+		guard, err := m.lockWork()
+		if err == nil {
+			err = m.setAside(cmp.Or(m.specCard.Kind, "plan"))
+			guard.Close()
+		}
+		if err != nil {
 			m.addBlock("notice", "Plan", err.Error())
 			return nil
 		}

@@ -21,7 +21,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - What Main asks an advisor no longer stands under the advisor's name.
 - Setting one thing aside leaves the others that wait. Before, `/plan skip` also threw away a waiting change to the open plan without naming it.
 - `/unlock` with no plan open says so. Before, it said a plan was filed.
-- `/plan cancel` and `/plan skip` wait while another window is at work on the project.
+- Whatever you answer on a card or drop with `/plan` waits while another window is at work on the project, and nothing says it is done when it is not.
+- The card of a waiting plan keeps its own facts, such as "Cannot be undone". Before, judging anything else meanwhile replaced them.
+- `/plan cancel` also ends a study under way, and `/plan skip` leads from "no plan" to a full plan. Before, both could say there was nothing to do.
+- `/unlock` and `/close` say when a change still waiting is filed with the plan.
 - Mr. Code can suggest `/plan cancel` and `/plan skip` himself. He names what goes and why, and only your yes does it.
 - The plan of a fix says what must stay as it is, on its card too, and its check proves that as well.
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.

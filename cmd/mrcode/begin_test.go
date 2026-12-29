@@ -1045,8 +1045,10 @@ func TestACloseCutShortIsFinished(t *testing.T) {
 		if got, bad := beginTool(t, m, "choose_plan")(chooseFull); bad {
 			t.Fatal(got)
 		}
-		filed := filepath.Join(m.stateDir, "closed", "20261229T000000-x")
-		errs := []error{os.MkdirAll(filed, 0o700), writeState(m.beginPath(closingFile), []byte("20261229T000000-x\n\nThe old plan"), false)}
+		_, plan, _, _ := m.openPlan()
+		folder := "20261229T000000-" + plan.ID[:min(12, len(plan.ID))]
+		filed := filepath.Join(m.stateDir, "closed", folder)
+		errs := []error{os.MkdirAll(filed, 0o700), writeState(m.beginPath(closingFile), []byte(folder+"\n\nThe old plan"), false)}
 		if step > 0 {
 			errs = append(errs, os.Remove(m.blueprintPath()), removeState(m.planPath()))
 		}
@@ -1197,5 +1199,120 @@ func TestPlanCommandsSayWhatTheyDo(t *testing.T) {
 	body := strings.Replace(fullPlan(twoTasks), "\n## ", "\n## Study\n- notes\n\n## ", 1)
 	if got := callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "why": "adds a study", "unknown": []string{}, "can_undo": true, "undo": "git"}); !got.IsError || !strings.Contains(got.Content, "no part of a plan") {
 		t.Fatalf("a study was taken into the open plan: %s", got.Content)
+	}
+}
+
+// The card of a plan that waits keeps what was judged for it.
+func TestAWaitingPlanKeepsItsOwnFacts(t *testing.T) {
+	const facts = "Cannot be undone: the rows are gone for good."
+	shows := func(m *model, when string) {
+		t.Helper()
+		if card, _ := m.waitingPlan(); card.SizeFacts != facts {
+			t.Fatalf("%s: the card says %q", when, card.SizeFacts)
+		}
+	}
+	keep := func(m *model, name string) {
+		t.Helper()
+		if err := writeState(m.beginPath(name), []byte("large\n"+facts), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, _ := revised(t)
+	keep(m, planSize)
+	judged(t, m)
+	shows(m, "something else was judged")
+	m.runTaskCommand("plan", "/plan skip")
+	shows(m, "the study beside it was set aside")
+
+	m, _ = revised(t) // as 1.7.0 left it: one file for both
+	keep(m, "size")
+	_, _, record, _ := m.openPlan()
+	record.Settled, record.Approved = false, time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	data, _ := json.Marshal(record)
+	if err := errors.Join(removeState(m.beginPath("study.draft.md"), m.beginPath(planSize)), writeState(m.planPath(), data, false)); err != nil {
+		t.Fatal(err)
+	}
+	m.resumeClosing()
+	shows(m, "an upgrade")
+}
+
+// A study closed for something new is not the open plan's.
+func TestACorrectionKeepsThePlansOwnStudy(t *testing.T) {
+	m, _ := revised(t)
+	if err := errors.Join(removeState(m.beginPath("design.md"), m.beginPath("study.draft.md")), writeState(m.beginPath("study.md"), []byte(sampleStudy), false), writeState(m.beginPath(studyPlace), []byte("studies/new.md"), false)); err != nil {
+		t.Fatal(err)
+	}
+	card, _ := m.waitingPlan()
+	if err := m.approveSpec(card.blueprint); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, record, _ := m.openPlan(); record.Study != "" || m.beginText("study.md") == "" {
+		t.Fatalf("the plan took the study of something new: %+v", record)
+	}
+}
+
+// While another window is at work nothing is dropped or approved, and nobody is
+// told that it was.
+func TestAnotherWindowAtWorkHoldsTheAnswers(t *testing.T) {
+	m, draft := revised(t)
+	_, to := m.asideNow("cancel")
+	guard, err := m.lockWork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := m.runAside(agreedAside{"cancel", to}); !strings.Contains(said, "still there") {
+		t.Fatal(said)
+	}
+	answerWith(t, m, "", "back")
+	if !fileReadable(draft) || m.beginText("study.draft.md") == "" {
+		t.Fatal("what waits was dropped under another window's work")
+	}
+	guard.Close()
+	if said := m.runAside(agreedAside{"cancel", to}); !strings.Contains(said, "is done") || fileReadable(draft) {
+		t.Fatal(said)
+	}
+}
+
+// There is always a way on: out of a study under way, and from no plan to one.
+func TestThereIsAWayOutOfEachStart(t *testing.T) {
+	m, _ := workerModel(t, "")
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	judged(t, m)
+	if m.runTaskCommand("plan", "/plan cancel"); m.beginText("judged.json") != "" {
+		t.Fatal(m.blocks[len(m.blocks)-1].body)
+	}
+	if _, err := m.choose(openPlanKind); err != nil {
+		t.Fatal(err)
+	}
+	if m.runTaskCommand("plan", "/plan skip"); m.beginText(chosenFile) != fullPlanKind {
+		t.Fatal(m.blocks[len(m.blocks)-1].body)
+	}
+}
+
+// A close that failed is finished before the next plan, whose own files stay.
+func TestAFailedCloseNeverReachesTheNextPlan(t *testing.T) {
+	answer := fullPlanKind
+	m := besideOpen(t, &answer)
+	blocked := filepath.Join(m.beginPath("design.before.md"), "x")
+	if err := writeState(blocked, []byte("x"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.closePlan("unlocked by the owner"); err == nil {
+		t.Fatal("the close did not fail")
+	}
+	if err := m.approveSpec([]byte(fullPlan(twoTasks))); err == nil {
+		t.Fatal("a plan began on the design of the one before")
+	}
+	if err := os.RemoveAll(filepath.Dir(blocked)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.approveSpec([]byte(fullPlan(twoTasks))); err != nil {
+		t.Fatal(err)
+	}
+	filed, _ := filepath.Glob(filepath.Join(m.stateDir, "closed", "*", "blueprint.md"))
+	if len(filed) != 1 || m.beginText("design.md") != "" {
+		t.Fatalf("filed %v, design %q", filed, m.beginText("design.md"))
 	}
 }

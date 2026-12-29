@@ -242,13 +242,13 @@ func (m *model) emptyBegin(but ...string) error {
 }
 
 // settleStart ends the start of a plan the owner approved: its study is filed,
-// and what was judged and chosen for it is done with. A study that still waits
-// is for something new, and stays.
-func (m *model) settleStart() error {
+// and what was judged and chosen for it is done with. While something new is
+// studied, what was judged and said for it stays.
+func (m *model) settleStart(studying bool) error {
 	if err := m.fileOldStudy(); err != nil {
 		return err
 	}
-	if m.beginText("study.draft.md") != "" {
+	if studying {
 		return removeState(m.beginPath(chosenFile), m.beginPath("skipped"), m.beginPath(studyPlace))
 	}
 	m.forgetAdvised("study")
@@ -528,7 +528,11 @@ func (m *model) finishClosing() error {
 	dir, rest, _ := strings.Cut(closing, "\n")
 	revision, name, _ := strings.Cut(rest, "\n")
 	dir = filepath.Join(m.stateDir, "closed", filepath.Base(dir))
-	if _, _, _, open := m.openPlan(); open { // stopped before it closed: it is still open
+	if _, plan, _, open := m.openPlan(); open {
+		if !strings.HasSuffix(dir, "-"+plan.ID[:min(12, len(plan.ID))]) {
+			return removeState(m.beginPath(closingFile)) // it closed, and another was opened since
+		}
+		// Stopped before it closed: it is still open.
 		return errors.Join(os.RemoveAll(dir), removeState(m.beginPath(closingFile)))
 	}
 	if path := filepath.Join(m.stateDir, filepath.Base(revision)); revision != "" && fileReadable(path) {
@@ -553,7 +557,7 @@ func (m *model) finishClosing() error {
 }
 
 // planFacts are what the card of a waiting plan shows beside it.
-var planFacts = []string{"why", "change.json", "straight", "approved-data"}
+var planFacts = []string{"why", planSize, "change.json", "straight", "approved-data"}
 
 // planKinds are their names on the owner's card, in the order they are shown.
 var planKinds = []struct{ kind, label string }{
@@ -1087,6 +1091,14 @@ func (m *model) approveBegin() tea.Cmd {
 		m.addBlock("notice", beginParts[card.Kind].title, "Not approved yet; Mr. Code is fixing it: "+missing+".")
 		return m.goOn("The owner tried to approve the " + card.Kind + ", and it was refused: " + err.Error() + " Correct only that: propose_" + card.Kind + " with changes.")
 	}
+	guard, err := m.lockWork()
+	if err != nil {
+		return fail(err)
+	}
+	defer guard.Close()
+	if err := m.finishClosing(); err != nil {
+		return fail(err)
+	}
 	_, _, _, open := m.openPlan()
 	if card.Kind == "design" {
 		if err := m.holdForDesign(); err != nil {
@@ -1254,8 +1266,15 @@ func (m *model) toCancel() []string {
 	if cause, held := m.openCause(plan.ID, time.Time{}); open && held {
 		gone = append(gone, "the fault Mr. Code named in "+faultPlaces[cause.Where].named)
 	}
-	if name := map[string]string{fullPlanKind: "a full plan", fixPlanKind: "a fix"}[m.beginText(chosenFile)]; name != "" {
+	if name := map[string]string{fullPlanKind: "a full plan", fixPlanKind: "a fix", openPlanKind: "going on without a plan"}[m.beginText(chosenFile)]; name != "" {
 		gone = append(gone, "the choice of "+name)
+	}
+	way := m.newWay()
+	if !open {
+		way = m.stageWay()
+	}
+	if way == judgedWay && m.beginText("study.draft.md") == "" {
+		gone = append(gone, "the study under way")
 	}
 	return gone
 }
@@ -1272,6 +1291,8 @@ func (m *model) toSkip() string {
 			aside += ", the drafted plan"
 		}
 		return "Set aside: " + aside + ". The open plan stays as it was."
+	case !open && m.beginText(chosenFile) == openPlanKind:
+		return "Go from no plan straight to a full plan."
 	case stage == "study" || m.newWay() == judgedWay:
 		return "Skip the study and the design and go straight to a full plan."
 	case stage != "" || waiting:
@@ -1306,6 +1327,9 @@ func (m *model) runAside(agreed agreedAside) (note string) {
 		return "What the owner agreed to set aside changed since, so nothing was. Tell them what waits now."
 	}
 	m.runTaskCommand("plan", "/plan "+agreed.what)
+	if _, to := m.asideNow(agreed.what); to == agreed.to {
+		return "What the owner agreed to set aside is still there: " + m.blocks[len(m.blocks)-1].body
+	}
 	return "What the owner agreed to is done (/plan " + agreed.what + "). Go on from there with what they want."
 }
 

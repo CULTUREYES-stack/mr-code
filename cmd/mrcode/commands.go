@@ -1316,9 +1316,10 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 			return m, nil
 		}
 		defer guard.Close()
+		waited := m.changeFiled()
 		if err = m.closePlan("unlocked by the owner"); err == nil {
 			m.sessionPlan = ""
-			m.addBlock("notice", "Plan unlocked", "It is filed with its proof. Describe the next work, or use /lock to lock a new plan.")
+			m.addBlock("notice", "Plan unlocked", "It is filed with its proof."+waited+" Describe the next work, or use /lock to lock a new plan.")
 			return m, nil
 		}
 	} else {
@@ -1694,6 +1695,14 @@ func (m *model) handleSkill(parts []string) (*model, tea.Cmd) {
 	return m, nil
 }
 
+// changeFiled says that a change still waiting is filed with the plan it was for.
+func (m *model) changeFiled() string {
+	if draft, _ := m.ownDraft(); draft == "" || !fileReadable(draft) {
+		return ""
+	}
+	return " The change that waited for your answer is filed with it."
+}
+
 // handleClose files the plan when the owner has judged the tasks no command
 // can check. Checked tasks must have passed the final proof first.
 func (m *model) handleClose() (*model, tea.Cmd) {
@@ -1719,21 +1728,19 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		m.addBlock("notice", "Plan", "Still unverified: "+board.Open+". Use /work to continue, or /unlock to file unfinished.")
 		return m, nil
 	}
-	revision, _ := m.ownDraft()
-	was, _ := os.ReadFile(revision)
+	guard, err := m.lockWork()
+	if err != nil {
+		m.addBlock("notice", "Plan", err.Error())
+		return m, nil
+	}
+	defer guard.Close()
+	waited := m.changeFiled()
 	if err := m.closePlan("closed by the owner after judging"); err != nil {
 		m.addBlock("notice", "Plan", err.Error())
 		return m, nil
 	}
-	// Closing it as it is also answers a change that was waiting for a yes.
-	// Another text there is the next plan's.
-	if now, _ := os.ReadFile(revision); string(now) == string(was) {
-		if err := os.Remove(revision); err != nil && !errors.Is(err, os.ErrNotExist) {
-			m.addBlock("notice", "Plan", err.Error())
-		}
-	}
 	m.draftReady, m.specReview, m.specCard = false, false, nil
-	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment. Describe the next work whenever you like.")
+	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment."+waited+" Describe the next work whenever you like.")
 	return m, nil
 }
 
@@ -1742,7 +1749,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
   2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what he understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
-  3. The study, the design and the plan each open in a card: approve it, or say what to change. The study ends with what he recommends. Then, apart from it, he proposes which plan it needs and you choose: a full plan (requirements, design, tasks), a fix (what was found, where it is, only those lines), or open, going on together with no plan. /plan skip goes straight to the plan; /plan cancel throws away what is not approved yet. After the plan, the work starts; tasks tick off as their checks pass.
+  3. The study, the design and the plan each open in a card: approve it, or say what to change. The study ends with what he recommends. Then, apart from it, he proposes which plan it needs and you choose: a full plan (requirements, design, tasks), a fix (what was found, where it is, only those lines), or open, going on together with no plan. /plan skip goes straight to the plan; /plan cancel drops what waits and the way to a plan; a study you closed stays. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /sessions) picks up where you left off.

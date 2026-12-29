@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -365,13 +366,30 @@ func (m *model) sizeText(judged changeSize) string {
 	return text
 }
 
+// planSize is what was judged for the plan that waits, apart from what is
+// judged for anything else meanwhile.
+const planSize = "plan.size"
+
+func (m *model) planSizeText() string {
+	return cmp.Or(m.beginText(planSize), m.beginText("size"))
+}
+
+// ownPlanSize gives a plan an earlier version left waiting its own copy.
+func (m *model) ownPlanSize() error {
+	size := m.beginText("size")
+	if size == "" || m.beginText(planSize) != "" || !fileReadable(m.draftPath()) {
+		return nil
+	}
+	return writeState(m.beginPath(planSize), []byte(size), false)
+}
+
 // keepJudged saves it for the study and its card.
 func (m *model) keepJudged(judged changeSize) error {
 	data, err := json.Marshal(judged)
 	if err != nil {
 		return err
 	}
-	return errors.Join(writeState(m.beginPath("judged.json"), data, false), writeState(m.beginPath("size"), []byte(m.sizeText(judged)), false))
+	return errors.Join(m.ownPlanSize(), writeState(m.beginPath("judged.json"), data, false), writeState(m.beginPath("size"), []byte(m.sizeText(judged)), false))
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.

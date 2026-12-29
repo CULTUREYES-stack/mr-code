@@ -683,9 +683,14 @@ func (m *model) settleOld() error {
 		return nil
 	}
 	approved, _ := time.Parse(time.RFC3339, record.Approved)
-	study, err := os.Stat(m.beginPath("study.md"))
-	switch later := err == nil && study.ModTime().After(approved); {
-	case later:
+	later := func(name string) bool {
+		file, err := os.Stat(m.beginPath(name))
+		return err == nil && file.ModTime().After(approved.Add(time.Second)) // it is written in whole seconds
+	}
+	err := m.ownPlanSize()
+	switch {
+	case err != nil:
+	case later("study.md"):
 		err = removeState(m.beginPath(chosenFile), m.beginPath("skipped"))
 	default:
 		if text := m.beginText("study.md"); text != "" && record.Study == "" {
@@ -693,7 +698,7 @@ func (m *model) settleOld() error {
 				record.Study = notInProject
 			}
 		}
-		err = m.settleStart()
+		err = m.settleStart(m.beginText("study.draft.md") != "" || later("judged.json"))
 	}
 	if err != nil {
 		return err
