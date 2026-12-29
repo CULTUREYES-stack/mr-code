@@ -44,7 +44,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **Every provider's own facts.** What a model holds, its longest reply, its prices for long requests and whether it sees pictures are read from its provider's list each time Mr. Code opens, also for team members and backup models at other providers. Where a provider names no size, the model itself says when it is full, and that is remembered.
 - **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. A provider that is only busy is waited for as long as it says.
 - **A summary is a summary.** When the model answers with a step of the work instead, it is asked again, and without one the conversation stays as it is.
-- **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When a file changes, and for the finished work, it reads again.
+- **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When files change it is told which; the finished work it always reads again.
 - **Main decides on the form.** A missing label or a line in the wrong place no longer sends a study, a design or a plan back. Main hears it once, corrects that line or leaves it, and your yes is never refused for it. What you approved, your rules, private files, and a task with no files or no check are still held.
 - **A small fix stays in its place.** A task may not change a file that was not located first.
 - **The work goes on by itself.** When a step or the final proof fails the same way again, Main is told to take another way before you are asked. When the design changed, he revises the plan without waiting for "continue".
@@ -74,7 +74,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Two helpers working side by side no longer leave a finished task open with "was not kept".
 - The design card shows the decisions under their own heading.
 - A second window at work on the same project is said in plain words.
-- **Faster, less reading twice.** Advisors keep what they read and hear which files changed since, instead of reading the project again after every change. A reader searches for Main and brings back only the places. Step after step for one thing each is pointed out, for every role.
+- **Faster, less reading twice.** A reader searches for Main and brings back only the places. Step after step for one thing each is pointed out, for every role.
 - **Slow checks are seen.** A check that takes a minute or more says so, and is left for the final proof instead of running beside every task.
 - **Team members at another provider answer at their model's full length**, also over Anthropic's protocol, where 64,000 tokens was the limit.
 
