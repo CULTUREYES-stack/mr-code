@@ -143,28 +143,22 @@ func (m *model) closePlanFiles(reason string) error {
 	}
 	// The study and design belong to the work, and outlive a revised plan.
 	if reason != replacedReason {
-		// A correction of a plan that is closed corrects nothing any more.
-		if revision, _ := m.ownDraft(); fileReadable(revision) {
-			if err := os.Rename(revision, filepath.Join(dir, "revision.md")); err != nil {
-				return err
-			}
+		revision, _ := m.ownDraft()
+		if revision != "" {
+			revision = filepath.Base(revision)
 		}
-		if err := m.clearBegin(); err != nil {
+		_ = os.Remove(m.beginPath(movingDir)) // only an empty one, left by a stop
+		if err := writeState(m.beginPath(closingFile), []byte(filepath.Base(dir)+"\n"+revision+"\n"+record.Name), false); err != nil {
 			return err
 		}
-		if err := m.takeNext(); err != nil {
-			return err
-		}
-		// Its name tells a later plan for the same product from new work.
-		_ = writeState(m.beginPath("plan.before"), []byte(record.Name), false)
-		// Failed checks and the owner's answers were for this work only.
-		_ = os.RemoveAll(filepath.Join(m.stateDir, "failed"))
-		m.forgetTold()
 	}
 	for _, path := range []string{m.blueprintPath(), m.planPath(), filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if err := m.finishClosing(); err != nil {
+		return err
 	}
 	m.dropDataCopies()
 	m.writeRecord(fmt.Sprintf("Plan closed: %s (%s)", record.Name, reason), "")

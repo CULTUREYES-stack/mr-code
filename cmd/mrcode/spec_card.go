@@ -837,6 +837,8 @@ func (m *model) approveSpec(blueprint []byte) error {
 	before, old, _, _ := m.openPlan()
 	fallen, _ := m.fallenDesign()
 	way := m.wayBeside()
+	judged, _ := m.judgedChange(true)
+	into := way == judgedWay && (!judged.Study || m.beginText("straight") != "") && m.workText("study.draft.md", true)+m.workText("read.study", true)+m.workText("talk", true) == ""
 	draft, work := m.ownDraft()
 	work = work && fileReadable(draft)
 	asked := spec.Parse(string(blueprint)).ID
@@ -868,7 +870,7 @@ func (m *model) approveSpec(blueprint []byte) error {
 	}
 	// A fix or a small change judged in the talk went into this plan; what comes
 	// next stays.
-	if !work && (way == fixPlanKind || way == judgedWay && m.workText("study.draft.md", true) == "") {
+	if !work && (way == fixPlanKind || into) {
 		if err := m.dropNext(); err != nil {
 			return err
 		}
@@ -1026,7 +1028,7 @@ func (m *model) choosePlan() tea.Cmd {
 			said = "The open plan goes on as it was, with the design it was made for."
 		}
 		if m.specCard.Next {
-			said = "The open plan goes on as it was."
+			said = "The open plan goes on as it was." + m.staysBeside()
 		}
 		if err := m.setCardAside(*m.specCard); err != nil {
 			m.addBlock("notice", "Plan", err.Error())

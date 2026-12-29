@@ -210,7 +210,7 @@ func (m *model) clearBegin() error {
 
 // outlives are the files of the start that belong to the project, not to one
 // piece of work.
-var outlives = []string{"kind", "kind.by", "kind.why", "study.before.md", "design.before.md", "plan.before", besideDir}
+var outlives = []string{"kind", "kind.by", "kind.why", "study.before.md", "design.before.md", "plan.before", besideDir, movingDir, closingFile}
 
 // emptyBegin removes everything kept for the work at hand.
 func (m *model) emptyBegin() error {
@@ -439,7 +439,9 @@ func (m *model) choose(kind string) (string, error) {
 	}
 	_ = os.Remove(m.workPath(chooseQuestionFile, open))
 	if open && kind != fullPlanKind {
-		m.dropNextPlan()
+		if err := m.dropNextPlan(); err != nil {
+			return "", err
+		}
 	} else if path, work := m.ownDraft(); open && !work && path != "" {
 		_ = os.Remove(path) // a change the owner left for a new plan
 	}
@@ -452,10 +454,61 @@ func (m *model) choose(kind string) (string, error) {
 	return m.beginRule(), nil
 }
 
-// takeNext makes what came next the work at hand, once the open plan closed.
+// closingFile names the plan that is closing, its folder in closed/ and its
+// waiting revision, until every step is done. movingDir holds what came next
+// on its way to the work at hand.
+const (
+	closingFile = "closing"
+	movingDir   = "moving"
+)
+
+// finishClosing does the rest of a close, also one that a stop cut short.
+func (m *model) finishClosing() error {
+	closing := m.beginText(closingFile)
+	if closing == "" {
+		return nil
+	}
+	dir, rest, _ := strings.Cut(closing, "\n")
+	revision, name, _ := strings.Cut(rest, "\n")
+	dir = filepath.Join(m.stateDir, "closed", filepath.Base(dir))
+	if _, _, _, open := m.openPlan(); open { // stopped before it closed: it is still open
+		return errors.Join(os.RemoveAll(dir), removeState(m.beginPath(closingFile)))
+	}
+	if path := filepath.Join(m.stateDir, filepath.Base(revision)); revision != "" && fileReadable(path) {
+		// A correction of a plan that is closed corrects nothing any more.
+		if err := os.Rename(path, filepath.Join(dir, "revision.md")); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(m.beginPath(movingDir)); errors.Is(err, os.ErrNotExist) {
+		if err := m.clearBegin(); err != nil {
+			return err
+		}
+		if err := os.Rename(m.beginPath(besideDir), m.beginPath(movingDir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := m.takeNext(); err != nil {
+		return err
+	}
+	// Its name tells a later plan for the same product from new work.
+	if err := writeState(m.beginPath("plan.before"), []byte(name), false); err != nil {
+		return err
+	}
+	// Failed checks and the owner's answers were for this work only.
+	if err := errors.Join(os.RemoveAll(filepath.Join(m.stateDir, "failed")), removeState(m.beginPath(closingFile))); err != nil {
+		return err
+	}
+	m.forgetTold()
+	return os.RemoveAll(m.beginPath(movingDir))
+}
+
+// takeNext makes what came next the work at hand.
 func (m *model) takeNext() error {
-	draft, _ := os.ReadFile(m.workPath("plan.draft.md", true))
-	if chat := cmp.Or(m.workText("chat", true), filepath.Base(m.sessionPath)); len(draft) > 0 && chat != "." && filepath.Base(chat) == chat {
+	moving := func(name string) string { return filepath.Join(m.beginPath(movingDir), name) }
+	draft, _ := os.ReadFile(moving("plan.draft.md"))
+	sentIn, _ := os.ReadFile(moving("chat"))
+	if chat := cmp.Or(strings.TrimSpace(string(sentIn)), filepath.Base(m.sessionPath)); len(draft) > 0 && chat != "." && filepath.Base(chat) == chat {
 		path := filepath.Join(m.stateDir, chat+".draft.md") // in the chat that sent it, open here or not
 		if err := writeState(path, draft, false); err != nil {
 			return err
@@ -464,19 +517,19 @@ func (m *model) takeNext() error {
 			go m.say("The next plan waits in the conversation that sent it: /sessions opens it.") // also called from the window itself
 		}
 	}
-	if err := removeState(m.workPath("plan.draft.md", true), m.workPath("chat", true)); err != nil {
+	if err := removeState(moving("plan.draft.md"), moving("chat")); err != nil {
 		return err
 	}
-	files, err := os.ReadDir(m.beginPath(besideDir))
+	files, err := os.ReadDir(m.beginPath(movingDir))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	for _, file := range files {
-		if err := os.Rename(m.workPath(file.Name(), true), m.workPath(file.Name(), false)); err != nil {
+		if err := os.Rename(moving(file.Name()), m.beginPath(file.Name())); err != nil {
 			return err
 		}
 	}
-	return m.dropNext()
+	return nil
 }
 
 // dropNextPlan forgets the design and plan written for what comes next and not
@@ -651,7 +704,7 @@ func (m *model) studyOpen() string {
 	if studied && !m.judgedSince(open) {
 		return ""
 	}
-	if m.advised("study", m.forNext("study")) || slices.ContainsFunc(m.lanesActive(), func(l *bgLane) bool { return l.label == "Advisors on the study" }) {
+	if m.advised("study", m.forNext("study")) || slices.ContainsFunc(m.lanesActive(), func(l *bgLane) bool { return l.label == advisorsOn("study", m.forNext("study")) }) {
 		return "the study is not closed. What the advisors say goes into it first; then propose_study, and the owner closes it."
 	}
 	judged, found := m.judgedChange(m.forNext("study"))
@@ -784,7 +837,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						return refuse(strings.Join(lacks, ".\n- And ") + onlyThat(kind))
 					}
 				}
-				if stage := m.beginStage(); kind == "design" && (stage == "study" || stage == "choose" || m.nextWay() == judgedWay && !m.ownOpen()) {
+				if stage := m.beginStage(); kind == "design" && !m.ownOpen() && (stage == "study" || stage == "choose" || m.nextWay() == judgedWay) {
 					return refuse(notChosen)
 				}
 				if kind == "design" {
@@ -1069,7 +1122,7 @@ func (m *model) approveBegin() tea.Cmd {
 			over = append(over, chosenFile)
 		}
 		if beside {
-			over = append(over, "skipped", "design.md")
+			over = append(over, "skipped")
 			if err := m.dropNextPlan(); err != nil {
 				return fail(err)
 			}
@@ -1080,16 +1133,13 @@ func (m *model) approveBegin() tea.Cmd {
 			}
 		}
 		// A design drawn for an earlier study no longer holds.
-		if !beside {
-			was = m.beginText("design.md")
-		}
-		if was != "" {
-			if open && !m.planOutdated() {
+		if was = m.workText("design.md", beside); was != "" {
+			if corrects && !m.planOutdated() {
 				if err := writeState(m.beginPath("design.kept.md"), []byte(was), false); err != nil {
 					return fail(err)
 				}
 			}
-			if err := os.Rename(m.beginPath("design.md"), m.beginPath("design.before.md")); err != nil {
+			if err := os.Rename(m.workPath("design.md", beside), m.workPath("design.before.md", beside)); err != nil {
 				return fail(err)
 			}
 			was = "\n\nThe design approved before this study. Correct what the new study changes:\n" + was
@@ -1165,12 +1215,51 @@ func (m *model) setNextAside() error {
 	return nil
 }
 
-// setCardAside sets aside what this card is about.
+// setCardAside sets aside what this card is about. What the owner approved for
+// what comes next stays, and which plan it gets is asked again.
 func (m *model) setCardAside(card specCard) error {
-	if card.Next {
+	if !card.Next {
+		return m.setAside()
+	}
+	if len(m.agreedBeside()) == 0 {
 		return m.setNextAside()
 	}
-	return m.setAside()
+	if card.Kind == "study" {
+		m.forgetAdvised("study", true)
+		if err := removeState(m.workPath("study.draft.md", true), m.workPath("study.why", true)); err != nil {
+			return err
+		}
+	} else {
+		if err := m.dropNextPlan(); err != nil {
+			return err
+		}
+		if m.workText("design.md", true) == "" {
+			if err := removeState(m.workPath(chosenFile, true), m.workPath("skipped", true)); err != nil {
+				return err
+			}
+		}
+	}
+	m.asideDone()
+	return nil
+}
+
+// agreedBeside names what the owner approved for what comes next.
+func (m *model) agreedBeside() (names []string) {
+	for _, kind := range []string{"study", "design"} {
+		if m.workText(kind+".md", true) != "" {
+			names = append(names, "the "+strings.ToLower(beginParts[kind].title)+" you approved for what comes next")
+		}
+	}
+	return names
+}
+
+// staysBeside says that it stays.
+func (m *model) staysBeside() string {
+	names := m.agreedBeside()
+	if len(names) == 0 {
+		return ""
+	}
+	return " Kept: " + strings.Join(names, ", ") + ". /plan cancel drops it."
 }
 
 // asideDone clears the card and the data kept for it.
@@ -1232,10 +1321,10 @@ func (m *model) toCancel() []string {
 	if own {
 		next = ""
 	}
-	switch next {
-	case studiedWay, openPlanKind, fixPlanKind:
-		gone = append(gone, "the study for what comes next")
-	case fullPlanKind:
+	if next != "" {
+		gone = append(gone, m.agreedBeside()...)
+	}
+	if next == fullPlanKind {
 		gone = append(gone, "the new plan you chose in place of the open one")
 	}
 	if cause, held := m.openCause(m.readSpec().ID, time.Time{}); open && held {
@@ -1257,7 +1346,11 @@ func (m *model) toSkip() string {
 	card, waiting := m.waitingBegin()
 	stage := m.beginStage()
 	if waiting && (card.Next || card.Replaces != "") && !(card.Next && card.Kind == "design") {
-		return "Set aside: " + strings.ToLower(card.waits()) + ". The open plan stays as it was."
+		said := "Set aside: " + strings.ToLower(card.waits()) + ". The open plan stays as it was."
+		if card.Next {
+			said += m.staysBeside()
+		}
+		return said
 	}
 	does := ""
 	switch {

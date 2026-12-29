@@ -650,6 +650,7 @@ func (m *model) forgetTold() {
 
 // Only the plan ID travels with a conversation. The project owns the approved bytes and proof.
 func (m *model) restoreSessionPlan() {
+	m.resumeClosing()
 	// The open plan's tasks show at once on every resume.
 	defer m.refreshBoard(context.Background())
 	m.sessionPlan, m.board = "", taskBoard{}
@@ -670,6 +671,22 @@ func (m *model) restoreSessionPlan() {
 	}
 	if card, waiting := m.waitingDraft(); waiting {
 		m.specCard, m.draftReady = &card, true
+	}
+}
+
+// resumeClosing finishes a close that a stop cut short, unless another window
+// is at it.
+func (m *model) resumeClosing() {
+	if m.launch || m.beginText(closingFile) == "" {
+		return
+	}
+	guard, err := m.lockWork()
+	if err != nil {
+		return
+	}
+	defer guard.Close()
+	if err := m.finishClosing(); err != nil {
+		m.addBlock("notice", "Plan", "The last plan could not be closed whole: "+err.Error())
 	}
 }
 

@@ -258,6 +258,7 @@ func run(args []string) error {
 	m.copyBox, m.copyOf, _ = copyParent(root)
 	m.launch = homeRoot(root)
 	openLog(m.stateDir)
+	m.resumeClosing()
 	logEvent("session", "start "+root+" v"+version, nil)
 	if mode, err := readSetting(m.settingsDir(), "mode"); err == nil {
 		m.guided = string(mode) == "guided"

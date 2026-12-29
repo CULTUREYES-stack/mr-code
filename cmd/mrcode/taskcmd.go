@@ -54,6 +54,8 @@ func (m *model) runTaskCommand(command, text string) (*model, tea.Cmd) {
 				said := "The open plan stays as it was. Say continue, or type /work."
 				if err := m.setCardAside(card); err != nil {
 					said = err.Error()
+				} else if card.Next {
+					said += m.staysBeside()
 				}
 				m.addBlock("notice", card.waits()+" is set aside", said)
 			} else if err := m.skipBegin("The owner chose to go straight to the plan."); err != nil {

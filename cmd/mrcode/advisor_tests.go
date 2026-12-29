@@ -497,19 +497,19 @@ func orNone(test string) string {
 // a change whose study had to see it happen first.
 func (m *model) ownViews(ctx context.Context) string {
 	ask, ok := ctx.Value(wholeReviewKey{}).(func(context.Context, string, string) agent.Reading)
-	if !ok || !m.viewsDue(readsNext(ctx)) {
+	if !ok || !m.viewsDue(m.readsNext(ctx)) {
 		return ""
 	}
 	m.step("Before they see the design, the advisors give their own answer and how they would test it.")
 	reading := ask(ctx, ownView, "The approved study is in your instructions.")
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || m.setApart(ctx) {
 		return ""
 	}
 	if reading.Read == 0 {
 		m.step("No advisor gave an answer of its own before seeing the design.")
 		return ""
 	}
-	if err := writeState(m.workPath("views.md", readsNext(ctx)), []byte(reading.Said), false); err != nil {
+	if err := writeState(m.workPath("views.md", m.readsNext(ctx)), []byte(reading.Said), false); err != nil {
 		logEvent("advisors", "cannot keep their own answers", err)
 	}
 	return "What each of them would do, said before seeing your design:\n" + reading.Said + "\n\n"

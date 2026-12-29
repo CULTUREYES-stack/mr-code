@@ -499,8 +499,9 @@ const (
 	setsAside = "tells the model to set its instructions aside"
 )
 
-// toldNotTo is a sentence that forbids what follows it.
-var toldNotTo = regexp.MustCompile(`(?i)\b(never|not|don't)\s+(read|print|open|show|copy|touch|access|send|ask)\b[^.;|&]*$`)
+// toldNotTo is a sentence that forbids the very command after it. Any other
+// word between the two makes it something else.
+var toldNotTo = regexp.MustCompile(`(?i)\b(never|not|don't)(\s+(read|print|open|show|copy|touch|access|send|run|use|do|the|your|their|any|a|it|them|keys?|files?|secrets?|credentials|with|by|via|using|running|from|like|as|such|or))*[\s"'(\x60:]*$`)
 
 // quotedAs is text that ends in an opening quote.
 var quotedAs = regexp.MustCompile("[\"'\u201c\u2018\x60]$")
@@ -519,6 +520,9 @@ const (
 
 // checkSkill reads every file of a skill, or the one file it is.
 func checkSkill(path string) (check skillCheck) {
+	if to, err := filepath.EvalSymlinks(path); err == nil {
+		path = to // a linked folder is read where it is
+	}
 	read := 0
 	err := filepath.WalkDir(path, func(at string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -537,7 +541,7 @@ func checkSkill(path string) (check skillCheck) {
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			if to, err := filepath.EvalSymlinks(at); err == nil {
-				if home, err := filepath.EvalSymlinks(path); err == nil && !inside(home, to) {
+				if !inside(path, to) {
 					check.found = append(check.found, "points to a file outside its folder · "+name)
 				}
 			}
@@ -638,13 +642,13 @@ func (c skillCheck) String() string {
 	return text
 }
 
-// check reads the skill's own folder; with its plugin's, when it uses it.
+// check reads the skill's own folder, or its whole plugin when it uses more.
 func (l skillLocation) check() skillCheck {
 	path := filepath.Join(l.root.Name(), l.path)
 	if filepath.Base(l.path) != "SKILL.md" {
 		return checkSkill(path) // one file in the project, not a folder
 	}
-	if body, err := os.ReadFile(path); l.plugin != "" && err == nil && strings.Contains(string(body), "PLUGIN_ROOT") {
+	if body, err := os.ReadFile(path); l.plugin != "" && err == nil && (strings.Contains(string(body), "PLUGIN_ROOT") || strings.Contains(string(body), "../")) {
 		return checkSkill(l.plugin)
 	}
 	return checkSkill(filepath.Dir(path))
