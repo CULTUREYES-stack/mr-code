@@ -481,6 +481,7 @@ type streamResult struct {
 	thinkingFault string
 	// servedBy is the provider that served the reply, when it says.
 	servedBy string
+	stoodIn  *provider.Backup
 }
 
 // streamRound builds the request, trims to budget, streams one reply, and
@@ -770,7 +771,7 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	_ = stream.Close()
 	res.calls = calls
 	res.order = order
-	res.servedBy = end.ServedBy
+	res.servedBy, res.stoodIn = end.ServedBy, end.StoodIn
 	answered := a.Model
 	if end.StoodIn != nil {
 		answered = end.StoodIn.Model
@@ -1579,7 +1580,11 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			sent := len(a.Instructions) + a.toolBytes() + requestBytes(messages[lastSummary(messages):])
 			// A backup may have come in during the request: it refused, not the
 			// one the budget was for.
-			if by := serving(); by != now {
+			by := serving()
+			if res.stoodIn != nil {
+				by = served{res.stoodIn.Model, res.stoodIn.Room}
+			}
+			if by != now {
 				now, budgetBytes = by, 0
 			}
 			newBudget, retry := a.handleContextLimit(now.model, budgetBytes, sent, finish, readErr)

@@ -126,14 +126,6 @@ func settingsTime() time.Time {
 	return time.Time{}
 }
 
-// settingsChanged reads the settings again when another window saved them.
-func settingsChanged() string {
-	if settingsTime().Equal(settingsRead) {
-		return ""
-	}
-	return loadSettings()
-}
-
 // loadSettings applies the owner's saved values. A key it does not know or a
 // value that cannot be used is named in the returned note, never dropped
 // silently.

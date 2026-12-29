@@ -303,7 +303,8 @@ func TestAMemberElsewhereAnswersAtFullLength(t *testing.T) {
 func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
 	useHome(t.Setenv, t.TempDir())
 	t.Cleanup(func() { contextTokensMost, settingsRead = 0, time.Time{}; delete(chosen, "context_tokens") })
-	m := model{contextLimits: map[string]int{"small": 128000, "large": 1000000}}
+	m := teamModel(t)
+	m.contextLimits = map[string]int{"small": 128000, "large": 1000000}
 	small, large := m.contextBytes("small"), m.contextBytes("large")
 	if small != 128000*3 || large != 1000000*3 || m.contextBytes("no size named") != 0 {
 		t.Fatal(small, large, m.contextBytes("no size named"))
@@ -314,9 +315,7 @@ func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
 	if err := os.WriteFile(settingsPath(), []byte(`{"context_tokens": 200000}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if said := settingsChanged(); said != "" {
-		t.Fatal(said)
-	}
+	m.takeSettings()
 	if m.contextBytes("large") != 200000*3 || m.contextBytes("small") != small {
 		t.Fatal(m.contextBytes("large"), m.contextBytes("small"))
 	}
@@ -325,7 +324,9 @@ func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
 	if err := os.WriteFile(settingsPath(), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if said := settingsChanged(); said != "" || m.contextBytes("large") != large || chosen["context_tokens"] {
-		t.Fatal(said, m.contextBytes("large"))
+	m.handleSettings([]string{"/settings", "tries_per_task", "7"})
+	t.Cleanup(func() { _ = setSetting("tries_per_task", 0); delete(chosen, "tries_per_task") })
+	if saved, _ := os.ReadFile(settingsPath()); m.contextBytes("large") != large || strings.Contains(string(saved), "context_tokens") || !strings.Contains(string(saved), `"tries_per_task": 7`) {
+		t.Fatal(string(saved), m.contextBytes("large"))
 	}
 }

@@ -863,7 +863,23 @@ func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 }
 
 // handleSettings handles /settings.
+// takeSettings takes in what another window saved.
+func (m *model) takeSettings() {
+	if settingsTime().Equal(settingsRead) {
+		return
+	}
+	if said := loadSettings(); said != "" {
+		m.addBlock("notice", "Settings", said)
+	}
+	if m.project != nil {
+		m.project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
+	}
+}
+
 func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
+	if !m.busy && !m.working {
+		m.takeSettings()
+	}
 	if len(parts) == 1 {
 		m.settingsMenu()
 		return m, nil
