@@ -109,7 +109,14 @@ func checkSandboxOn(system string) verifyResult {
 		return verifyResult{"sandbox closes the network", checkSkipped, "skipped: you turned the sandbox off"}
 	}
 	if system == "windows" {
-		return verifyResult{"sandbox closes the network", checkSkipped, "skipped: Windows has no sandbox yet"}
+		// Mr. Code tried it already, to know what this Windows holds.
+		switch tools.HeldHere() {
+		case tools.SandboxWindows:
+			return verifyResult{"sandbox closes the network", checkPassed, "sandboxed: tried here, network closed"}
+		case tools.SandboxOpenNet:
+			return verifyResult{"sandbox closes the network", checkSkipped, "skipped: this Windows leaves the network open to a sandboxed command"}
+		}
+		return verifyResult{"sandbox closes the network", checkFailed, "not sandboxed: the sandbox did not start here"}
 	}
 	if _, err := exec.LookPath("curl"); err != nil {
 		return verifyResult{"sandbox closes the network", checkSkipped, "skipped: curl is not installed here"}

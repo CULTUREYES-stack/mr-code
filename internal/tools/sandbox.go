@@ -25,8 +25,9 @@ const (
 	SandboxSeatbelt   SandboxMode = "seatbelt"
 	SandboxBubblewrap SandboxMode = "bubblewrap"
 	SandboxContainer  SandboxMode = "container"
-	// SandboxWrites holds what a command changes, not what it reads or sends.
-	SandboxWrites SandboxMode = "writes"
+	SandboxWindows    SandboxMode = "windows"
+	// SandboxOpenNet is the same where Windows could not close the network.
+	SandboxOpenNet SandboxMode = "windows, network open"
 )
 
 // sandbox wraps a command in the strongest protection available here and
@@ -256,8 +257,10 @@ func sandboxNote(mode SandboxMode, network bool) string {
 		return "sandboxed: project writable, the rest read-only, keys and logins hidden, " + net
 	case SandboxContainer:
 		return "in a container: only the project mounted, " + net
-	case SandboxWrites:
-		return "sandboxed: writes limited to the project, a temp folder and build caches; reading and the network are open"
+	case SandboxWindows:
+		return "sandboxed: writes limited to the project, a temp folder and build caches, keys and logins unreadable, " + net
+	case SandboxOpenNet:
+		return "sandboxed: writes limited to the project, a temp folder and build caches, keys and logins unreadable; the network is open"
 	}
 	return "not sandboxed: this ran with your account's full access"
 }
@@ -396,7 +399,7 @@ func ownersFiles(root string) map[string]bool {
 
 func guardHooks(root string, mode SandboxMode) hookGuard {
 	// A quote in the path is one the Mac's rules cannot hold.
-	if mode != SandboxBubblewrap && mode != SandboxContainer && mode != SandboxWrites && (mode != SandboxSeatbelt || !strings.Contains(root, `"`)) {
+	if mode != SandboxBubblewrap && mode != SandboxContainer && mode != SandboxWindows && mode != SandboxOpenNet && (mode != SandboxSeatbelt || !strings.Contains(root, `"`)) {
 		return hookGuard{}
 	}
 	g := hookGuard{root: root, before: map[string]string{}, rules: ownersFiles(root)}
@@ -495,17 +498,17 @@ func (g hookGuard) check() (blocked []string) {
 	return blocked
 }
 
-// writesHeld is the protection a command would get on this machine now,
+// heldHere is the protection a command would get on this machine now,
 // decided the same way, without running it.
-func writesHeld(image string) SandboxMode {
+func heldHere(image string) SandboxMode {
 	mode, _ := sandbox(exec.Command("/bin/sh", "-c", "true"), "", image, false)
 	return mode
 }
 
-// sandboxHere is the same where it also closes keys and the network, and
-// SandboxNone where it does not.
+// sandboxHere is the same where it also closes the network, and SandboxNone
+// where it does not.
 func sandboxHere(image string) SandboxMode {
-	if mode := writesHeld(image); mode != SandboxWrites {
+	if mode := heldHere(image); mode != SandboxOpenNet {
 		return mode
 	}
 	return SandboxNone
@@ -513,16 +516,16 @@ func sandboxHere(image string) SandboxMode {
 
 // openReach is the card's line for a command nothing keeps from the network.
 func openReach(image string) string {
-	if writesHeld(image) == SandboxWrites {
-		return "Network: open (the sandbox here holds what a command changes, not what it reads or sends)"
+	if heldHere(image) == SandboxOpenNet {
+		return "Network: open (the sandbox here cannot close it)"
 	}
 	return "Network: open (no sandbox on this system)"
 }
 
-// WritesHeld is the protection a command gets here, also one that holds only
-// what it changes.
-func WritesHeld() SandboxMode { return writesHeld("") }
+// HeldHere is the protection a command gets here, also one that leaves the
+// network open.
+func HeldHere() SandboxMode { return heldHere("") }
 
 // SandboxAvailable is the protection a command gets here, SandboxNone where
-// keys and the network stay open to it.
+// the network stays open to it.
 func SandboxAvailable() SandboxMode { return sandboxHere("") }

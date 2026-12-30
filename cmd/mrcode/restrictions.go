@@ -211,7 +211,7 @@ func (m *model) restrictionMenu(r restriction) {
 		never = "the work stops at every level, without asking"
 	}
 	if r.name == "Leaving the project" {
-		if tools.WritesHeld() == tools.SandboxNone {
+		if tools.HeldHere() == tools.SandboxNone {
 			ask += "; this system has no sandbox, so a command that says nothing about another folder is not seen"
 		} else {
 			ask += "; commands then stay in the sandbox at trusted"

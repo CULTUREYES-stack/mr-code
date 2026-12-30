@@ -350,8 +350,8 @@ func (m *model) permissionFacts() (*model, tea.Cmd) {
 	}
 	if hidden := tools.IgnoredPaths(m.root); len(hidden) > 0 && !m.launch {
 		body += "\nKept private by " + tools.IgnoreFile + " (never read, listed or searched"
-		if tools.SandboxAvailable() == tools.SandboxNone {
-			body += "; nothing on this system holds a command from reading them"
+		if tools.HeldHere() == tools.SandboxNone {
+			body += "; with no sandbox on this system, a command could still read them"
 		} else {
 			body += ", and commands cannot read them"
 		}

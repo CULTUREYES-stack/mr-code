@@ -312,7 +312,7 @@ func TestAStoppedCommandLeavesNothingRunning(t *testing.T) {
 // At the owner's trusted level a command runs as their own do, outside the
 // sandbox; below it the sandbox holds.
 func TestTrustedCommandsRunOutsideTheSandbox(t *testing.T) {
-	if runtime.GOOS == "windows" || sandboxHere("") == SandboxNone {
+	if runtime.GOOS == "windows" || sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	var asked []string

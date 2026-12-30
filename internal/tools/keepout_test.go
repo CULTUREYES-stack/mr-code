@@ -13,7 +13,7 @@ import (
 // A file others work on can be read by a command and changed by none, in the
 // sandbox or outside it. The rest of the project, and the owner, are free.
 func TestFilesOthersWorkOnAreClosedToACommand(t *testing.T) {
-	if sandboxHere("") == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	for _, outside := range []bool{false, true} {

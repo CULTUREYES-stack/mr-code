@@ -469,7 +469,7 @@ func (m *model) tryInCopyTool() agent.Tool {
 			if m.launch || m.project == nil {
 				return refuse("No project is open to copy.")
 			}
-			if m.headless && m.project.SandboxImage == "" && tools.WritesHeld() == tools.SandboxNone {
+			if m.headless && m.project.SandboxImage == "" && tools.HeldHere() == tools.SandboxNone {
 				// Only a sandbox keeps a command in its copy, and nobody is here to see.
 				return refuse("Not run: this computer has no sandbox to keep a trial in its copy, and nobody is watching. Read the files instead. The owner can install bubblewrap (Linux) or name a container with --sandbox-image.")
 			}

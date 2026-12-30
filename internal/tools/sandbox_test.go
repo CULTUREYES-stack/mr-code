@@ -70,10 +70,17 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("the Windows sandbox")
 	}
-	if writesHeld("") != SandboxWrites {
+	mode := heldHere("")
+	t.Logf("this Windows: %s", mode)
+	if mode == SandboxNone {
 		t.Fatal("the sandbox does not start here")
 	}
-	root, beside := t.TempDir(), t.TempDir()
+	root, beside, home := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	key := filepath.Join(home, ".ssh", "id_test")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(key), 0o700), os.WriteFile(key, []byte("the key's words"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 	write := func(name, text string) {
 		t.Helper()
 		full := filepath.Join(root, name)
@@ -84,6 +91,8 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	write("old.txt", "before")
 	write("AGENTS.md", "the rules")
 	write(".env", "A=1")
+	write("private/a.txt", "private words")
+	write(IgnoreFile, "private/\n")
 	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
 		t.Fatalf("%s %v", out, err)
 	}
@@ -133,6 +142,25 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	if text, _ := os.ReadFile(filepath.Join(root, ".git", "config")); !strings.Contains(string(text), "repositoryformatversion") {
 		t.Errorf("git's settings changed: %q", text)
 	}
+	// Keys and what the owner keeps private are not read; the owner reads them.
+	if got := run(t.Context(), "cmd /c type "+key+"; Get-Content private/a.txt"); strings.Contains(got, "key's words") || strings.Contains(got, "private words") {
+		t.Errorf("read: %s", got)
+	}
+	has(key, "the key's words")
+	write(IgnoreFile, "other/\n")
+	if got := run(t.Context(), "Get-Content private/a.txt"); !strings.Contains(got, "private words") {
+		t.Errorf("still closed after the owner opened it: %s", got)
+	}
+	// The network is closed where the note says so, and opens with a yes.
+	door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("reached")) }))
+	defer door.Close()
+	knock := "curl.exe --silent --max-time 5 " + door.URL
+	if got := run(t.Context(), knock); strings.Contains(got, "reached") == (mode == SandboxWindows) {
+		t.Errorf("%s: %s", mode, got)
+	}
+	if got := run(context.WithValue(t.Context(), networkKey{}, true), knock); !strings.Contains(got, "reached") {
+		t.Errorf("the network did not open: %s", got)
+	}
 	// A folder the owner said yes to is open to that command alone.
 	run(context.WithValue(t.Context(), foldersKey{}, []string{beside}), "Set-Content '"+out+"' allowed")
 	has(out, "allowed")
@@ -140,9 +168,14 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	has(out, "allowed")
 }
 
-// sandboxAvailableForTest asks the same decision the runner uses, without
-// running anything.
-func sandboxAvailableForTest() SandboxMode { return SandboxAvailable() }
+// sandboxAvailableForTest is the sandbox for a test that speaks sh: Windows has
+// a test of its own.
+func sandboxAvailableForTest() SandboxMode {
+	if runtime.GOOS == "windows" {
+		return SandboxNone
+	}
+	return SandboxAvailable()
+}
 
 // A sandboxed command cannot read keys and logins, and a folder whose name
 // has a quote is still writable as the project.
@@ -363,7 +396,7 @@ func TestDockerNetworkContract(t *testing.T) {
 	result, err = project("").runCommand(ctx, json.RawMessage(`{"command":"echo hi","network":true}`))
 	open := "Network: open for this command"
 	if sandboxHere("") == SandboxNone {
-		open = "Network: open (no sandbox on this system)"
+		open = openReach("")
 	}
 	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], open) {
 		t.Errorf("without an image: asked=%q %+v %v", asked, result, err)
@@ -611,7 +644,7 @@ func TestLinkedKeysAndWorktrees(t *testing.T) {
 	if gitPointer(root) != pointer {
 		t.Error("a worktree's .git was not found")
 	}
-	if sandboxHere("") == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}

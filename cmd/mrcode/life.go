@@ -51,15 +51,17 @@ func (m *model) doctorReport() string {
 		checks = append(checks, "Terminal: "+term)
 	}
 	// What a command gets here now, tried, not what is installed.
-	switch mode := tools.WritesHeld(); {
+	switch mode := tools.HeldHere(); {
 	case m.permissionMode == "trusted" && !m.keepsSandbox() && mode != tools.SandboxNone:
 		checks = append(checks, "Sandbox: works here, and is not used: at trusted, commands run with your full account")
 	case mode == tools.SandboxSeatbelt:
 		checks = append(checks, "Sandbox: on — writes limited to the project, temp folders and build caches, network closed until a card opens it")
 	case mode == tools.SandboxBubblewrap:
 		checks = append(checks, "Sandbox: on — project writable, the rest read-only, network closed until a card opens it")
-	case mode == tools.SandboxWrites:
-		checks = append(checks, "Sandbox: on for what a command changes — the project, a temp folder and build caches; reading and the network are open")
+	case mode == tools.SandboxWindows:
+		checks = append(checks, "Sandbox: on — writes limited to the project, a temp folder and build caches, keys unreadable, network closed until a card opens it")
+	case mode == tools.SandboxOpenNet:
+		checks = append(checks, "Sandbox: on — writes limited to the project, a temp folder and build caches, keys unreadable; this Windows cannot close the network")
 	case os.Getenv("MRCODE_SANDBOX") == "off":
 		checks = append(checks, "Sandbox: off (MRCODE_SANDBOX=off) — commands run with your full account")
 	case runtime.GOOS == "darwin":

@@ -216,7 +216,7 @@ func TestAHiddenBrowserFailureIsStillSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if SandboxAvailable() == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox on this computer")
 	}
 	if !strings.Contains(result.Content, "stopped the browser this command started") {

@@ -171,7 +171,7 @@ func TestAFloodOfIgnoredFilesLeavesTheOthersKept(t *testing.T) {
 
 // The servers file is the owner's: a command in the sandbox does not write it.
 func TestACommandDoesNotWriteTheServersFile(t *testing.T) {
-	if sandboxHere("") == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	_, run, read := keepProject(t, map[string]string{".mcp.json": "{}"})
@@ -229,7 +229,7 @@ func TestATrialIsBoxedAroundItsCopy(t *testing.T) {
 	if boxed, writable := p.sandboxFolders(context.WithValue(context.WithValue(context.Background(), copyKey{}, dir), trialKey{}, dir), nil); boxed != dir || len(writable) != 0 {
 		t.Fatalf("a trial's box is built around %s %v, want the copy alone (%s)", boxed, writable, dir)
 	}
-	if sandboxHere("") == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox on this system")
 	}
 	result, err := p.TryInCopy(context.Background(), dir, "echo ok > made.txt", false, 30*time.Second)
@@ -353,7 +353,7 @@ func TestAKeyFileUndoCannotHoldStays(t *testing.T) {
 
 // A trial runs again with the network it had: closed.
 func TestATrialKeepsTheNetworkShut(t *testing.T) {
-	if sandboxHere("") == SandboxNone || runtime.GOOS == "windows" {
+	if sandboxAvailableForTest() == SandboxNone || runtime.GOOS == "windows" {
 		t.Skip("no sandbox here")
 	}
 	app := httptest.NewServer(http.NotFoundHandler())

@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -23,10 +26,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// On Windows a command runs with a write-restricted token. Each folder it may
-// change has an identity of its own, allowed in that folder's permissions; the
-// command's token carries the identities of its folders and no others. Reading
-// and the network stay as the owner's: Windows holds neither this way.
+// On Windows a command runs with a restricted token, below the level the
+// owner's programs run at. Each folder it may change has an identity of its
+// own, allowed in that folder's permissions; the token carries the identities
+// of its folders and no others. Keys and logins are marked with the owner's
+// level, which nothing below it reads.
 
 const (
 	disableMaxPrivilege = 0x1
@@ -35,8 +39,13 @@ const (
 
 	// Deleting a child is left out, so a file kept from change stays.
 	mayChange = windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE | windows.FILE_GENERIC_EXECUTE | windows.DELETE
-	anyChange = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES |
-		fileDeleteChild | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER
+	// The level of a command, above a web page's and below the owner's.
+	commandLevel = "S-1-16-6144"
+	// The marks: a folder commands write, a file they only read, a place they
+	// do not read.
+	markOpen   = "S:(ML;OICI;NW;;;" + commandLevel + ")"
+	markKept   = "S:(ML;OICI;NW;;;ME)"
+	markClosed = "S:(ML;OICI;NRNW;;;ME)"
 )
 
 var createRestrictedToken = windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken")
@@ -56,8 +65,25 @@ func accessEntry(sid *windows.SID, mode windows.ACCESS_MODE, rights windows.ACCE
 		Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeType: windows.TRUSTEE_IS_UNKNOWN, TrusteeValue: windows.TrusteeValueFromSID(sid)}}
 }
 
+// aceOf finds an entry for sid of this kind that holds rights.
+func aceOf(acl *windows.ACL, kind uint8, sid *windows.SID, rights windows.ACCESS_MASK) bool {
+	if acl == nil {
+		return false
+	}
+	for i := range uint32(acl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(acl, i, &ace) == nil && ace.Header.AceType == kind && ace.Mask&rights == rights &&
+			(*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) {
+			return true
+		}
+	}
+	return false
+}
+
 // setAccess adds one entry for sid to what is at path, unless it is there.
 // The first time in a large folder Windows writes it on every file.
+// shortcut: a file moved in from elsewhere keeps its old permissions, so a
+// command cannot change it; mark it again if owners meet this.
 func setAccess(path string, sid *windows.SID, mode windows.ACCESS_MODE, rights windows.ACCESS_MASK, inherit uint32) error {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -74,12 +100,8 @@ func setAccess(path string, sid *windows.SID, mode windows.ACCESS_MODE, rights w
 	if mode == windows.DENY_ACCESS {
 		kind = windows.ACCESS_DENIED_ACE_TYPE
 	}
-	for i := range uint32(acl.AceCount) {
-		var ace *windows.ACCESS_ALLOWED_ACE
-		if windows.GetAce(acl, i, &ace) == nil && ace.Header.AceType == kind && ace.Mask&rights == rights &&
-			(*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) {
-			return nil
-		}
+	if aceOf(acl, kind, sid, rights) {
+		return nil
 	}
 	var pin runtime.Pinner
 	defer pin.Unpin()
@@ -91,9 +113,42 @@ func setAccess(path string, sid *windows.SID, mode windows.ACCESS_MODE, rights w
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, merged, nil)
 }
 
-// restrictedToken is this account's token, able to change only what one of the
-// identities is allowed to.
-func restrictedToken(folders []*windows.SID) (windows.Token, error) {
+// setMark gives what is at path one of the marks, unless it has it. A path
+// that is not there needs none.
+func setMark(path, mark string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	if !info.IsDir() {
+		mark = strings.Replace(mark, "OICI", "", 1)
+	}
+	want, err := windows.SecurityDescriptorFromString(mark)
+	if err != nil {
+		return err
+	}
+	sacl, _, err := want.SACL()
+	if err != nil {
+		return err
+	}
+	var entry *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(sacl, 0, &entry); err != nil {
+		return err
+	}
+	if sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION); err != nil {
+		return err
+	} else if now, _, err := sd.SACL(); err == nil && now != nil && now.AceCount == 1 {
+		var has *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(now, 0, &has) == nil && has.Mask == entry.Mask && aceOf(now, entry.Header.AceType, (*windows.SID)(unsafe.Pointer(&entry.SidStart)), entry.Mask) {
+			return nil
+		}
+	}
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl)
+}
+
+// restrictedToken is this account's token at a command's level, able to change
+// only what one of the identities is allowed to.
+func restrictedToken(folders []*windows.SID, network bool) (windows.Token, error) {
 	var own windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT, &own); err != nil {
 		return 0, err
@@ -103,7 +158,7 @@ func restrictedToken(folders []*windows.SID) (windows.Token, error) {
 	if err != nil {
 		return 0, err
 	}
-	// The sign-in and Everyone keep pipes, the console and the empty device.
+	// The sign-in keeps pipes and the console.
 	var signIn *windows.SID
 	for _, group := range groups.AllGroups() {
 		if group.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID {
@@ -113,14 +168,23 @@ func restrictedToken(folders []*windows.SID) (windows.Token, error) {
 	if signIn == nil {
 		return 0, errors.New("no sign-in identity")
 	}
-	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
-	if err != nil {
-		return 0, err
+	// Restricted code keeps the empty device; sockets want Everyone.
+	basic := []windows.WELL_KNOWN_SID_TYPE{windows.WinRestrictedCodeSid}
+	if network {
+		basic = append(basic, windows.WinWorldSid)
+	}
+	folders = append(slices.Clone(folders), signIn)
+	for _, kind := range basic {
+		sid, err := windows.CreateWellKnownSid(kind)
+		if err != nil {
+			return 0, err
+		}
+		folders = append(folders, sid)
 	}
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	var only []windows.SIDAndAttributes
-	for _, sid := range append(slices.Clone(folders), signIn, everyone) {
+	for _, sid := range folders {
 		pin.Pin(sid)
 		only = append(only, windows.SIDAndAttributes{Sid: sid})
 	}
@@ -142,6 +206,14 @@ func restrictedToken(folders []*windows.SID) (windows.Token, error) {
 			err = windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&acl)), uint32(unsafe.Sizeof(acl)))
 		}
 	}
+	if err == nil {
+		var level *windows.SID
+		if level, err = windows.StringToSid(commandLevel); err == nil {
+			pin.Pin(level)
+			label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: level, Attributes: windows.SE_GROUP_INTEGRITY}}
+			err = windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size())
+		}
+	}
 	if err != nil {
 		token.Close()
 		return 0, err
@@ -150,8 +222,8 @@ func restrictedToken(folders []*windows.SID) (windows.Token, error) {
 }
 
 // holds makes cmd run with the token of these folders.
-func holds(cmd *exec.Cmd, folders []*windows.SID) error {
-	token, err := restrictedToken(folders)
+func holds(cmd *exec.Cmd, folders []*windows.SID, network bool) error {
+	token, err := restrictedToken(folders, network)
 	if err != nil {
 		return err
 	}
@@ -163,26 +235,148 @@ func holds(cmd *exec.Cmd, folders []*windows.SID) error {
 	return nil
 }
 
-// restrictedStarts reports, tried once, that a program starts this way here.
-var restrictedStarts = sync.OnceValue(func() bool {
-	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stop()
-	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/c", "exit 0")
-	return holds(cmd, nil) == nil && cmd.Run() == nil
+// windowsHolds is what this computer holds, tried once and never assumed: a
+// marked file is not read, and with the network closed nothing is reached.
+var windowsHolds = sync.OnceValue(func() SandboxMode {
+	dir, err := os.MkdirTemp("", "mrcode-sandbox-")
+	if err != nil {
+		return SandboxNone
+	}
+	defer os.RemoveAll(dir)
+	marked := filepath.Join(dir, "marked.txt")
+	if os.WriteFile(marked, []byte("marked words"), 0o600) != nil || setMark(marked, markClosed) != nil {
+		return SandboxNone
+	}
+	door, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return SandboxNone
+	}
+	defer door.Close()
+	var reached atomic.Bool
+	go func() {
+		for {
+			conn, err := door.Accept()
+			if err != nil {
+				return
+			}
+			reached.Store(true)
+			conn.Close()
+		}
+	}()
+	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	try := func(network bool, name string, args ...string) (string, bool) {
+		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		cmd := exec.CommandContext(ctx, filepath.Join(system, name), args...)
+		if holds(cmd, nil, network) != nil {
+			return "", false
+		}
+		reached.Store(false)
+		out, _ := cmd.CombinedOutput()
+		return string(out), reached.Load()
+	}
+	if out, _ := try(true, "cmd.exe", "/d", "/c", "echo started& type "+marked); !strings.Contains(out, "started") || strings.Contains(out, "marked words") {
+		return SandboxNone
+	}
+	knock := []string{"--silent", "--max-time", "3", "http://" + door.Addr().String()}
+	if _, open := try(true, "curl.exe", knock...); !open {
+		return SandboxOpenNet // the try itself does not work here
+	}
+	if _, open := try(false, "curl.exe", knock...); open {
+		return SandboxOpenNet
+	}
+	if out, _ := try(false, "cmd.exe", "/d", "/c", "echo started> nul& echo started"); !strings.Contains(out, "started") {
+		return SandboxOpenNet
+	}
+	return SandboxWindows
 })
 
-// wrapNative keeps what a command changes inside its folders. Where Windows
+// browserKept are the files of a browser's profile that hold logins, visits
+// and cookies. The rest stays as it is: the browser's own small processes,
+// which run below the owner's level too, read it.
+var browserKept = []string{"Local State", "*/Login Data*", "*/Web Data*", "*/History*", "*/Cookies*", "*/Network/Cookies*",
+	"Profiles/*/logins.json", "Profiles/*/key4.db", "Profiles/*/cookies.sqlite*", "Profiles/*/places.sqlite*"}
+
+// closePlaces marks every place a command in this project does not read, and
+// opens again what the owner opened since.
+func closePlaces(home string, roots ...string) error {
+	hidden, own := otherProjects(roots[0])
+	for _, place := range append(secretPaths(home), hidden...) {
+		if filepath.Base(place) != "User Data" && !strings.HasSuffix(place, "Firefox") && filepath.Base(place) != "BraveSoftware" {
+			if err := setMark(place, markClosed); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, name := range browserKept {
+			for _, base := range []string{place, filepath.Join(place, "Brave-Browser", "User Data")} {
+				files, _ := filepath.Glob(filepath.Join(base, filepath.FromSlash(name)))
+				for _, file := range files {
+					if err := setMark(file, markClosed); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	closed := closedChats(roots[0])
+	for _, chat := range chatPlaces {
+		place, mark := filepath.Join(resolvedPath(home), filepath.FromSlash(chat.place)), markKept
+		if slices.Contains(closed, place) {
+			mark = markClosed
+		}
+		if err := setMark(place, mark); err != nil {
+			return err
+		}
+	}
+	// What .mrcodeignore named the last time and no longer does is opened.
+	var private []string
+	for _, root := range roots {
+		for _, rel := range IgnoredPaths(root) {
+			private = append(private, filepath.Join(root, filepath.FromSlash(rel)))
+		}
+	}
+	record := filepath.Join(own, "closed.json")
+	var before []string
+	if data, err := os.ReadFile(record); err == nil {
+		_ = json.Unmarshal(data, &before)
+	}
+	for _, place := range before {
+		if !slices.Contains(private, place) {
+			if err := setMark(place, markOpen); err != nil {
+				return err
+			}
+		}
+	}
+	if own != "" && !slices.Equal(before, private) {
+		data, _ := json.Marshal(private)
+		if err := errors.Join(os.MkdirAll(own, 0o700), os.WriteFile(record, data, 0o600)); err != nil {
+			return err
+		}
+	}
+	for _, place := range private {
+		if err := setMark(place, markClosed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wrapNative keeps a command to its folders and away from keys. Where Windows
 // cannot, the command runs as before and the note says so.
 func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSettings bool, writable []string) SandboxMode {
-	_, _ = hiddenRoot, network
+	mode := windowsHolds()
 	// A git step the owner approved changes git's settings.
-	if !keepSettings || !restrictedStarts() {
+	if mode == SandboxNone || !keepSettings {
 		return SandboxNone
 	}
 	if projectRoot == "" {
-		return SandboxWrites
+		return mode
 	}
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return SandboxNone
+	}
 	temp := ""
 	if dir := toolCache(); dir != "" {
 		temp = filepath.Join(dir, "tmp")
@@ -190,19 +384,23 @@ func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSett
 	}
 	var sids []*windows.SID
 	allow := func(dir string) error {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() || !writableFolder(dir) {
+		if !isDir(dir) || !writableFolder(dir) {
 			return nil
 		}
+		dir = resolvedPath(dir)
 		sid, err := folderSID(dir)
 		if err == nil {
-			err = setAccess(resolvedPath(dir), sid, windows.GRANT_ACCESS, mayChange, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+			err = setAccess(dir, sid, windows.GRANT_ACCESS, mayChange, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+		}
+		if err == nil {
+			err = setMark(dir, markOpen)
 		}
 		if err == nil {
 			sids = append(sids, sid)
 		}
 		return err
 	}
-	for _, dir := range append([]string{projectRoot}, writable...) {
+	for _, dir := range append([]string{projectRoot, toolCache(), os.Getenv("GOCACHE")}, writable...) {
 		if allow(dir) != nil {
 			return SandboxNone
 		}
@@ -210,29 +408,35 @@ func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSett
 	for _, dir := range append(slices.Clone(storeFolders), windowsStores...) {
 		_ = allow(filepath.Join(home, filepath.FromSlash(dir)))
 	}
-	if allow(cmp.Or(os.Getenv("GOCACHE"), temp)) != nil || allow(toolCache()) != nil {
+	if closePlaces(home, slices.Compact([]string{cmp.Or(hiddenRoot, projectRoot), projectRoot})...) != nil {
 		return SandboxNone
 	}
-	// Kept from every command: git's hooks and settings, the rules files and
-	// the environment files.
+	// Read and never changed: git's hooks and settings, the rules files and the
+	// environment files.
 	hooks, settings := gitPlaces(writable)
 	kept := append(append(hooks, settings...), envFiles(projectRoot)...)
 	kept = append(append(kept, gitHookFolders(projectRoot)...), gitSettingsFiles(projectRoot)...)
 	for _, name := range closedToCommands(projectRoot) {
 		kept = append(kept, filepath.Join(projectRoot, name))
 	}
-	for _, sid := range sids {
-		for _, place := range kept {
-			if _, err := os.Stat(place); err == nil && setAccess(place, sid, windows.DENY_ACCESS, anyChange, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT) != nil {
-				return SandboxNone
-			}
+	ignored := IgnoredPaths(projectRoot)
+	for _, place := range kept {
+		if rel, err := filepath.Rel(projectRoot, place); err == nil && slices.Contains(ignored, filepath.ToSlash(rel)) {
+			continue // closed whole already
 		}
-		// The repository is not moved aside and put back changed.
-		if git := filepath.Join(projectRoot, ".git"); isDir(git) && setAccess(git, sid, windows.DENY_ACCESS, windows.DELETE, windows.NO_INHERITANCE) != nil {
+		if setMark(place, markKept) != nil {
 			return SandboxNone
 		}
 	}
-	if holds(cmd, sids) != nil {
+	// The repository is not moved aside and put back changed.
+	if git := filepath.Join(projectRoot, ".git"); isDir(git) {
+		for _, sid := range sids {
+			if setAccess(git, sid, windows.DENY_ACCESS, windows.DELETE, windows.NO_INHERITANCE) != nil {
+				return SandboxNone
+			}
+		}
+	}
+	if holds(cmd, sids, network || mode == SandboxOpenNet) != nil {
 		return SandboxNone
 	}
 	if cmd.Env == nil {
@@ -241,7 +445,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSett
 	if temp != "" {
 		cmd.Env = append(cmd.Env, "TEMP="+temp, "TMP="+temp)
 	}
-	return SandboxWrites
+	return mode
 }
 
 // keepOutNative does nothing here: a change to a file in work is noticed after

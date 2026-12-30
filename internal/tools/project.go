@@ -146,9 +146,9 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 
 // sandboxTold is what holds a command on this system, for the model.
 func sandboxTold(image string) string {
-	switch writesHeld(image) {
-	case SandboxWrites:
-		return "- Sandbox: it writes in the project, its temp folder and build caches. Keys and the network are open to it.\n"
+	switch heldHere(image) {
+	case SandboxOpenNet:
+		return "- Sandbox: it writes in the project, its temp folder and build caches. Keys are unreadable; the network is open.\n"
 	case SandboxNone:
 		return "- No sandbox on this system: it runs with the owner's whole account.\n"
 	}
@@ -889,7 +889,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if a.Background {
 		ctx = Background(ctx)
 	}
-	if a.OutsideSandbox && writesHeld(p.SandboxImage) != SandboxNone {
+	if a.OutsideSandbox && heldHere(p.SandboxImage) != SandboxNone {
 		if strings.TrimSpace(a.Reason) == "" {
 			return agent.ToolResult{Content: "Not run: say in reason what the sandbox refused or would refuse, in plain words. The owner reads it on the card.", IsError: true}, nil
 		}
@@ -1160,12 +1160,12 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
-	if !outside && p.SandboxImage == "" && p.opened() && trial == "" && writesHeld("") != SandboxNone {
+	if !outside && p.SandboxImage == "" && p.opened() && trial == "" && heldHere("") != SandboxNone {
 		outside, reason = true, "the owner set this project to trusted"
 	}
 	// The sandbox keeps private files shut by itself; outside it, and on a
 	// system without one, their names do.
-	if ref, private := p.commandPrivateRef(command); private && (outside || sandboxHere(p.SandboxImage) == SandboxNone) && !IsOwnerCommand(ctx) {
+	if ref, private := p.commandPrivateRef(command); private && (outside || heldHere(p.SandboxImage) == SandboxNone) && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{Content: "blocked: the owner keeps " + ref + " private (" + IgnoreFile + "). " + staysClosed, IsError: true}, nil
 	}
 	// free runs as the owner's own programs do: typed by them, or taken
@@ -1191,8 +1191,8 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			reach = "Why: " + reason + "\n" + OutsideSandboxLine
 		} else if sandboxHere(p.SandboxImage) == SandboxNone {
 			reach = openReach(p.SandboxImage)
-			if len(ignoreRules(p.Root)) > 0 {
-				reach += "\nNothing here holds reading: this command could read the files " + IgnoreFile + " keeps private"
+			if heldHere("") == SandboxNone && len(ignoreRules(p.Root)) > 0 {
+				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
 			}
 		} else if network {
 			reach = "Network: open for this command"
@@ -1315,8 +1315,8 @@ fi`
 	// Keys the owner typed for this session reach only what runs here.
 	held := p.secrets.env(command)
 	cmd.Env = append(cmd.Env, held...)
-	kind := writesHeld(p.SandboxImage)
-	network = network || kind == SandboxWrites
+	kind := heldHere(p.SandboxImage)
+	network = network || kind == SandboxOpenNet
 	if !free && kind != SandboxNone {
 		cmd.Env = sandboxEnv(cmd.Env, network)
 	}
@@ -1337,7 +1337,7 @@ fi`
 		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))
 	}
 	closed := keptOut(ctx)
-	if IsOwnerCommand(ctx) || (mode == SandboxNone || mode == SandboxWrites) && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
+	if IsOwnerCommand(ctx) || (mode == SandboxNone || mode == SandboxOpenNet) && sandboxHere("") == SandboxNone || mode == SandboxWindows || mode == SandboxContainer && trial != "" {
 		closed = nil
 	}
 	note := sandboxNote(mode, network)
@@ -1500,7 +1500,7 @@ fi`
 	}
 	if blocked != "" {
 		result.Content = blocked + "\n" + result.Content
-	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap || mode == SandboxWrites) && runCtx.Err() == nil {
+	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap || mode == SandboxWindows || mode == SandboxOpenNet) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}
@@ -1509,7 +1509,7 @@ fi`
 	if IsOwnerCommand(ctx) {
 		result.Content = strings.TrimPrefix(result.Content, note+"\n")
 	}
-	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap || mode == SandboxWindows) && runCtx.Err() == nil {
 		result.Content += "\nThe network was closed for this command, local ports included. If that is why it failed, run it again with network true; never change the code or its tests to get around it."
 	}
 	if len(folders) > 0 {

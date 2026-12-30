@@ -173,7 +173,7 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "app")); err == nil {
 		t.Fatal("something was left behind")
 	}
-	if SandboxAvailable() != SandboxNone {
+	if sandboxAvailableForTest() != SandboxNone {
 		if run("echo x > '"+third+"/x'", target) == nil {
 			t.Fatal("a folder the card did not name was written")
 		}

@@ -63,7 +63,7 @@ func sandboxEnv(env []string, network bool) []string {
 const closedPort = `code: 'EPERM',\s+errno: -?\d+,\s+syscall: '(?:listen|connect)'|curl: \(7\) `
 
 var (
-	needsNetwork = regexp.MustCompile(`ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|(?i:getaddrinfo|could not resolve host|name resolution|no such host|nodename nor servname|network is unreachable|unable to resolve host)|listen EPERM|connect EPERM|(?i:bind|connect)[^\n]{0,80}(?i:operation not permitted)|` + closedPort)
+	needsNetwork = regexp.MustCompile(`ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|(?i:getaddrinfo|could not resolve host|name resolution|no such host|nodename nor servname|network is unreachable|unable to resolve host)|WinError 100(?:13|50|106)|WSAEACCES|EACCES[^\n]*(?:connect|listen)|(?i:requested service provider could not be loaded|access a socket in a way forbidden)|listen EPERM|connect EPERM|(?i:bind|connect)[^\n]{0,80}(?i:operation not permitted)|` + closedPort)
 	needsBrowser = regexp.MustCompile(`browserType\.launch|ProcessSingleton|(?i:failed to launch the browser)|MachPortRendezvous|crashpad[^\n]{0,80}(?i:not permitted)`)
 	// hidBrowser is the same refusal in a command that still ended well, as one
 	// piped into head does: the error itself, not a file that mentions it.

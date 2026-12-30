@@ -112,7 +112,7 @@ $installer = Invoke-RestMethod 'https://raw.githubusercontent.com/CULTUREYES-sta
 & ([ScriptBlock]::Create($installer))
 ```
 
-> **On Windows, a command can change only the project and its caches, but it can read your files and use the internet.** Read each command before you say yes, or run them in Docker with [`--sandbox-image`](docs/usage.md#where-commands-run).
+> **On Windows, a command changes only the project and its caches, and cannot read your keys.** The approval says when the network is open. To show a command nothing but the project, run it in Docker with [`--sandbox-image`](docs/usage.md#where-commands-run).
 
 Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not found, add that folder to your PATH and open a new terminal. [More about installing](docs/usage.md#install-options)
 
