@@ -44,6 +44,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Main can hand back a finished task he finds wrong, and a mistake in a test file is repaired in its task, with no new plan.
 - Main keeps his commands while a plan is written, so he can see what is installed before he plans on it.
 - What a Coder leaves running, such as a test server, ends with his report, which names it. Main is told of a check or a command in the background that went quiet, and can end it.
+- Web search works on Alibaba Cloud Model Studio too, for Main and for the advisors. Before, they were told their provider had none.
 - `web_search` is offered only where the provider can search.
 - The plan Mr. Code recommends says so on the choice itself.
 - Alibaba models that sell it keep what they read between steps, at the provider's own price, and that price is counted.

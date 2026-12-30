@@ -342,7 +342,11 @@ func (p *Project) askSecretTool() agent.Tool {
 // guardTool wraps a tool so no result carries a key the owner typed, and no
 // read opens another agent's chats without the owner's yes.
 func (p *Project) guardTool(inner agent.Tool) agent.Tool {
-	return agent.ToolFunc{ToolSpec: inner.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	var off func() bool
+	if f, ok := inner.(agent.ToolFunc); ok {
+		off = f.Off
+	}
+	return agent.ToolFunc{ToolSpec: inner.Spec(), Off: off, Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		if err := agent.ValidateFileCall(inner.Spec().Name, raw); err != nil {
 			return agent.ToolResult{}, err
 		}
