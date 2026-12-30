@@ -358,7 +358,7 @@ func TestQRBlockRoundTrip(t *testing.T) {
 	defer lipgloss.SetColorProfile(before)
 	urls := []string{
 		"https://mac.tailnet.ts.net",
-		"https://bstar-macbook-air.tail1234.ts.net",
+		"https://their-macbook-air.tail1234.ts.net",
 		"https://a-much-longer-machine-name-for-tests.tail9876.ts.net",
 	}
 	for _, url := range urls {
