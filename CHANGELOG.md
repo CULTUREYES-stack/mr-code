@@ -38,7 +38,6 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **Finished work is not locked.** Once every check has passed, a command still runs: to read, to test, or to keep the app open for you. What it changes in the project is checked again.
 - **What fits comes up when the work needs it.** A step on a file brings the skill made for such files (`paths` in its SKILL.md) and the rules of its folder. The app-design skill comes up on screens.
 - **A skill he opened stays with him** when a task begins and after a summary. Before, one opened while planning was gone when the building began.
-- A try to break the work that failed through its own script is settled by the corrected one, and you still hear of both. Before, the plan stayed open.
 - A project without git keeps to its `.gitignore` too, so what an app saves while it runs is no change to the work.
 - Main hears when a Coder took many steps that changed no file. The first count after a change was lost before, so it came twice as late.
 - Main can hand back a finished task he finds wrong, and a mistake in a test file is repaired in its task, with no new plan.

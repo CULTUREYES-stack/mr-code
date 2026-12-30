@@ -44,8 +44,6 @@ type breakTry struct {
 	// Instead is the command that broke on these files before this one took
 	// its place.
 	Instead string `json:",omitempty"`
-	// replaces says Main named this try as the corrected one.
-	replaces bool
 }
 
 func (m *model) triesPath(planID string) string {
@@ -61,9 +59,9 @@ func (m *model) readTries(planID string) []breakTry {
 }
 
 func (m *model) tryToBreakTool() agent.Tool {
-	return orchestraTool(tryTool, "Run the whole finished work once, and see everything that breaks.\n- command: one script that goes through all of it from start to end, as people use it and as it can go wrong. It goes on past a failure, names what broke, and fails at the end if anything did. It fails when the work is not there, leaves the project's files as they are, and is no task's own check.\n- mistake: what it goes through and would catch, in one line.\n- replaces: when an earlier try broke because its own script was wrong, the mistake it went by, as recorded; command is the corrected script. It holds: the earlier one is settled.\n- points: the advisors' tests to run in the same go, such as A1, A3, as they wrote them.\n- requirement: one advisor's point to settle by itself, such as A1, with one of: command, yours in its place; objection, why their test is wrong, and that advisor answers; leave, why it needs no test. The owner sees it; one that broke is theirs to leave.", []string{"command?", "mistake?", "replaces?", "points?", "requirement?", "objection?", "leave?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+	return orchestraTool(tryTool, "Run the whole finished work once, and see everything that breaks.\n- command: one script that goes through all of it from start to end, as people use it and as it can go wrong. It goes on past a failure, names what broke, and fails at the end if anything did. It fails when the work is not there, leaves the project's files as they are, and is no task's own check.\n- mistake: what it goes through and would catch, in one line.\n- points: the advisors' tests to run in the same go, such as A1, A3, as they wrote them.\n- requirement: one advisor's point to settle by itself, such as A1, with one of: command, yours in its place; objection, why their test is wrong, and that advisor answers; leave, why it needs no test. The owner sees it; one that broke is theirs to leave.", []string{"command?", "mistake?", "points?", "requirement?", "objection?", "leave?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		refuse := func(why string) (agent.ToolResult, error) { return agent.ToolResult{Content: why, IsError: true}, nil }
-		var args struct{ Mistake, Requirement, Command, Replaces, Points, Objection, Leave string }
+		var args struct{ Mistake, Requirement, Command, Points, Objection, Leave string }
 		err := json.Unmarshal(raw, &args)
 		plan := m.readSpec()
 		several := advisorIDs.FindAllString(strings.ToUpper(args.Points), -1)
@@ -72,13 +70,6 @@ func (m *model) tryToBreakTool() agent.Tool {
 		}
 		if len(several) > 0 && strings.TrimSpace(args.Command) == "" {
 			return m.runPoints(ctx, plan, several)
-		}
-		if strings.TrimSpace(args.Replaces) != "" {
-			earlier, why := m.brokenTry(plan.ID, m.project.Workspace(ctx), args.Replaces)
-			if why != "" {
-				return refuse(why)
-			}
-			args.Mistake = earlier
 		}
 		var point advisorPoint
 		var theirs bool
@@ -138,7 +129,7 @@ func (m *model) tryToBreakTool() agent.Tool {
 		}
 		against := args.Requirement
 		now := m.project.Workspace(ctx)
-		result, err := m.runTry(ctx, plan, breakTry{What: strings.Join(strings.Fields(m.project.Hide(args.Mistake)), " "), For: against, replaces: strings.TrimSpace(args.Replaces) != ""}, args.Command, left)
+		result, err := m.runTry(ctx, plan, breakTry{What: strings.Join(strings.Fields(m.project.Hide(args.Mistake)), " "), For: against}, args.Command, left)
 		if err != nil || len(several) == 0 || len(left) > 0 {
 			return result, err
 		}
@@ -205,7 +196,7 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 		return refuse("The current files could not be identified. No try was run.")
 	}
 	if len(left) == 0 {
-		id, why := m.triedFor(plan, try, command)
+		id, why := m.triedFor(plan, try.For, command, try.Workspace)
 		if why != "" {
 			return unfit(why, why)
 		}
@@ -331,29 +322,6 @@ func (t breakTry) verdict() string {
 		return "held, but it passes on the files before the work too, so it shows only that this still works"
 	}
 	return "held"
-}
-
-// brokenTry finds the try of the whole work that broke on these files, by its
-// words or the start of them.
-func (m *model) brokenTry(planID, now, words string) (what, refused string) {
-	words = strings.ToLower(strings.Join(strings.Fields(m.project.Hide(words)), " "))
-	var all, found []string
-	for _, try := range m.readTries(planID) {
-		if try.Held || try.Workspace != now || try.For != "" {
-			continue
-		}
-		all = append(all, try.What)
-		if strings.EqualFold(try.What, words) {
-			return try.What, ""
-		}
-		if strings.HasPrefix(strings.ToLower(try.What), words) {
-			found = append(found, try.What)
-		}
-	}
-	if len(found) == 1 {
-		return found[0], ""
-	}
-	return "", "Not run: replaces names one try that broke on these files. They are:\n- " + cmp.Or(strings.Join(all, "\n- "), "none")
 }
 
 // forgetTries drops what was tried for a point whose test its author replaced.
@@ -597,8 +565,7 @@ func (m *model) failedWithoutWork(planID string, task spec.Task) bool {
 
 // triedFor says what a try goes against, "" for the whole work, or why it is no
 // try.
-func (m *model) triedFor(plan spec.Spec, now breakTry, command string) (against, refused string) {
-	named, workspace := now.For, now.Workspace
+func (m *model) triedFor(plan spec.Spec, named, command, workspace string) (against, refused string) {
 	same := func(a, b string) bool {
 		return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
 	}
@@ -624,9 +591,6 @@ func (m *model) triedFor(plan spec.Spec, now breakTry, command string) (against,
 	for _, try := range m.readTries(plan.ID) {
 		if try.Workspace != workspace || !same(try.Command, m.project.Hide(command)) {
 			continue
-		}
-		if now.replaces && try.What != now.What {
-			continue // it ran under other words; now it settles the one named
 		}
 		if try.For == against {
 			return "", "This command was already tried on these files. Use a different observation or fix the work."
