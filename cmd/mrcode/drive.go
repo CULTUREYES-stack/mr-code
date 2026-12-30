@@ -600,7 +600,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				return "Not taken as the closing report yet: the advisors have not read these files. They read them now; what they say comes to you."
 			}
 		}
-		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Run the whole once with try_to_break, repair what broke; then report."
+		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Run the whole once with try_to_break, repair what broke; then report. A try whose own script was wrong: run the corrected one, with replaces."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {

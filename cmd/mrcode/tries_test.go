@@ -603,6 +603,45 @@ func TestCommandsRunOnFinishedWork(t *testing.T) {
 	}
 }
 
+// A try whose own script was wrong is settled by the corrected one Main names,
+// whatever words it ran under before. One that still breaks settles nothing.
+func TestACorrectedTrySettlesTheWrongOne(t *testing.T) {
+	m, _, said := noteDone(t)
+	m.mustTry = true
+	plan := m.readSpec()
+	if out, err := m.finalProof(t.Context(), plan); err != nil {
+		t.Fatal(out, err)
+	}
+	run := func(mistake, command, replaces string) string {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"mistake": mistake, "command": command, "replaces": replaces})
+		got, err := m.tryToBreakTool().Call(t.Context(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Content
+	}
+	gap := func() string {
+		gap, _ := m.reviewEvidence(plan, m.project.Workspace(t.Context()))
+		return gap
+	}
+	right := "git grep --no-index -q corrected a.txt && test -s a.txt"
+	run("The whole note, read too early.", "git grep --no-index -q never-there a.txt", "")
+	run("The whole note, read in time.", right, "")
+	if !strings.Contains(gap(), "read too early") {
+		t.Fatalf("the one that broke is forgotten: %q", gap())
+	}
+	if got := run("", right, "Another note"); !strings.Contains(got, "read too early") || gap() == "" {
+		t.Errorf("a try nobody made is replaced: %s", got)
+	}
+	if run("", "git grep --no-index -q not-there-either a.txt", "The whole note"); !strings.Contains(gap(), "read too early") {
+		t.Errorf("one that breaks settled it: %q", gap())
+	}
+	if got := run("", right, "the whole note"); gap() != "" || !strings.Contains(strings.Join(*said, "\n"), "held with another command") {
+		t.Errorf("not settled, or not told: %q\n%s", gap(), got)
+	}
+}
+
 func callsFor(name string, args any) []provider.Event {
 	data, _ := json.Marshal(args)
 	return []provider.Event{{ToolCalls: []provider.ToolCall{{ID: name, Name: name, Arguments: data}}}}

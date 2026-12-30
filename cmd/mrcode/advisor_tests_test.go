@@ -366,10 +366,10 @@ func TestAnAdvisorsTestMayBeWhatMainTried(t *testing.T) {
 	if err := m.recordTry(plan.ID, breakTry{What: "x", For: "R1", Command: command, Workspace: now, Held: true}); err != nil {
 		t.Fatal(err)
 	}
-	if against, refused := m.triedFor(plan, "A1", command, now); against != "A1" || refused != "" {
+	if against, refused := m.triedFor(plan, breakTry{For: "A1", Workspace: now}, command); against != "A1" || refused != "" {
 		t.Errorf("%q, %q", against, refused)
 	}
-	if _, refused := m.triedFor(plan, "", command, now); refused == "" {
+	if _, refused := m.triedFor(plan, breakTry{For: "", Workspace: now}, command); refused == "" {
 		t.Error("Main may repeat a try")
 	}
 }
