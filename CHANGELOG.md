@@ -2,7 +2,7 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
-## Next version
+## 1.8.0
 
 **New**
 - Skills are checked as they come in: "Looks fine", "Not all read", or "Be careful" with the exact line and what it does. It is read on your computer, stops nothing, and shows for each skill in `/skills`.
