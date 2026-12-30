@@ -15,6 +15,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **The study and the plan are two things.** A study is research. Your yes keeps it as a document in the project (`.mrcode/studies`), and cancelling a plan never touches it. What the work is held to are the plan's requirements.
 - **Each build has a blueprint of its own.** Once it is proven, it is closed and nothing follows it any more.
 - **One plan at a time.** Something new while a plan is open is studied and chosen like any work. A full plan and a fix both go into the open plan, and what is built stays; open leaves it as it is. When the plan is proven first, the idea becomes a new build. Before, the choice was refused as long as any plan was open.
+- An edit goes in when only spaces at the end of a line differ, in a file and in a plan. One that does not fit is told at which line it stops fitting.
+- The Coder has the same git, app and browser tools as Main.
+- Closing the window also ends the commands Mr. Code started.
+- A project rule quoted rightly is no longer refused for a wrong line number.
 - `/security-review all` asks for the whole project, and for what was read, only searched, and not looked at.
 - `/doctor` begins with what needs mending and how. Typed as `mrcode doctor`, it no longer says that no model is connected when one is.
 - In an editor, a message is answered in its own turn while a plan waits, and a chat opened again shows the plan that waits.

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	legal "github.com/CULTUREYES-stack/mr-code"
@@ -935,6 +936,14 @@ func run(args []string) error {
 	m.arrived = relay(m.streamQueue)
 	p := tea.NewProgram(&m, opts...)
 	m.setProgram(p)
+	// Closing the window ends Mr. Code as leaving it does, with what it started.
+	closed := make(chan os.Signal, 1)
+	signal.Notify(closed, syscall.SIGHUP)
+	defer signal.Stop(closed)
+	go func() {
+		<-closed
+		p.Quit()
+	}()
 	if editor != nil {
 		m.remote.editor = true
 		m.remote.attach(editor.join(), "")

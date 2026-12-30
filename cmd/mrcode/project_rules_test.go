@@ -30,14 +30,14 @@ func planWithRules(rules string) string {
 	return "# P\n\n## Requirements\n- **R1** x\n  - WHEN a THEN b\n\n## Design\n- d\n\n### Project rules for this plan\n" + rules + "\n## Tasks\n- [ ] **1** a\n      serves: R1\n      touches: a.py\n      scope: s\n      check: true\n"
 }
 
-// A plan quotes another agent's rules word for word, on the line it names.
+// A plan quotes another agent's rules word for word; a wrong line number stops nothing.
 func TestPlanRulesMustBeQuotedExactly(t *testing.T) {
 	root := rulesProject(t)
 	for name, c := range map[string]struct{ rules, gap string }{
 		"exact":            {"- \"Use pytest for every test.\" — AGENTS.md:3 · applies\n- \"Never touch the payments module.\" — AGENTS.md:4\n", ""},
 		"none applies":     {"- None of the rules files apply to this plan.\n", ""},
 		"reworded":         {"- \"Always use pytest for tests.\" — AGENTS.md:3\n", "not in it word for word"},
-		"wrong line":       {"- \"Use pytest for every test.\" — AGENTS.md:1\n", "is on line 3 of AGENTS.md, not line 1"},
+		"wrong line":       {"- \"Use pytest for every test.\" — AGENTS.md:1\n", ""},
 		"not a rules file": {"- \"x\" — README.md:1\n", "is not a rules file"},
 		"subfolder":        {"- \"Use the Task tool for searches.\" — api/CLAUDE.md:1 · only makes sense for another agent\n", ""},
 	} {

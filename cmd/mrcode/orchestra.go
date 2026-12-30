@@ -494,11 +494,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				coderTools[i] = m.skillsFor(false)
 			}
 		}
-		building := []string{"write_file", "edit_file", "run_command"}
-		if kind := m.projectKind(); kind == "" || visualKind(kind) {
-			building = append(building, "look_at_app", "browser", "computer")
-		}
-		for _, name := range building {
+		for _, name := range []string{"write_file", "edit_file", "run_command", "git", "look_at_app", "browser", "computer"} {
 			if tool := role.Tools.Lookup(name); tool != nil && !slices.ContainsFunc(coderTools, func(t agent.Tool) bool { return t.Spec().Name == name }) {
 				coderTools = append(coderTools, tool)
 			}

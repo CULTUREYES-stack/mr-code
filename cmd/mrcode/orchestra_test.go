@@ -438,6 +438,11 @@ func TestTheCodersAnswerReachesMainInItsOwnWords(t *testing.T) {
 	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		if request.Model == "coder" {
 			coder++
+			for _, name := range []string{"run_command", "git", "look_at_app"} {
+				if !slices.ContainsFunc(request.Tools, func(t provider.ToolSpec) bool { return t.Name == name }) {
+					t.Errorf("the Coder lacks %s, which Main has", name)
+				}
+			}
 			return &scriptStream{events: []provider.Event{{TextDelta: "The port is closed: connection refused."}}}, nil
 		}
 		if heard == "" && coder == 0 {

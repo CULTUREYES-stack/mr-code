@@ -241,13 +241,15 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		count, held := 0, string(before.Contents)
 		if before.Exists {
 			count = strings.Count(held, *args.Old)
-			// A file with Windows line ends is read without them, so the
-			// passage comes back without them too.
-			if bytes.Contains(before.Contents, []byte("\r\n")) {
-				plain := func(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
-				passage := regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(plain(*args.Old)), "\n", "\r?\n"))
+			// Windows line ends and spaces at the end of a line are not seen in
+			// what was read, so the passage may come back without them.
+			windows := bytes.Contains(before.Contents, []byte("\r\n"))
+			if passage := LooseEnds(*args.Old); passage != nil && (count == 0 || windows) {
 				if places := passage.FindAllIndex(before.Contents, -1); len(places) > 0 {
-					old, now := string(before.Contents[places[0][0]:places[0][1]]), strings.ReplaceAll(plain(*args.New), "\n", "\r\n")
+					old, now := string(before.Contents[places[0][0]:places[0][1]]), *args.New
+					if windows {
+						now = strings.ReplaceAll(strings.ReplaceAll(now, "\r\n", "\n"), "\n", "\r\n")
+					}
 					count = len(places)
 					if args.All {
 						held = passage.ReplaceAllLiteralString(held, old)
@@ -262,7 +264,7 @@ func (p *Project) edit(ctx context.Context, b json.RawMessage) (agent.ToolResult
 		case !before.Exists:
 			return agent.ToolResult{}, fmt.Errorf("there is no file %s; write_file makes a new one", args.Path)
 		case count == 0:
-			return agent.ToolResult{}, errors.New("the old text is not in the file as it is now; read it again and send the passage as it stands")
+			return agent.ToolResult{}, errors.New("the old text is not in the file as it is now" + partsAt(held, *args.Old) + ". Send a shorter passage as it stands, or the whole file with write_file")
 		case count > 1:
 			return agent.ToolResult{}, fmt.Errorf("old text must match exactly once (it matches %d times); choose a longer passage, or set all true to replace every one", count)
 		default:
@@ -559,4 +561,47 @@ func (p *Project) BringIn(ctx context.Context, label string, files map[string]Co
 		return errors.Join(err, errors.New(undoLost(lost)))
 	}
 	return err
+}
+
+// LooseEnds matches a passage whatever spaces and line end each of its lines
+// has in the file. A passage of nothing but spaces matches nothing.
+func LooseEnds(passage string) *regexp.Regexp {
+	if strings.TrimSpace(passage) == "" {
+		return nil
+	}
+	lines := strings.Split(strings.ReplaceAll(passage, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if i < len(lines)-1 {
+			line = strings.TrimRight(line, " \t")
+		}
+		lines[i] = regexp.QuoteMeta(line)
+	}
+	return regexp.MustCompile(strings.Join(lines, "[ \\t]*\\r?\\n"))
+}
+
+// partsAt says at which line of the file a passage stops fitting, where it
+// fits longest; nothing when none of it does. It never shows the line, which
+// may hold a key.
+func partsAt(held, passage string) string {
+	clean := func(text string) []string {
+		lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		for i := range lines {
+			lines[i] = strings.TrimRight(lines[i], " \t")
+		}
+		return lines
+	}
+	file, sent, most, line := clean(held), clean(strings.Trim(passage, "\r\n")), 0, 0
+	for at := range file {
+		fits := 0
+		for fits < len(sent) && at+fits < len(file) && file[at+fits] == sent[fits] {
+			fits++
+		}
+		if fits > most && strings.TrimSpace(strings.Join(sent[:fits], "")) != "" {
+			most, line = fits, at+fits+1
+		}
+	}
+	if most == 0 || most == len(sent) {
+		return ""
+	}
+	return fmt.Sprintf(": its first %d lines fit, then it differs at line %d of the file", most, line)
 }

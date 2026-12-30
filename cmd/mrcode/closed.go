@@ -48,8 +48,6 @@ func (m *model) forgetTools() {
 // whyClosed is what a closed tool answers: what opens it.
 func (m *model) whyClosed(name string, working bool) string {
 	switch {
-	case working && m.coderModel != "" && name == "git":
-		return "git is closed during the work. The Coder runs it through run_command.\n- delegate_task hands the task over."
 	case working && m.coderModel != "" && changeTools[name]:
 		return name + " is the Coder's during the work.\n- delegate_task hands the task over."
 	case working && name == "start_work":

@@ -195,7 +195,16 @@ func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) 
 			if change.New != "" && strings.Count(whole, change.New) == 1 && (!strings.Contains(whole, change.Old) || strings.Contains(change.New, change.Old)) {
 				continue
 			}
-			if n := strings.Count(whole, change.Old); change.Old == "" || n != 1 {
+			n := strings.Count(whole, change.Old)
+			// Spaces at the end of a line are not seen, so the words may come
+			// back without them.
+			if passage := tools.LooseEnds(change.Old); n == 0 && passage != nil {
+				places := passage.FindAllString(whole, -1)
+				if n = len(places); n == 1 {
+					change.Old = places[0]
+				}
+			}
+			if change.Old == "" || n != 1 {
 				return "", fmt.Errorf("nothing was changed. These words stand there %d times, not once: %q. Copy them as they stand, with enough around them", n, clipRunes(change.Old, 200))
 			}
 			whole = strings.Replace(whole, change.Old, change.New, 1)

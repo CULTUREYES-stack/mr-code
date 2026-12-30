@@ -124,7 +124,7 @@ func countLines(path string) int {
 }
 
 // checkRuleQuotes makes sure every rule a plan quotes is in its file, word
-// for word, on the line it names, and that a plan for a project with rules
+// for word, and that a plan for a project with rules
 // files says which rules it follows.
 func checkRuleQuotes(root string, text string) error {
 	b := spec.ReadBlueprint(text)
@@ -144,12 +144,8 @@ func checkRuleQuotes(root string, text string) error {
 			gaps = append(gaps, fmt.Sprintf("%s could not be read", rel))
 			continue
 		}
-		at := findQuote(string(data), rule.Quote)
-		switch {
-		case at == 0:
+		if findQuote(string(data), rule.Quote) == 0 {
 			gaps = append(gaps, fmt.Sprintf("the rule quoted from %s is not in it word for word: %q", rel, rule.Quote))
-		case at != rule.Line:
-			gaps = append(gaps, fmt.Sprintf("the rule %q is on line %d of %s, not line %d", rule.Quote, at, rel, rule.Line))
 		}
 	}
 	if len(gaps) > 0 {

@@ -172,7 +172,7 @@ func TestAFinishedTaskIsTheOneThatWasBuilt(t *testing.T) {
 		// What was built before does not prove what is asked for now.
 		if name == "ticked, other words" || name == "open, new scope" {
 			m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
-			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || passed {
+			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final"); err != nil || passed {
 				t.Errorf("%s: the old work proved the new scope: %s %v", name, out, err)
 			}
 			if _, err := m.finalProof(ctx, plan); err != nil {
@@ -643,6 +643,11 @@ func TestAPlanIsCorrectedByItsLines(t *testing.T) {
 				t.Fatalf("%q sent again: %q %v", text, got, err)
 			}
 		}
+	}
+	// Spaces no one sees at the end of a line do not refuse it.
+	m.keepSent("plan", sentPiece{m.sessionPath, "", "one  \ntwo\nthree\n"})
+	if got, err := m.pieceSent("plan", "", false, wordChanges{{"one\ntwo", "1"}}); err != nil || got != "1\nthree\n" {
+		t.Fatalf("%q %v", got, err)
 	}
 	m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
 	for _, old := range []string{"line", "four", ""} {

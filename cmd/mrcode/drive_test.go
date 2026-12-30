@@ -1221,7 +1221,7 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 		if last, ran, _ := m.lastCheck(plan.ID, "1"); !ran || last.Status != reopenedStatus {
 			t.Fatalf("recorded as %+v", last)
 		}
-		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
+		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final")
 		if board, _ := m.evaluateSpec(ctx, plan); err != nil || board.Built != 0 || !strings.Contains(out, "made.txt") {
 			t.Errorf("built %d without its work: %v\n%s", board.Built, err, out)
 		}
@@ -1245,7 +1245,7 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
+			_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final")
 			board, _ := m.evaluateSpec(ctx, plan)
 			if err != nil || board.Built != c.built || c.built == 0 && !strings.Contains(out, "made.txt") {
 				t.Errorf("built %d, want %d: %v\n%s", board.Built, c.built, err, out)
