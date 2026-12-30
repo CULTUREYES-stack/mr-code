@@ -27,7 +27,10 @@ func (m *model) recordExecution(run provider.Execution) error {
 	} else {
 		// What Mr. Code adds beside a command is not what the command said.
 		lines := slices.DeleteFunc(strings.Split(run.Said, "\n"), tools.OwnNote)
-		run.Said = strings.ToValidUTF8(tail(strings.TrimSpace(m.project.Hide(strings.Join(lines, "\n"))), saidMax), "")
+		run.Said = strings.TrimSpace(m.project.Hide(strings.Join(lines, "\n")))
+		if run.Status != reopenedStatus { // what was found is kept whole
+			run.Said = strings.ToValidUTF8(tail(run.Said, saidMax), "")
+		}
 		if silent = run.Said == "" && run.ExitCode != nil; silent {
 			run.Said = fmt.Sprintf("it printed nothing and ended with exit code %d", *run.ExitCode)
 		}

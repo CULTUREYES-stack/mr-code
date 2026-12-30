@@ -12,6 +12,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - `/plugins` offers the marketplaces of Anthropic, Cloudflare, Google Gemini, Hugging Face, Microsoft, NVIDIA and Stripe from the start, one press each. Nothing is fetched before you pick one.
 
 **Better**
+- When the final check opens a task again, the one who repairs it is told what was found, also after a restart.
+- On Linux, a command runs in the same shell as the checks: Bash, where `sh` lacks `pipefail`.
 - **The study and the plan are two things.** A study is research. Your yes keeps it as a document in the project (`.mrcode/studies`), and cancelling a plan never touches it. What the work is held to are the plan's requirements.
 - **Each build has a blueprint of its own.** Once it is proven, it is closed and nothing follows it any more.
 - **One plan at a time.** Something new while a plan is open is studied and chosen like any work. A full plan and a fix both go into the open plan, and what is built stays; open leaves it as it is. When the plan is proven first, the idea becomes a new build. Before, the choice was refused as long as any plan was open.

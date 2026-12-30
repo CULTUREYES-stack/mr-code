@@ -184,7 +184,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				now += users
 			}
 			report += now
-			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus && justRan != task.ID {
+			if run, why := m.lastFailure(plan.ID, task); run.Status == reopenedStatus {
+				if run.Said != "" && final == "" {
+					report += "What was found:\n" + run.Said + "\n"
+				}
+			} else if why != "" && justRan != task.ID {
 				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
 			if reopened {
@@ -850,13 +854,13 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	if err := m.savePass(plan.ID, state); err != nil {
 		return report.String(), err
 	}
-	if err := m.reopenForBreak(plan, failed, report.String(), before); err != nil {
-		return report.String(), err
-	}
 	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + "." + found)
 	if result.Same == 1 {
 		// Main is told first; the owner is asked when that changed nothing.
 		report.WriteString("\nIt failed the same way on the same files as the last time: nothing was changed. Repair it now, another way than before. Only the owner can settle it: begin your reply with NEEDS_OWNER: and the question.")
+	}
+	if err := m.reopenForBreak(plan, failed, report.String(), before); err != nil {
+		return report.String(), err
 	}
 	if result.Same > 1 {
 		return report.String(), fmt.Errorf("%w: the final proof failed the same way on the same files as the last time (%s)%s", errNoProgress, strings.Join(failed, ", "), report.String())
@@ -881,7 +885,7 @@ func (m *model) reopenForBreak(plan spec.Spec, failed []string, report, workspac
 	if owner.ID == "" {
 		return nil
 	}
-	return m.recordExecution(provider.Execution{Plan: plan.ID, Task: owner.ID, Command: owner.Check, Status: reopenedStatus, Workspace: workspace, By: "final", ProofVersion: currentProofVersion})
+	return m.recordExecution(provider.Execution{Plan: plan.ID, Task: owner.ID, Command: owner.Check, Status: reopenedStatus, Said: report, Workspace: workspace, By: "final", ProofVersion: currentProofVersion})
 }
 
 // noTaskOpen is the way on once every check passed: a repair is no new plan.

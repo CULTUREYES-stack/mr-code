@@ -1261,7 +1261,10 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			stopRun()
 		}
 	}()
-	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
+	// Where sh lacks pipefail, Bash runs it, as it runs a check.
+	const withBash = `if ! (set -o pipefail) 2>/dev/null && command -v bash >/dev/null 2>&1; then exec bash -c "$1"; fi
+exec /bin/sh -c "$1"`
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", withBash, "mrcode", command)
 	// A container runs Linux, so its commands are for /bin/sh on every system.
 	posix := runtime.GOOS != "windows" || p.SandboxImage != "" && !free
 	// A try in a copy runs in the same shell as the check it is a try for.

@@ -1213,13 +1213,23 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 		m, _ := workerModel(t, "- [ ] **1** Live test\n  touches: a.txt, made.txt\n  as a user: open it and look\n  check: git hash-object a.txt")
 		ctx, plan := context.Background(), m.readSpec()
 		m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
-		if err := m.reopenForBreak(plan, nil, "made.txt is missing", m.project.Workspace(ctx)); err != nil {
+		if err := m.reopenForBreak(plan, nil, "made.txt is missing"+strings.Repeat("\nand more was found", 60), m.project.Workspace(ctx)); err != nil {
 			t.Fatal(err)
 		}
 		// No check failed, so the record says none did, and the task still
 		// needs its work.
 		if last, ran, _ := m.lastCheck(plan.ID, "1"); !ran || last.Status != reopenedStatus {
 			t.Fatalf("recorded as %+v", last)
+		}
+		// What was found reaches the one who repairs it: Main's note and a
+		// Coder's brief, whole.
+		if board, err := m.evaluateSpec(ctx, plan); err != nil || !strings.Contains(m.taskBrief(plan, board, plan.Tasks[0]), "What was found:\nmade.txt is missing") {
+			t.Errorf("a Coder is not told: %v", err)
+		}
+		work := &agent.Agent{}
+		m.drivePlan(work, plan)
+		if note, open, err := work.Progress(ctx, nil); err != nil || !open || !strings.Contains(note, "What was found:\nmade.txt is missing") {
+			t.Errorf("Main is not told: %v\n%s", err, note)
 		}
 		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
 		if board, _ := m.evaluateSpec(ctx, plan); err != nil || board.Built != 0 || !strings.Contains(out, "made.txt") {

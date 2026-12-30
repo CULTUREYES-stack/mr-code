@@ -197,6 +197,22 @@ func TestCommandExecutionApprovalAndTimeout(t *testing.T) {
 	}
 }
 
+// A command written for a check runs as a command too: Debian's sh has no
+// pipefail, and Bash runs it there.
+func TestACommandRunsInTheShellOfACheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PowerShell runs both there")
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"set -euo pipefail\necho \"it's $((1+1))\""}`))
+	if err != nil || !strings.Contains(got.Content, "it's 2") {
+		t.Fatalf("result=%+v err=%v", got, err)
+	}
+}
+
 func TestCommandDeniedDoesNotExecute(t *testing.T) {
 	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return false, nil })
 	if err != nil {
