@@ -109,6 +109,9 @@ func Background(ctx context.Context) context.Context {
 	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
+// leftRunning is said of a command that ended while a program it started goes on.
+const leftRunning = "[Mr. Code] A program this command started is still running. It is not in /shells, and is not stopped with Mr. Code. What has to keep running goes in a background command of its own."
+
 // follow runs the command. One asked for the background returns at once; one
 // in the turn is waited for, until it ends, the turn stops, or the owner moves
 // it to the background.
@@ -117,7 +120,15 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 		return 0, err
 	}
 	finished := make(chan error, 1)
-	go func() { finished <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// It ended well; a program it left running holds its output open.
+			err = nil
+			fmt.Fprint(cmd.Stdout, "\n"+leftRunning)
+		}
+		finished <- err
+	}()
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	check, _ := ctx.Value(planCheckKey{}).(bool)
 	if strict || check {

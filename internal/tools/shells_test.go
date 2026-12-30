@@ -608,3 +608,21 @@ func TestShowingOutputNeverHoldsTheCommand(t *testing.T) {
 		t.Fatalf("shown %d times, then %d", shown, shows.Load())
 	}
 }
+
+// A command that ended well has passed, also when a program it started holds
+// its output open; that one is named.
+func TestACommandThatLeavesAProgramRunningPassed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a Unix shell")
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & echo ready"}`)); got.Execution == nil || got.Execution.Status != "passed" || !strings.Contains(got.Content, "ready") || !strings.Contains(got.Content, leftRunning) {
+		t.Fatalf("%+v", got)
+	}
+	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & exit 3"}`)); got.Execution == nil || got.Execution.Status != "failed" {
+		t.Fatalf("%+v", got)
+	}
+}

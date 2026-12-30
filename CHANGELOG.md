@@ -35,6 +35,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
 - A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
 - An advisor who does not answer about a study, a design or a plan holds nobody: Main can end the wait and go on with what the others said. The card names who did not read it.
+- In a code editor, a push or a deletion is always written in the chat for you to answer. The editor cannot approve it by itself.
+- A command that ended well is no longer called failed because a program it started is still running.
+- On Windows without Developer Mode, a check in a copy has the packages the project needs.
+- Closing the last window on the phone link closes its internet address too.
 - When one advisor fails at the last reading, what the others said is kept: only the missing one is asked again.
 - Words written with `/work` reach Main also when the plan is to be revised first.
 - A test that broke stays the owner's to leave, also after its author wrote a new one.

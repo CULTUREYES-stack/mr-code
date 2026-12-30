@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,6 +171,32 @@ func TestACopyOfTheProject(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err == nil {
 		t.Error("the copy was left behind")
+	}
+}
+
+// Where links are refused, as on Windows, the copy still has what the build
+// reads, and removing it leaves the project whole.
+func TestACopyWhereLinksAreRefused(t *testing.T) {
+	was := symlink
+	symlink = func(string, string) error { return errors.New("a privilege is missing") }
+	defer func() { symlink = was }()
+	p, put := shippingProject(t)
+	put("node_modules/lib/index.js", []byte("lib"))
+	put(".env", []byte("API_KEY=made-up-value-1\n"))
+	dir, done, err := p.Copy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, need := range []string{"node_modules/lib/index.js", ".env"} {
+		if data, err := os.ReadFile(filepath.Join(dir, need)); err != nil || len(data) == 0 {
+			t.Errorf("%s is missing: %v", need, err)
+		}
+	}
+	done()
+	for _, need := range []string{"node_modules/lib/index.js", ".env"} {
+		if data, err := os.ReadFile(filepath.Join(p.Root, need)); err != nil || len(data) == 0 {
+			t.Errorf("removing the copy reached %s: %v", need, err)
+		}
 	}
 }
 

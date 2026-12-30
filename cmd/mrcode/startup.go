@@ -935,6 +935,9 @@ func run(args []string) error {
 	phoneOn := m.remote != nil && m.remote.wanted
 	if m.remote != nil {
 		m.remote.wanted = false
+		if phoneOn && !(err == nil && m.restart) && m.remote.connected() {
+			m.remote.sendJSON(map[string]any{"type": "off"}) // the last window closes the address too
+		}
 		m.remote.close()
 	}
 	if err == nil && m.restart {

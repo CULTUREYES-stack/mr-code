@@ -66,7 +66,9 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 			case p.StateDir != "" && resolvedPath(full) == state, slices.Contains([]string{".git", ".hg", ".svn", ".mrcode"}, d.Name()):
 				return filepath.SkipDir
 			case slices.Contains(linkedDirs, d.Name()) && !ownDirs[slash]:
-				_ = os.Symlink(full, to)
+				if err := linkFolder(full, to); err != nil {
+					return err
+				}
 				return filepath.SkipDir
 			case skippedDir(d.Name()) && !ownDirs[slash]:
 				return filepath.SkipDir
@@ -78,8 +80,7 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 			return os.MkdirAll(to, mode)
 		}
 		if p.Private(slash) {
-			_ = os.Symlink(full, to)
-			return nil
+			return linkFile(full, to)
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -91,7 +92,7 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 				if inside, err := filepath.Rel(p.Root, target); err == nil && filepath.IsAbs(target) && filepath.IsLocal(inside) {
 					target = filepath.Join(dir, inside)
 				}
-				_ = os.Symlink(target, to)
+				return symlink(target, to)
 			}
 			return nil
 		}
@@ -105,6 +106,33 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 		return "", nil, err
 	}
 	return dir, done, nil
+}
+
+// symlink can be refused: Windows allows it only in Developer Mode or to an
+// administrator.
+var symlink = os.Symlink
+
+// linkFolder gives the copy a folder a build only reads, copied where no link
+// can be made. A copy without it would fail for a reason of its own.
+func linkFolder(full, to string) error {
+	if symlink(full, to) == nil {
+		return nil
+	}
+	if err := os.CopyFS(to, os.DirFS(full)); err != nil {
+		return fmt.Errorf("%s can be neither linked nor copied (on Windows, Developer Mode allows links): %w", filepath.Base(full), err)
+	}
+	return nil
+}
+
+// linkFile gives the copy a private file without writing its text again.
+func linkFile(full, to string) error {
+	if symlink(full, to) == nil {
+		return nil
+	}
+	if err := os.Link(full, to); err != nil {
+		return fmt.Errorf("%s cannot be linked (on Windows, Developer Mode allows links): %w", filepath.Base(full), err)
+	}
+	return nil
 }
 
 func copyFile(from, to string, mode os.FileMode) error {

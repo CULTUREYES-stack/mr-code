@@ -766,7 +766,7 @@ func (e *editorLink) status(st remoteStatus) {
 // asked each time (a deletion, a push, work without a design) is written out,
 // and the owner's own message answers it.
 func isStep(ask remoteAsk) bool {
-	return ask.Kind == "approve" && slices.ContainsFunc(ask.Options, func(o remoteOption) bool { return o.Value == "session" || o.Value == "always" })
+	return ask.Kind == "approve" && !ask.Irreversible && slices.ContainsFunc(ask.Options, func(o remoteOption) bool { return o.Value == "session" || o.Value == "always" })
 }
 
 // permission asks the editor about one step.

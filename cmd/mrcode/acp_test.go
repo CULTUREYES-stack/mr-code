@@ -240,6 +240,22 @@ func TestAnEditorHoldsAWholeConversation(t *testing.T) {
 	}
 }
 
+// An editor may approve by itself, so what cannot be undone is written out too.
+func TestAnEditorNeverApprovesWhatCannotBeUndone(t *testing.T) {
+	for command, step := range map[string]bool{"go test ./...": true, "git push": false, "rm -rf notes": false} {
+		detail := "Command: " + command
+		a := approvalMsg{tool: "run command", irreversible: isIrreversible("run command", detail)}
+		a.rules, a.rule = ruleScope("run command", detail)
+		ask := remoteAsk{Kind: "approve", Irreversible: a.irreversible}
+		for _, choice := range a.approvalChoices() {
+			ask.Options = append(ask.Options, remoteOption{Value: choice})
+		}
+		if isStep(ask) != step {
+			t.Errorf("%s: asked in the editor's own way is %t", command, !step)
+		}
+	}
+}
+
 // Some editors approve by themselves, so a plan is never asked as a
 // permission: it is written out, and only the owner's next message answers it.
 func TestAnEditorNeverApprovesAPlan(t *testing.T) {
