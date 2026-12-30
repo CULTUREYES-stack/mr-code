@@ -54,7 +54,8 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
 - A plan whose check is a sentence, or a program this computer does not have, is told so while it is made, on every system and in a container.
 - An advisor who does not answer about a study, a design or a plan holds nobody: Main can end the wait and go on with what the others said. The card names who did not read it.
-- Windows has a sandbox: a command changes only the project, the folders you say yes to, a temp folder of its own and the package caches, and cannot read keys and logins. Where Windows does not let the network be closed, the approval says it is open. Where a folder cannot be held, such as on a FAT stick, nothing runs before you let it run outside.
+- Windows has a sandbox: a command changes only the project, the folders you say yes to, a temp folder of its own and the package caches, and cannot read keys and logins. Where Windows does not let the network be closed, the approval says it is open. Where a folder cannot be held, such as on a FAT stick, nothing runs before you let it run outside. Git's own Unix programs (sh, grep, cat) cannot start in it: Mr. Code says so, and PowerShell's commands do the same.
+- A commit is checked for the files it names: `git add new.txt` is no longer refused for an .env it does not take in. `git add .` still is.
 - A search in another folder never shows lines from the places that hold keys and logins, and those places are known on Windows too.
 - Where the network cannot be closed (Linux without bubblewrap, some Windows), a language server runs the project's own code, so it starts only after the yes a command needs, or when you turned on errors after edits.
 - A file set aside after a command never replaces one set aside before.

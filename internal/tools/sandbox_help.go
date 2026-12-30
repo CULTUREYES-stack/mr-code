@@ -71,7 +71,10 @@ var (
 	// hidNetwork is the same for a closed port, a local one included: a test run
 	// piped into tail ends well and shows only the error's last lines.
 	hidNetwork = regexp.MustCompile(`Error: (?:listen|connect) EPERM|` + closedPort)
-	needsWrite = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system|access is denied|access to the path [^\n]* is denied)`)
+	// needsShared is a program of Git for Windows (sh, grep, cat): it shares
+	// memory with the owner's own, which no held command may write.
+	needsShared = regexp.MustCompile(`fatal error - (?:NtCreateDirectoryObject|CreateFileMapping|couldn't create signal pipe)`)
+	needsWrite  = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system|access is denied|access to the path [^\n]* is denied)`)
 )
 
 // WebsiteBrowser says what opens a website that is not on this computer.
@@ -86,6 +89,9 @@ const askOutside = " When the work truly needs what was refused, run the command
 // sandboxBlocked says in plain words when Mr. Code's own sandbox is why a
 // command failed, so nobody looks for the fault in this computer.
 func sandboxBlocked(output string, network bool) string {
+	if needsShared.MatchString(output) {
+		return "Git's own Unix programs (sh, grep, cat, git's hooks) cannot start in the sandbox of Windows. Nothing is broken on this computer.\nUse PowerShell's commands." + askOutside
+	}
 	if needsBrowser.MatchString(output) {
 		say := "The sandbox stopped the browser this command started. Nothing is missing on this computer."
 		if !network {

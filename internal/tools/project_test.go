@@ -163,7 +163,7 @@ func TestProjectReadContinuesThroughAnOversizedLine(t *testing.T) {
 
 func TestCommandExecutionApprovalAndTimeout(t *testing.T) {
 	p, err := NewProject(t.TempDir(), func(_ context.Context, action, detail string) (bool, error) {
-		if action != "run command" || !strings.Contains(detail, "Command: printf safe") {
+		if action != "run command" || !strings.Contains(detail, "Command: echo safe") {
 			t.Fatalf("approval payload %q %q", action, detail)
 		}
 		return true, nil
@@ -171,7 +171,7 @@ func TestCommandExecutionApprovalAndTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"printf safe"}`))
+	got, err := p.runCommand(context.Background(), json.RawMessage(`{"command":"echo safe"}`))
 	// The result carries the sandbox note first, because an owner reading output
 	// should know what protected it.
 	if err != nil || !strings.Contains(got.Content, "safe") {

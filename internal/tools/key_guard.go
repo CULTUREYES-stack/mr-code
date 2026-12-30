@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -388,6 +389,30 @@ func committedToo(command string) (all bool, named []string) {
 	return all, named
 }
 
+// addedToo is what the git adds of a command take in: the files they name, or
+// all, unless every word is a plain path from the project's own folder.
+func addedToo(command string) (all bool, named []string) {
+	inGit, inAdd := false, false
+	for _, word := range shellWords.FindAllString(command, -1) {
+		plain := filepath.ToSlash(strings.Trim(word, `"'`))
+		switch {
+		case strings.ContainsAny(word, ";&|\n") && len(word) == 1:
+			inGit, inAdd = false, false
+		case word == "cd" || word == "pushd" || word == "Set-Location" || inGit && !inAdd && (word == "-C" || strings.HasPrefix(word, "--work-tree")):
+			return true, nil
+		case !inAdd:
+			inAdd = inGit && word == "add"
+			inGit = inGit || word == "git"
+		case word == "--":
+		case strings.HasPrefix(plain, "-") || strings.ContainsAny(plain, "$`*?[]{}()<>~\\:'\"") || path.Clean(plain) == ".":
+			return true, nil
+		default:
+			named = append(named, plain)
+		}
+	}
+	return len(named) == 0, named
+}
+
 var commits = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
 
 func (p *Project) gitText(args ...string) string {
@@ -409,10 +434,15 @@ func (p *Project) commitRefusal(command string) string {
 		return ""
 	}
 	list := func(args ...string) []string {
-		return strings.FieldsFunc(p.gitText(append(args, "-z")...), func(r rune) bool { return r == 0 })
+		return strings.FieldsFunc(p.gitText(append([]string{args[0], "-z"}, args[1:]...)...), func(r rune) bool { return r == 0 })
 	}
 	adds := gitAdds.MatchString(quotedWords.ReplaceAllString(command, "''"))
 	all, named := committedToo(command)
+	addsAll, news := addedToo(command)
+	all = all || adds && addsAll
+	if adds && !addsAll {
+		named = append(named, news...)
+	}
 	added := list("diff", "--cached", "--name-only", "--relative", "--diff-filter=A")
 	// What each file gains, as staged and as the command would stage it.
 	gains := map[string]string{}
@@ -428,13 +458,13 @@ func (p *Project) commitRefusal(command string) string {
 	}
 	diff := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-prefix", "--relative"}
 	read(p.gitText(append(diff, "--cached")...))
-	if adds || all {
+	if all {
 		read(p.gitText(diff...))
 	} else if len(named) > 0 {
 		read(p.gitText(append(append(diff, "--"), named...)...))
 	}
 	if adds {
-		for _, rel := range list("ls-files", "-o", "--exclude-standard") {
+		for _, rel := range list(append([]string{"ls-files", "-o", "--exclude-standard", "--"}, news...)...) {
 			data, _ := os.ReadFile(filepath.Join(p.Root, rel))
 			added, gains[rel] = append(added, rel), string(data)
 		}

@@ -149,6 +149,18 @@ func TestANewEnvironmentFileIsNotCommitted(t *testing.T) {
 	if got := use(t, p, "git", map[string]any{"action": "commit", "args": []string{"-m", "x"}}); !strings.Contains(got, "Not committed") {
 		t.Errorf("committed: %q", got)
 	}
+	// One that is not staged stops a commit that takes it in, and no other.
+	if out, err := exec.Command("git", "-C", p.Root, "rm", "-q", "--cached", ".env.local").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	if err := os.WriteFile(filepath.Join(p.Root, "new.txt"), []byte("new\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for command, refused := range map[string]bool{"git add new.txt; git commit -m x": false, "git add . && git commit -m x": true, "git add new.txt .env.local && git commit -m x": true} {
+		if got := p.commitRefusal(command); (got != "") != refused {
+			t.Errorf("%s: %q", command, got)
+		}
+	}
 }
 
 // A key the project's code already holds can be moved about in it, and a
@@ -268,6 +280,15 @@ func TestACommitTakesInWhatItNames(t *testing.T) {
 		"git commit -m x src/a.js 'b c.js'": "src/a.js,b c.js", "git add a; git commit -qm x && ls b": "", "git commit -maa": "",
 	} {
 		all, named := committedToo(command)
+		if got := strings.Join(named, ","); all != (want == "all") || !all && got != want {
+			t.Errorf("%s: all=%t named=%q", command, all, got)
+		}
+	}
+	for command, want := range map[string]string{
+		"git add new.txt; git commit -m one": "new.txt", "git -c a.b=c add -- 'b c.js' src && git commit -m x": "b c.js,src", "git add a && git add b": "a,b",
+		"git add .": "all", "git add -A": "all", "git add ./": "all", "git add *.js": "all", "git add $f": "all", "cd app && git add a": "all", "git -C app add a": "all", "git add a; git add -u": "all",
+	} {
+		all, named := addedToo(command)
 		if got := strings.Join(named, ","); all != (want == "all") || !all && got != want {
 			t.Errorf("%s: all=%t named=%q", command, all, got)
 		}

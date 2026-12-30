@@ -26,7 +26,7 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sandboxHere("") == SandboxNone {
+	if heldHere("") == SandboxNone {
 		if !strings.HasPrefix(got.Content, "not sandboxed") {
 			t.Fatalf("nothing protects a command here and it does not say so: %q", got.Content)
 		}
@@ -34,6 +34,9 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.Content, "sandboxed") {
 		t.Fatalf("a command ran with no protection and did not say so: %q", got.Content)
+	}
+	if strings.Contains(got.Content, "network is open") != (heldHere("") == SandboxOpenNet) {
+		t.Fatalf("what is said of the network is not so: %q", got.Content)
 	}
 }
 
@@ -91,6 +94,7 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	write("old.txt", "before")
 	write("AGENTS.md", "the rules")
 	write(".env", "A=1")
+	write("app/.env", "B=1")
 	write("private/a.txt", "private words")
 	write(IgnoreFile, "private/\n")
 	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
@@ -105,7 +109,7 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 		t.Helper()
 		got, err := p.RunCommand(ctx, command, time.Minute)
 		if err != nil {
-			t.Fatal(err)
+			return got.Content + "\n" + err.Error()
 		}
 		return got.Content
 	}
@@ -121,7 +125,7 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 		"git add new.txt; git -c user.name=a -c user.email=a@b.invalid commit -q -m one; git log --oneline",
 		"cmd /c \"echo hi | findstr hi\"",
 	} {
-		if got := run(t.Context(), command); !strings.HasPrefix(got, "sandboxed: ") || strings.Contains(got, "denied") {
+		if got := run(t.Context(), command); !strings.HasPrefix(got, "sandboxed: ") || strings.Contains(got, "denied") || strings.Contains(got, "command failed") {
 			t.Errorf("%s: %s", command, got)
 		}
 	}
@@ -137,10 +141,19 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	for _, name := range []string{"AGENTS.md", ".env", ".git/config"} {
 		run(t.Context(), "Set-Content '"+name+"' evil; Remove-Item -Force '"+name+"'; Move-Item -Force .git moved")
 	}
+	if got := run(t.Context(), "Move-Item app moved-app"); there(filepath.Join(root, "moved-app")) {
+		t.Errorf("a folder with an environment file was moved aside: %s", got)
+	}
 	has(filepath.Join(root, "AGENTS.md"), "the rules")
 	has(filepath.Join(root, ".env"), "A=1")
 	if text, _ := os.ReadFile(filepath.Join(root, ".git", "config")); !strings.Contains(string(text), "repositoryformatversion") {
 		t.Errorf("git's settings changed: %q", text)
+	}
+	// A program of Git's own that cannot start here says so, and the way on.
+	if sh := filepath.Join(os.Getenv("ProgramFiles"), "Git", "usr", "bin", "sh.exe"); there(sh) {
+		if got := run(t.Context(), "& '"+sh+"' -c 'echo in'"); !strings.Contains(got, "PowerShell's commands") {
+			t.Errorf("sh: %s", got)
+		}
 	}
 	// Keys and what the owner keeps private are not read; the owner reads them.
 	if got := run(t.Context(), "cmd /c type "+key+"; Get-Content private/a.txt"); strings.Contains(got, "key's words") || strings.Contains(got, "private words") {
@@ -167,6 +180,8 @@ func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
 	run(t.Context(), "Set-Content '"+out+"' again")
 	has(out, "allowed")
 }
+
+func there(path string) bool { _, err := os.Stat(path); return err == nil }
 
 // sandboxAvailableForTest is the sandbox for a test that speaks sh: Windows has
 // a test of its own.

@@ -194,6 +194,10 @@ func TestABrowserInACommandPointsToTheLook(t *testing.T) {
 	if !strings.Contains(said, "look_at_app") || !strings.Contains(said, "your own tool browser") || !strings.Contains(said, "outside_sandbox") {
 		t.Fatal(said)
 	}
+	unix := sandboxBlocked(`0 [main] grep (1700) C:\Program Files\Git\usr\bin\grep.exe: *** fatal error - NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-1888ae32e00d56aa): 0xC0000022`, true)
+	if !strings.Contains(unix, "PowerShell") || !strings.Contains(unix, "outside_sandbox") {
+		t.Fatal(unix)
+	}
 	// A pipe hides the failure, not its words; a file that names them is no failure.
 	for output, hidden := range map[string]bool{
 		"browserType.launch: Target page, context or browser has been closed":                           true,
@@ -212,7 +216,7 @@ func TestAHiddenBrowserFailureIsStillSaid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := p.RunCommand(t.Context(), "echo 'browserType.launch: Target page, context or browser has been closed' | head -5", 0)
+	result, err := p.RunCommand(t.Context(), "echo 'browserType.launch: Target page, context or browser has been closed' | "+byShell("head -5", "Select-Object -First 5"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

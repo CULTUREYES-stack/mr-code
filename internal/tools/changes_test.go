@@ -83,7 +83,7 @@ func TestCommandProofChangesWithWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := project.runCommand(context.Background(), json.RawMessage(`{"command":"printf 'checks complete'"}`))
+	result, err := project.runCommand(context.Background(), json.RawMessage(`{"command":"echo 'checks complete'"}`))
 	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 || result.Execution.Workspace == "" {
 		t.Fatalf("command lacked evidence: %+v %v", result, err)
 	}

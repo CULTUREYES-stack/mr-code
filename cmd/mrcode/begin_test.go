@@ -477,7 +477,7 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	m, root := workerModel(t, "")
 	m.setProjectKind("app", "owner", "")
 	writeTree(t, root, map[string]string{"days.go": "package main\n", "main.go": "package main\n"})
-	fix := "# Tuesday is missing\n\n## Findings\n- The list skips Tuesday: `days.go` holds six names.\n\n## Located\n- `days.go:4` the list itself. Nothing else changes.\n\n## Stays as it is\n- The order of the days, which `main.go` reads.\n\n## Tasks\n- [ ] **1** put Tuesday back\n      needs: \u2014\n      touches: days.go\n      scope: line 4 gets its missing name\n      check: grep -c Tuesday days.go\n"
+	fix := "# Tuesday is missing\n\n## Findings\n- The list skips Tuesday: `days.go` holds six names.\n\n## Located\n- `days.go:4` the list itself. Nothing else changes.\n\n## Stays as it is\n- The order of the days, which `main.go` reads.\n\n## Tasks\n- [ ] **1** put Tuesday back\n      needs: \u2014\n      touches: days.go\n      scope: line 4 gets its missing name\n      check: git grep --no-index -c Tuesday days.go\n"
 	send := func(body string) agent.ToolResult {
 		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "unknown": []string{}, "can_undo": true, "undo": "git"})
 	}
@@ -534,7 +534,7 @@ func TestAFixIsFoundLocatedAndOnlyThatChanged(t *testing.T) {
 	if passed, out, err := m.checkTask(context.Background(), m.readSpec(), m.readSpec().Tasks[0], "mrcode"); err != nil || !passed {
 		t.Fatalf("%s %v", out, err)
 	}
-	closed, why, _ := workToTheEnd(t, m, tryCall("It is there twice.", "test $(grep -c Tuesday days.go) -eq 1"), says("It is finished."), says("It is finished."))
+	closed, why, _ := workToTheEnd(t, m, tryCall("It is there twice.", byShell("test $(grep -c Tuesday days.go) -eq 1", "if (@(Select-String Tuesday days.go).Count -ne 1) { exit 1 }")), says("It is finished."), says("It is finished."))
 	if !closed || m.beginText(chosenFile) != "" || m.beginStage() != "study" {
 		t.Fatalf("the fix did not close, or the next work begins on its choice: closed %t, %q, stage %q", closed, why, m.beginStage())
 	}

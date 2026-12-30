@@ -223,7 +223,7 @@ func TestALineTypedIntoAShellFollowsTheRules(t *testing.T) {
 		}
 		return result.Content
 	}
-	shell := start("sh")
+	shell := start(byShell("sh", "cmd /q"))
 	for _, line := range []string{"rm a", "touch made"} {
 		if got := say(shell, line); !strings.Contains(got, "Owner denied") {
 			t.Errorf("%s: %q", line, got)
@@ -232,7 +232,7 @@ func TestALineTypedIntoAShellFollowsTheRules(t *testing.T) {
 	if got := say(shell, "echo fine"); !strings.Contains(got, "fine") {
 		t.Errorf("an allowed line: %q", got)
 	}
-	program := start(byShell("cat", "cat.exe"))
+	program := start(byShell("cat", "[Console]::In.ReadLine()"))
 	asked = ""
 	if got := say(program, "yes"); !strings.Contains(got, "yes") || asked != "" {
 		t.Errorf("an answer: %q, asked %q", got, asked)

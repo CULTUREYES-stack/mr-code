@@ -595,7 +595,7 @@ func TestCommandsRunOnFinishedWork(t *testing.T) {
 		if passed, out, err := m.checkTask(t.Context(), open, open.Tasks[0], "mrcode"); err != nil || !passed {
 			t.Fatalf("%s %v", out, err)
 		}
-		closed, why, p := workToTheEnd(t, m, tryCall("It is empty.", "test -s a.txt"), callsFor("run_command", map[string]string{"command": command + " && echo it-ran"}), says("It is finished."), says("Done."), says("Done."), says("Done."))
+		closed, why, p := workToTheEnd(t, m, tryCall("It is empty.", "git grep --no-index -q . a.txt"), callsFor("run_command", map[string]string{"command": command + " && echo it-ran"}), says("It is finished."), says("Done."), says("Done."), says("Done."))
 		ran := slices.ContainsFunc(p.last.Messages, func(m provider.Message) bool {
 			return m.Role == "tool" && strings.Contains(m.Content, "it-ran")
 		})

@@ -116,12 +116,15 @@ const leftRunning = "[Mr. Code] A program this command started is still running.
 // in the turn is waited for, until it ends, the turn stops, or the owner moves
 // it to the background.
 func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.CancelFunc, command string, output *limitedBuffer, tail *tailBuffer, input io.WriteCloser, done func(error)) (int, error) {
+	release := stayInPlace(cmd)
 	if err := cmd.Start(); err != nil {
+		release()
 		return 0, err
 	}
 	finished := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
+		release()
 		if errors.Is(err, exec.ErrWaitDelay) {
 			// It ended well; a program it left running holds its output open.
 			err = nil

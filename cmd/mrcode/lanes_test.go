@@ -121,8 +121,8 @@ func laneTestSetup(t *testing.T, owner string) (*model, *agent.Agent, io.Closer,
 		if mainStep == 3 && !strings.Contains(text, "Task 1 is done.") {
 			// The check found nothing new: the Coder's words are not the
 			// proof; the file is fixed with a direct command, as Main would.
-			if _, err := m.project.RunCommand(tools.ProofCommand(laneCtx()), "printf 'corrected\n' > a.txt", 0); err != nil {
-				t.Fatalf("the fix did not run: %v", err)
+			if got, err := m.project.RunCommand(tools.ProofCommand(laneCtx()), byShell("printf 'corrected\n' > a.txt", "Set-Content -Path a.txt -Value corrected"), 0); err != nil {
+				t.Fatalf("the fix did not run: %v\n%s", err, got.Content)
 			}
 			return &scriptStream{events: []provider.Event{{TextDelta: "Fixed the file directly; the check should pass now."}}}, nil
 		}
