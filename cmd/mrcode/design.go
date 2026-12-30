@@ -89,7 +89,7 @@ func designShape(kind string) string {
 	return b.String()
 }
 
-var designLine = regexp.MustCompile(`(?m)^\s*[-*]\s+\*\*([SKFD]\d+)\*\*`)
+var designLine = regexp.MustCompile(`(?m)^\s*[-*]\s+\*\*([SKFD]\d+)(?:\s*[—–:-]\s*([^*\n]+))?\*\*`)
 
 // designLines are the numbered lines of a design, by name, each with all that
 // stands under it.
@@ -124,11 +124,14 @@ func apartFromStudy(study, design string) string {
 		return ""
 	}
 	lower := strings.ToLower(design)
-	var apart []string
+	var apart, unnamed []string
 	for _, name := range findings {
 		if !strings.Contains(lower, strings.ToLower(name)) {
-			apart = append(apart, "nothing in the design names what the study found on \""+name+"\"")
+			unnamed = append(unnamed, "\""+name+"\"")
 		}
+	}
+	if len(unnamed) > 0 {
+		apart = append(apart, "findings of the study not named here by their title: "+strings.Join(unnamed, ", ")+". Covered in other words is fine")
 	}
 	names, body := designLines(design)
 	for _, name := range names {
@@ -198,7 +201,7 @@ var (
 // designSays is a K or F line as the plan carries it: the approved words, and
 // how the design says it is shown.
 func designSays(line string) (text, shown string) {
-	line = strings.TrimSpace(designLine.ReplaceAllString(line, ""))
+	line = strings.TrimSpace(designLine.ReplaceAllString(line, "$2"))
 	if at := testField.FindStringIndex(line); at != nil {
 		line, shown = line[:at[0]], strings.TrimSpace(line[at[1]:])
 	}
@@ -377,7 +380,7 @@ func designChanges(old, text string) string {
 // lineChanges lists numbered lines that are gone, changed or new.
 func lineChanges(names []string, was map[string]string, added []string, now map[string]string) string {
 	plain := func(line string) string {
-		return strings.TrimSpace(designLine.ReplaceAllString(line, ""))
+		return strings.TrimSpace(designLine.ReplaceAllString(line, "$2"))
 	}
 	var out []string
 	for _, name := range names {

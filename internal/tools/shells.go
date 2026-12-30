@@ -183,7 +183,13 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	p.shells.all = append(p.shells.all, s)
 	p.shells.mu.Unlock()
 	go func() {
-		err := <-finished
+		told := false
+		err := whileQuiet(cmd, output, finished, func(time.Duration, bool) {
+			if view, _ := p.Shell(s.id); !told && p.OnShellQuiet != nil {
+				told = true
+				p.OnShellQuiet(view)
+			}
+		})
 		s.mu.Lock()
 		s.ended = time.Now()
 		switch {
@@ -525,7 +531,15 @@ var checkLook, stuckUnit = 30 * time.Second, time.Minute
 // the owner once, and again if it works and goes quiet again. It is never
 // stopped here.
 func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer, finished <-chan error) error {
-	if p.OnCheckStuck == nil || Limits.StuckMinutes <= 0 {
+	if p.OnCheckStuck == nil {
+		return <-finished
+	}
+	return whileQuiet(cmd, output, finished, func(quiet time.Duration, cardSeen bool) { p.OnCheckStuck(command, quiet, cardSeen) })
+}
+
+// whileQuiet waits for a command to end, and says so each time it goes quiet.
+func whileQuiet(cmd *exec.Cmd, output *limitedBuffer, finished <-chan error, tell func(quiet time.Duration, cardSeen bool)) error {
+	if Limits.StuckMinutes <= 0 {
 		return <-finished
 	}
 	limit := time.Duration(Limits.StuckMinutes) * stuckUnit
@@ -560,7 +574,7 @@ func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer
 		used = now
 		if quiet := looked.Sub(active); !told && quiet >= limit {
 			told = true
-			p.OnCheckStuck(command, quiet, cardSeen)
+			tell(quiet, cardSeen)
 		}
 	}
 }

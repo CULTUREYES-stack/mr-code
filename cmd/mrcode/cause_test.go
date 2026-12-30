@@ -132,9 +132,9 @@ func TestAFaultOpensItsOwnStep(t *testing.T) {
 				t.Fatalf("the owner is not told: %q", shown)
 			}
 			said, built := tryWrite(t, m, root)
-			if fault == "owner" {
+			if fault == "owner" || fault == "check" { // a mistake in a test is repaired in its task
 				if !built {
-					t.Fatalf("the owner's next words did not let the work go on: %s", said)
+					t.Fatalf("%s: the work did not go on: %s", fault, said)
 				}
 				return
 			}

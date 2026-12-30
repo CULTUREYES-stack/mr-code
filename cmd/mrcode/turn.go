@@ -187,7 +187,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if m.reviewTools != nil {
 				for _, one := range m.reviewTools.Specs() {
 					tool := m.reviewTools.Lookup(one.Name)
-					if one.Name == "shell_output" && (draft || guided || m.launch) {
+					if one.Name == "shell_output" && (guided || m.launch) {
 						tool = talkShellOutput(tool)
 					}
 					offered = append(offered, tool)
@@ -211,14 +211,18 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			// Seeing is part of every talk: a website, the app, the screen.
 			offer("browser", "computer")
-			if draft || guided || m.launch {
+			if guided || m.launch {
 				if look := m.onlyLooks(); look != nil {
 					offered = append(offered, look)
 				}
 			} else {
-				// A direct order (move this, delete that, fix this line) is
-				// done here; every step still asks by the owner's permissions.
-				offer("write_file", "edit_file", "run_command", "git", "look_at_app")
+				// Main checks what he needs, also while a plan is written; every
+				// step still asks by the owner's permissions.
+				offer("run_command", "git", "look_at_app")
+				if !draft {
+					// A direct order (move this, fix this line) is done here.
+					offer("write_file", "edit_file")
+				}
 				if openPlan {
 					m.askForPlanned(&work, j.Spec)
 				}
@@ -395,12 +399,12 @@ func (m *model) refreshLimits() tea.Cmd {
 }
 
 // talkShellOutput reads a command running in the background; it types nothing
-// into it: no command runs while an idea is talked through or planned.
+// into it where no command runs.
 func talkShellOutput(tool agent.Tool) agent.Tool {
 	return agent.ToolFunc{ToolSpec: tool.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		var a struct{ Input *string }
 		if json.Unmarshal(raw, &a) == nil && a.Input != nil && *a.Input != "" {
-			return agent.ToolResult{Content: "No command runs while an idea is talked through or planned, so nothing was typed into the shell.", IsError: true}, nil
+			return agent.ToolResult{Content: "No command runs here, so nothing was typed into the shell.", IsError: true}, nil
 		}
 		return tool.Call(ctx, raw)
 	}}
@@ -417,7 +421,7 @@ func (m *model) onlyLooks() agent.Tool {
 	}
 	return agent.ToolFunc{ToolSpec: look.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		if startsApp(provider.ToolCall{Name: "look_at_app", Arguments: raw}) {
-			return agent.ToolResult{Content: "No command runs while an idea is talked through or planned, so the app was not started. Look at it without start when it is already running, or at a page file of the project.", IsError: true}, nil
+			return agent.ToolResult{Content: "No command runs here, so the app was not started. Look at it without start when it is already running, or at a page file of the project.", IsError: true}, nil
 		}
 		return look.Call(ctx, raw)
 	}}

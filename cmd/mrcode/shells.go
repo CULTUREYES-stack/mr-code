@@ -31,6 +31,9 @@ func (m *model) shellEnded(v tools.ShellView) tea.Cmd {
 	if m.lanes.tellCoder(v.Task, note) {
 		return nil // the Coder that started it reads it
 	}
+	if v.Asked && v.Task != "" {
+		return nil // it ended with the Coder that started it, whose report says so
+	}
 	if v.Asked && !m.busy {
 		m.shellNotes = append(m.shellNotes, note)
 		return nil // the owner stopped it: Main reads it with their next words
@@ -127,4 +130,21 @@ func (m *model) typeIntoShell(id, text string) {
 		return
 	}
 	m.addBlock("notice", fmt.Sprintf("Shell %d", n), "Typed: "+text)
+}
+
+// endShellsOf stops what a task's Coder left running, and says what it was.
+func (m *model) endShellsOf(task string) string {
+	if m.project == nil {
+		return ""
+	}
+	var left []string
+	for _, v := range m.project.Shells() {
+		if v.Running && v.Task == task && m.project.StopShell(v.ID) {
+			left = append(left, v.Command)
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	return "\nIt left these running, and they were stopped: " + strings.Join(left, "; ")
 }

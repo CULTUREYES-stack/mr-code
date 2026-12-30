@@ -136,7 +136,7 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	refused(plan, map[string]string{"plan": sampleDraft}, "no plan is chosen yet")
 	refused(design, map[string]string{"text": sampleDesign}, "no plan is chosen yet")
 	m.project.AskOwner = func(_ context.Context, question string, options []string) (string, error) {
-		if !strings.Contains(question, "Days, in order.") || len(options) != 3 || options[0] != planLabel(fixPlanKind) {
+		if !strings.Contains(question, "Days, in order.") || len(options) != 3 || options[0] != planLabel(fixPlanKind)+recommendedPlan {
 			t.Fatalf("%q %q", question, options)
 		}
 		if m.chooseQuestionWaiting() == nil {

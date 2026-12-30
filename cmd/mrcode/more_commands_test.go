@@ -354,8 +354,10 @@ func TestASentCardHoldsTheRestOfItsTurn(t *testing.T) {
 	if err := work.BeforeTool(t.Context(), change); err == nil || !strings.Contains(err.Error(), "waits for the owner") {
 		t.Fatalf("a change went on while its card waits: %v", err)
 	}
-	if err := work.BeforeTool(t.Context(), provider.ToolCall{Name: "read_file"}); err != nil {
-		t.Fatal(err)
+	for _, look := range []string{"read_file", "run_command"} {
+		if err := work.BeforeTool(t.Context(), provider.ToolCall{Name: look}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	done()
 	work, done = turn()

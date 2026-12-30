@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -544,8 +545,7 @@ func TestLaneStopOneLaneKeepsMainTurn(t *testing.T) {
 }
 
 // Two Coders build two tasks beside each other in one lane: both run, each
-// check runs after they report, and a task can be handed over again once the
-// batch is over. Tasks that share a file are refused.
+// check runs once Main starts it. Tasks that share a file are refused.
 func TestLaneSeveralCoders(t *testing.T) {
 	blueprint := laneTwoTaskBlueprint()
 	m, _ := workerModel(t, blueprint)
@@ -587,10 +587,9 @@ func TestLaneSeveralCoders(t *testing.T) {
 		if mainStep == 1 {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "delegate_tasks", Arguments: json.RawMessage(`{"handoffs":[{"task_id":"1","instructions":"Write corrected in a.txt."},{"task_id":"2","instructions":"Write done in b.txt."}]}`)}}}}}, nil
 		}
-		if mainStep == 2 {
-			// The batch came back: both tasks built and checked. Hand one over
-			// again: the lane is over, so this one is allowed.
-			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: json.RawMessage(`{"task_id":"1","instructions":"Already done."}`)}}}}}, nil
+		if mainStep == 2 || mainStep == 3 {
+			// The batch came back: Main reads each work and starts its check.
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: fmt.Sprint("k", mainStep), Name: "check_task", Arguments: json.RawMessage(fmt.Sprintf(`{"task_id":"%d"}`, mainStep-1))}}}}}, nil
 		}
 		if !strings.Contains(said, "Task 1:") || !strings.Contains(said, "Task 2:") {
 			t.Errorf("Main did not hear both tasks: %s", said)

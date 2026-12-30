@@ -87,7 +87,7 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 | **Map and design** | Shaped by what is made: every screen, its words and the look, or what goes in, what comes out and what happens when something fails. Always what must stay true, and the **live test as a user**. You approve the design. |
 | **Plan** | Requirements with numbered conditions (WHEN … THEN), each with the fact behind it and the task that proves it, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
 | **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn, always whole. |
-| **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |
+| **Build and prove** | The Coder makes the edits and reports to Main, who reads them. Once they are right, the task's check runs once; at the end Mr. Code checks the whole project. |
 | **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. The next build gets a blueprint of its own. |
 
 Ask a small thing and it is done right away, with no plan. Anything else is studied, and then you choose its plan: full, a fix, or open. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
@@ -150,7 +150,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 <summary><strong>More built in</strong></summary>
 
 - **See what changed and what ran.** Read the diff and the real results of each check, and undo the file changes of a step. Undo needs git; dependency and build folders and very large files are not kept.
-- **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
+- **The whole is checked at the end.** Every task's check runs again on the finished files. If one broke, it opens again.
 - **Review changes to tests.** Mr. Code flags signs of weaker tests, including changed assertions and new skips. Below Trusted, you decide whether to accept them under your permission settings.
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
 - **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.

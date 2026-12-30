@@ -251,6 +251,8 @@ type Tool interface {
 type ToolFunc struct {
 	ToolSpec provider.ToolSpec
 	Run      func(context.Context, json.RawMessage) (ToolResult, error)
+	// Off leaves it out of the list while it cannot run.
+	Off func() bool
 }
 
 func (t ToolFunc) Spec() provider.ToolSpec { return t.ToolSpec }
@@ -296,6 +298,9 @@ func (r *ToolRegistry) Specs() []provider.ToolSpec {
 	sort.Strings(names)
 	out := make([]provider.ToolSpec, 0, len(names))
 	for _, n := range names {
+		if f, ok := r.tools[n].(ToolFunc); ok && f.Off != nil && f.Off() {
+			continue
+		}
 		out = append(out, r.tools[n].Spec())
 	}
 	return out

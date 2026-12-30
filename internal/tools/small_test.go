@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,9 @@ func TestASearchThatCannotWorkAsksNothing(t *testing.T) {
 		Search:         func(context.Context, string) (string, error) { return "found", nil },
 		SearchReady:    func() error { return errors.New("no web search here") },
 		ApproveCommand: func(context.Context, string, string) (bool, error) { t.Fatal("the owner was asked"); return false, nil }}
+	if registry, err := agent.NewToolRegistry(p.webSearchTool()); err != nil || len(registry.Specs()) != 0 {
+		t.Fatalf("offered though it cannot run: %v", err)
+	}
 	got, err := p.webSearchTool().Call(context.Background(), json.RawMessage(`{"query":"x"}`))
 	if err != nil || !got.IsError || !strings.Contains(got.Content, "no web search here") {
 		t.Fatalf("%+v %v", got, err)

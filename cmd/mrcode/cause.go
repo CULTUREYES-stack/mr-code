@@ -37,7 +37,7 @@ type faultCause struct {
 // faultPlaces are the steps a fault can be in, with what comes next.
 var faultPlaces = map[string]struct{ named, next string }{
 	"code":   {"the code", ""},
-	"check":  {"the check", "Correct only that check: propose_plan with changes."},
+	"check":  {"the check", "A mistake in the test file: repair it in this task, the plan stays. Only when the plan names the wrong command: propose_plan with changes."},
 	"plan":   {"the plan", "Correct only the plan's wrong lines: propose_plan with changes."},
 	"design": {"the design", "Correct only the design's wrong lines: propose_design with changes; the plan follows the owner's yes."},
 	"owner":  {"a decision for the owner", "Begin your reply with NEEDS_OWNER: and that one question."},
@@ -87,7 +87,7 @@ func (m *model) settleCauses(from, to string) error {
 	return m.saveCauses(to, all)
 }
 
-// openCause is the last fault named outside the code, until the owner answers
+// openCause is the last fault named outside the code and its tests, until the owner answers
 // what it opened or the same task shows another place. A question is answered by their next words, which begin a turn.
 func (m *model) openCause(planID string, turnBegan time.Time) (faultCause, bool) {
 	all := m.causes(planID)
@@ -102,7 +102,7 @@ func (m *model) openCause(planID string, turnBegan time.Time) (faultCause, bool)
 		}
 		later[last.Task] = true
 		at, _ := time.Parse(time.RFC3339Nano, last.At)
-		if !last.Settled && last.Where != "code" && (last.Where != "owner" || at.After(turnBegan)) {
+		if !last.Settled && last.Where != "code" && last.Where != "check" && (last.Where != "owner" || at.After(turnBegan)) {
 			return last, true
 		}
 	}
@@ -299,7 +299,7 @@ func (m *model) nameCauseTool() agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        causeTool,
 			Description: "Say where the fault is: the earliest step that is wrong. It opens again; what does not rest on it stays finished.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"string"},"fault":{"type":"string","enum":["code","check","plan","design","owner"],"description":"owner: only their decision settles it"},"line":{"type":"string","description":"For the design: the line that does not hold, such as D1"},"shown":{"type":"string","description":"What showed it, in one or two plain sentences the owner reads"}},"required":["task_id","fault","shown"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"string"},"fault":{"type":"string","enum":["code","check","plan","design","owner"],"description":"code: also a mistake in a test file, repaired in its task. check: the plan names the wrong command. owner: only their decision settles it"},"line":{"type":"string","description":"For the design: the line that does not hold, such as D1"},"shown":{"type":"string","description":"What showed it, in one or two plain sentences the owner reads"}},"required":["task_id","fault","shown"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			refuse := func(why string) (agent.ToolResult, error) {

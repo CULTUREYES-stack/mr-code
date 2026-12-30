@@ -251,9 +251,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		// final proof only find breaks; they never spend a task's tries.
 		seen := map[string]bool{}
 		for _, run := range runs {
-			// Opened again because the design changed, not because it broke: it
+			// Opened again because the design changed or Main found it wrong: it
 			// has only its own files, and its tries begin here.
-			if run.By == "design" {
+			if run.By == "design" || run.By == "main" {
 				break
 			}
 			if passed(run) {

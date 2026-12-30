@@ -548,16 +548,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return errors.New(id + " takes no tools, as its provider lists it, and the owner did not say to build with it. Only the owner changes a model: tell them with NEEDS_OWNER: to choose another in /team")
 		}
-		// lane is one Coder's handoff: what it reported, and whether its
-		// task's check runs next.
+		// lane is one Coder's handoff: what goes to Main.
 		type lane struct {
 			task   spec.Task
-			report string
-			result agent.ToolResult // the answer to Main when no check runs
-			check  bool
+			result agent.ToolResult
 			err    error  // stops the turn
 			said   string // a failure, shown when every Coder is done
 		}
+		builders := map[string]string{} // the model that built each task
 		// runCoder hands one task to a Coder. In a batch several work at once:
 		// one end line comes when all are done.
 		runCoder := func(ctx context.Context, task spec.Task, instructions, coderID, brief, prefix string, batch bool) lane {
@@ -577,17 +575,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYour work" +
 					"\n- Do what Main asks, in the files your task lists, also in a note while you work." + repairWay +
 					"\n- End with READY: and what you changed, with anything you saw that breaks the plan or the owner's words, or NEEDS_MAIN: and what stops you, a file you need or a question." +
-					"\n- The check runs after READY." + m.coderServers() + m.coderMethod(coderID)}
+					"\n- Main reads your work after READY, then its check runs once." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
-			reminded := false
-			coder.CheckResponse = func(reply string) error {
-				if coderReport.MatchString(reply) || reminded {
-					return nil
-				}
-				// One reminder; then its words go to Main as they are.
-				reminded = true
-				return errors.New("report READY: with the changes made, or NEEDS_MAIN: with the obstacle")
-			}
+			// Its words go to Main as they are; an empty reply is asked for again.
+			coder.CheckResponse = func(string) error { return nil }
 			observeOrchestraAgent(&coder, work, "Coder", prefix)
 			defer m.memberScreen(ctx, &coder, "Coder")()
 			coder.Yield = func() bool {
@@ -671,6 +662,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				editReport = "\nRecorded edits" + map[bool]string{true: fmt.Sprintf(" (the last 8 of %d)", len(changes))}[len(changes) > 8] + ":\n" + strings.Join(changes[max(0, len(changes)-8):], "\n")
 			}
 			editReport += missed
+			if !turn.Yielded {
+				editReport += m.endShellsOf(task.ID)
+			}
 			if err != nil {
 				if ctx.Err() == nil && !batch {
 					emitRole("Coder", coder.Model, "error", friendlyError(err))
@@ -699,12 +693,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return lane{task: task, result: agent.ToolResult{Content: report, IsError: true}}
 			}
 			if !coderReport.MatchString(turn.AssistantText) && len(changes) == 0 && !ran {
-				return lane{task: task, result: agent.ToolResult{Content: report + "\nThe task's check was not run: the Coder changed no file and did not say READY. If the task is done, say so in a reply and Mr. Code runs its check; no new handoff is needed."}}
+				return lane{task: task, result: agent.ToolResult{Content: report + "\nThe Coder changed no file and did not say READY. If the task is done, check_task; no new handoff is needed."}}
 			}
-			return lane{task: task, report: report, check: true}
+			return lane{task: task, result: agent.ToolResult{Content: report + "\nIts check has not run. Read the work: right, check_task; wrong, hand back what you found."}}
 		}
-		// checkTask runs the task's exact check after its Coder reported.
-		checkTask := func(ctx context.Context, task spec.Task, coderID, report, prefix string) (agent.ToolResult, error) {
+		// checkTask runs the task's exact check, when Main has read the work.
+		checkTask := func(ctx context.Context, task spec.Task, coderID, prefix string) (agent.ToolResult, error) {
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			command, _ := json.Marshal(map[string]string{"command": task.Check})
 			var fatal error
@@ -716,7 +710,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				err = m.settleShared(ctx, task)
 			}
 			if err != nil {
-				return agent.ToolResult{Content: report}, err
+				return agent.ToolResult{}, err
 			}
 			emitRole("Mr. Code", "", "verify", checkingLine(task.ID, task.Check))
 			verifier.AfterTool = func(ctx context.Context, call provider.ToolCall, result *agent.ToolResult) error {
@@ -744,14 +738,14 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			said := work.Shorten(result.Content, m.checkRoom(1))
 			if err != nil {
 				if fatal == nil && (errors.Is(err, errOrchestraTaskChanged) || result.Execution != nil && result.Execution.Status == "failed" && result.Execution.ExitCode != nil) {
-					return agent.ToolResult{Content: report + "\nMr. Code's check: " + err.Error() + "\n" + said, IsError: true}, nil
+					return agent.ToolResult{Content: "Mr. Code's check: " + err.Error() + "\n" + said, IsError: true}, nil
 				}
 				fatal = fmt.Errorf("Main could not verify task %s: %w", task.ID, err)
-				return agent.ToolResult{Content: report + "\nMr. Code's check: " + said}, fatal
+				return agent.ToolResult{Content: "Mr. Code's check: " + said}, fatal
 			}
-			return agent.ToolResult{Content: report + "\nMr. Code's check: " + said, IsError: result.IsError}, nil
+			return agent.ToolResult{Content: "Mr. Code's check: " + said, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. The check runs after its report.\n- A repair: say what was found and where, not the whole task again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.\n- files: a file the task needs beyond its list, separated by commas. The owner is asked for you.", []string{"task_id", "instructions?", "model_id?", "files?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. Its report comes to you: read the work, then check_task.\n- A repair: say what was found and where, not the whole task again. A finished task you found wrong opens again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.\n- files: a file the task needs beyond its list, separated by commas. The owner is asked for you.", []string{"task_id", "instructions?", "model_id?", "files?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -786,6 +780,15 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 			}
 			task, found := plan.Task(args.ID)
+			// A finished task Main found wrong is open again.
+			if work.Drive && board.Pending && found && !task.Unproved && slices.ContainsFunc(board.Rows, func(r taskRow) bool { return r.ID == task.ID && r.Passed }) {
+				if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: task.ID, Command: task.Check, Status: reopenedStatus, Workspace: m.project.Workspace(ctx), By: "main", ProofVersion: currentProofVersion}); err != nil {
+					return agent.ToolResult{}, err
+				}
+				if board, err = m.evaluateSpec(ctx, plan); err != nil {
+					return agent.ToolResult{}, err
+				}
+			}
 			// The owner can want another open task first. It builds alone, held
 			// to its own files and check; what broke is always mended first.
 			first := found && args.ID != board.NextID && !board.Reopened && task.Check != "" && slices.Contains(board.Ready, args.ID)
@@ -834,15 +837,10 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			handoffs++
 			prefix := fmt.Sprintf("orchestra-%d-", handoffs)
 			emitRole("Coder", coderID, "start", "Task "+task.ID+": "+task.Name)
+			builders[task.ID] = coderID
 			play := func(ctx context.Context) (agent.ToolResult, error) {
 				done := runCoder(ctx, task, args.Instructions, coderID, m.taskBrief(plan, board, task), prefix, false)
-				if done.err != nil {
-					return agent.ToolResult{}, done.err
-				}
-				if !done.check {
-					return done.result, nil
-				}
-				return checkTask(ctx, task, coderID, done.report, prefix)
+				return done.result, done.err
 			}
 			coderCtx := context.WithoutCancel(ctx)
 			if !board.Reopened {
@@ -855,7 +853,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			// Main does not wait while there is other work it can start.
 			if more := m.canJoin(plan, board); !board.Reopened && len(more) > 0 {
 				l.release(m.streamQueue)
-				return agent.ToolResult{Content: "The Coder " + l.id + " is building task " + task.ID + ". Task " + strings.Join(more, ", ") + " can be built beside it: hand one over with delegate_task, or call wait_lane with \"" + l.id + "\". Its report and check come to you when it is done.", About: []string{task.ID}}, nil
+				return agent.ToolResult{Content: "The Coder " + l.id + " is building task " + task.ID + ". Task " + strings.Join(more, ", ") + " can be built beside it: hand one over with delegate_task, or call wait_lane with \"" + l.id + "\". Its report comes to you when it is done.", About: []string{task.ID}}, nil
 			}
 			done, words := m.awaitLane(ctx, l, role.Steer)
 			if done {
@@ -876,7 +874,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if most := m.besideNowMost().most; most > 1 {
 			// The batch is one lane: Main stays free while the Coders build,
 			// and the owner's words reach Main while they work.
-			together := orchestraTool("delegate_tasks", fmt.Sprintf("Hand over up to %d open tasks at once. Each gets its own Coder; their checks run after all have reported.\n- None needs another, and none shares a file with another.\n- Tell each which files the others hold.", most), []string{"handoffs", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			together := orchestraTool("delegate_tasks", fmt.Sprintf("Hand over up to %d open tasks at once. Each gets its own Coder; their reports come to you together. Read each work, then check_task.\n- None needs another, and none shares a file with another.\n- Tell each which files the others hold.", most), []string{"handoffs", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Handoffs []struct {
 						ID           string `json:"task_id"`
@@ -936,6 +934,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				prefixes := make([]string, len(ids))
 				for i := range ids {
 					m.handOver(plan.ID, ids[i], args.Handoffs[i].Instructions)
+					builders[ids[i]] = coderID
 					handoffs++
 					prefixes[i] = fmt.Sprintf("orchestra-%d-", handoffs)
 				}
@@ -972,31 +971,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 							return agent.ToolResult{}, l.err
 						}
 					}
-					// Each check is its own task's, whichever task is next.
-					checkCtx := context.WithValue(ctx, parallelBatchKey{}, ids)
-					// Every Coder is done: each check runs alone, on files no one
-					// is changing, in plan order. After one fails, the next wait,
-					// as one task's broken file can fail another's check.
 					var out []string
-					isError, held := false, ""
-					for i, l := range lanes {
-						var result agent.ToolResult
-						switch {
-						case !l.check:
-							result = l.result
-						case held != "":
-							result = agent.ToolResult{Content: l.report + "\nIts check was not run yet: task " + held + "'s check failed first. Hand it over again once task " + held + " passes.", IsError: true}
-						default:
-							var err error
-							if result, err = checkTask(checkCtx, l.task, coderID, l.report, prefixes[i]); err != nil {
-								return result, err
-							}
-							if result.IsError {
-								held = l.task.ID
-							}
-						}
-						isError = isError || result.IsError
-						out = append(out, "Task "+l.task.ID+":\n"+result.Content)
+					isError := false
+					for _, l := range lanes {
+						isError = isError || l.result.IsError
+						out = append(out, "Task "+l.task.ID+":\n"+l.result.Content)
 					}
 					return agent.ToolResult{Content: strings.Join(out, "\n\n"), IsError: isError}, nil
 				})
@@ -1023,6 +1002,46 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			mainTools = append(mainTools, together)
 		}
 		mainTools = append(mainTools,
+			orchestraTool("check_task", "Run a task's check, once you have read the work and it is right. It passes: the task is built.", []string{"task_id"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var args struct {
+					ID string `json:"task_id"`
+				}
+				if err := json.Unmarshal(raw, &args); err != nil {
+					return agent.ToolResult{}, err
+				}
+				plan := m.readSpec()
+				board, err := m.evaluateSpec(ctx, plan)
+				if err != nil {
+					fatal = err
+					return agent.ToolResult{}, err
+				}
+				task, _ := plan.Task(args.ID)
+				if slices.Contains(m.buildingNow(), args.ID) {
+					return agent.ToolResult{Content: "Not run: a Coder is still at work on task " + args.ID + ".", IsError: true}, nil
+				}
+				if !slices.Contains(board.Ready, args.ID) {
+					return agent.ToolResult{Content: "Not run: task " + args.ID + " is not open now. Open: " + cmp.Or(strings.Join(board.Ready, ", "), "none") + ".", IsError: true}, nil
+				}
+				if !board.Reopened {
+					// Its check is its own task's, whichever task is next.
+					ctx = context.WithValue(ctx, parallelBatchKey{}, []string{task.ID})
+				}
+				handoffs++
+				prefix, failed := fmt.Sprintf("orchestra-%d-", handoffs), false
+				said, ended, err := m.ownCheck(ctx, task.ID, role.Steer, func(ctx context.Context) (string, error) {
+					result, err := checkTask(ctx, task, cmp.Or(builders[task.ID], m.coderModel), prefix)
+					failed = result.IsError
+					return result.Content, err
+				})
+				if err != nil {
+					fatal = err
+					return agent.ToolResult{Content: said}, err
+				}
+				if !ended {
+					return agent.ToolResult{Content: "The check of task " + task.ID + " is running; its result comes to you."}, nil
+				}
+				return agent.ToolResult{Content: said, IsError: failed}, nil
+			}),
 			orchestraTool("tell_coder", "Say a word to a Coder at work. It reads it before its next step and goes on.", []string{"task_id", "message"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
 					Task    string `json:"task_id"`
@@ -1115,7 +1134,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 					return err
 				}
 			}
-			if call.Name == "wait_lane" {
+			if call.Name == "wait_lane" || call.Name == "check_task" {
 				fatal = nil
 			}
 			if call.Name == "delegate_task" || call.Name == "delegate_tasks" {
@@ -1139,7 +1158,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if call.Name == "delegate_task" || call.Name == "delegate_tasks" || m.besideCommand(ctx, call) {
 				return fatal
 			}
-			if call.Name == "wait_lane" && fatal != nil {
+			if (call.Name == "wait_lane" || call.Name == "check_task") && fatal != nil {
 				return fatal
 			}
 			return role.AfterTool(ctx, call, result)

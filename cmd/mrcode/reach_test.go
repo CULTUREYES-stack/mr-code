@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -105,7 +106,7 @@ func TestReachingPastTheBoxWaitsForTheOwner(t *testing.T) {
 }
 
 // A website, the app and the screen can be seen while an idea is talked
-// through or planned, and no command runs there.
+// through or planned. Commands run too, but for a guided talk.
 func TestPagesAreSeenInEveryTalk(t *testing.T) {
 	for name, set := range map[string]func(*model) []string{
 		"conversation": func(*model) []string { return nil },
@@ -117,7 +118,7 @@ func TestPagesAreSeenInEveryTalk(t *testing.T) {
 			action := set(m)
 			m.busy = true
 			var said string
-			if name != "conversation" {
+			if name == "guided" {
 				m.agent.OnToolResult = func(_ provider.ToolCall, r agent.ToolResult, _ error) { said = r.Content }
 			}
 			m.runTurn("how does it look?", action...)()
@@ -126,13 +127,32 @@ func TestPagesAreSeenInEveryTalk(t *testing.T) {
 					t.Errorf("%s is missing", tool)
 				}
 			}
-			if slices.Contains(p.offered["main"][0], "run_command") != (name == "conversation") {
+			if slices.Contains(p.offered["main"][0], "run_command") == (name == "guided") {
 				t.Error("run_command is offered in the wrong talk")
 			}
-			if name != "conversation" && !strings.Contains(said, "No command runs") {
+			if name == "guided" && !strings.Contains(said, "No command runs") {
 				t.Error(said)
 			}
 		})
+	}
+}
+
+// Main checks what is installed while he writes a plan, and what he sees comes
+// back to him; the files wait for the owner's yes.
+func TestMainChecksWhileAPlanIsWritten(t *testing.T) {
+	m, p, _ := connectedModel(t, use("run_command", `{"command":"echo installed-24"}`), says("Done."))
+	m.permissionMode = "trusted"
+	var said string
+	m.agent.OnToolResult = func(_ provider.ToolCall, r agent.ToolResult, err error) { said = fmt.Sprint(r.Content, err) }
+	m.busy = true
+	m.runTurn("write the plan", "plan")()
+	if !strings.Contains(said, "installed-24") {
+		t.Errorf("the check did not run: %s", said)
+	}
+	for _, tool := range []string{"write_file", "edit_file"} {
+		if slices.Contains(p.offered["main"][0], tool) {
+			t.Errorf("%s is open before the owner's yes", tool)
+		}
 	}
 }
 

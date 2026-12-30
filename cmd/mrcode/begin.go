@@ -675,13 +675,13 @@ func (m *model) choosePlanTool() agent.Tool {
 			if kind == fullPlanKind && m.projectKind() == "" {
 				return refuse("no project kind is recorded yet: read the facts and record it with set_project_kind.")
 			}
-			options := []string{planLabel(kind)}
+			options := []string{planLabel(kind) + recommendedPlan}
 			for _, one := range planKinds {
 				if one.kind != kind {
 					options = append(options, one.label)
 				}
 			}
-			question := args.Found + "\n\nMr. Code proposes the first: " + args.Why
+			question := args.Found + "\n\nMr. Code recommends the first: " + args.Why
 			// The question waits for the owner until it is answered, also when
 			// Mr. Code closes with it open.
 			wait := func() error {
@@ -767,9 +767,13 @@ func planLabel(kind string) string {
 	return ""
 }
 
+// recommendedPlan marks the choice Mr. Code recommends, on the choice itself.
+const recommendedPlan = " (recommended)"
+
 func planKindOf(label string) string {
+	label = strings.TrimSuffix(strings.TrimSpace(label), recommendedPlan)
 	for _, one := range planKinds {
-		if one.label == strings.TrimSpace(label) {
+		if one.label == label {
 			return one.kind
 		}
 	}
@@ -819,13 +823,15 @@ func namedWhole(text, file string) bool {
 	return regexp.MustCompile(`(?:^|[^\w./-]|\./)` + regexp.QuoteMeta(file) + `(?:$|[^\w./-]|\.(?:\W|$))`).MatchString(text)
 }
 
+const cardOpens = "\n- Only its answer says whether the card is open. Until then, do not tell the owner it is in their card."
+
 // proposeBeginTools hand the owner the study and the design, each in its own
 // card. heard says whether the owner has answered since the change was judged; it
 // is nil where nobody can, and the card itself carries what is open to them.
 func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []agent.Tool {
 	about := map[string]string{
-		"study":  "Sum up what you and the owner settled in the chat, for their yes in its card. Never to ask them something.",
-		"design": "Send the map and design for the owner to approve in its card, after the approved study.",
+		"study":  "Sum up what you and the owner settled in the chat, for their yes in its card. Never to ask them something." + cardOpens,
+		"design": "Send the map and design for the owner to approve in its card, after the approved study." + cardOpens,
 	}
 	more := map[string]string{"design": `,"why":{"type":"string","description":"For a changed design: which decision no longer holds, and what showed it"}`}
 	var out []agent.Tool
@@ -974,7 +980,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 }
 
 var (
-	sourceMark = regexp.MustCompile("https?://|`[^`]+`")
+	sourceMark = regexp.MustCompile("(?i)https?://|`[^`]+`|\\b[a-z0-9][\\w-]*(\\.[\\w-]+)*\\.[a-z]{2,}\\b")
 )
 
 // designNames are the headings of every kind of design.

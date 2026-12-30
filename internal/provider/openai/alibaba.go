@@ -76,10 +76,67 @@ func (c *Client) alibabaFacts(ctx context.Context, models []Model) []Model {
 	var chat []Model
 	for _, m := range models {
 		if m.alibaba(facts[m.ID], dollars) {
+			c.mark(m.ID, facts[m.ID])
 			chat = append(chat, m)
 		}
 	}
 	return chat
+}
+
+// mark notes a model that Alibaba prices the making of a cache for: it keeps
+// what it read when asked. Without asking, a hit is not promised.
+func (c *Client) mark(id string, facts []alibabaModel) {
+	for _, one := range facts {
+		for _, part := range one.Prices {
+			for _, p := range part.Prices {
+				if kind := strings.ToLower(p.Type); strings.Contains(kind, "cache") && strings.Contains(kind, "creat") {
+					c.capsMu.Lock()
+					if c.marked == nil {
+						c.marked = map[string]bool{}
+					}
+					c.marked[id] = true
+					c.capsMu.Unlock()
+					return
+				}
+			}
+		}
+	}
+}
+
+func (c *Client) marks(model string) bool {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	return c.marked[model] && !c.refused[model+" cache"]
+}
+
+// keepRead asks for what was read up to the last message to be kept, and the
+// instructions apart, which every new task begins with.
+func (c *Client) keepRead(model string, messages []map[string]any) {
+	if !c.marks(model) {
+		return
+	}
+	mark := func(message map[string]any) bool {
+		parts, _ := message["content"].([]any)
+		if text, _ := message["content"].(string); text != "" {
+			parts = []any{map[string]any{"type": "text", "text": text}}
+		}
+		if len(parts) == 0 {
+			return false
+		}
+		if last, ok := parts[len(parts)-1].(map[string]any); ok {
+			last["cache_control"] = map[string]string{"type": "ephemeral"}
+		}
+		message["content"] = parts
+		return true
+	}
+	if len(messages) > 1 && messages[0]["role"] == "system" {
+		mark(messages[0])
+	}
+	for _, message := range slices.Backward(messages) {
+		if mark(message) {
+			return
+		}
+	}
 }
 
 func (c *Client) getJSON(ctx context.Context, address string, into any) error {
@@ -139,7 +196,9 @@ func (m *Model) alibaba(facts []alibabaModel, dollars bool) bool {
 				kind := strings.ToLower(p.Type)
 				var into *json.Number
 				switch {
-				case strings.Contains(kind, "batch"), strings.Contains(kind, "creat"), strings.Contains(kind, "write"):
+				case strings.Contains(kind, "batch"), strings.Contains(kind, "creation_1h"): // kept for 5 minutes, the default
+				case strings.Contains(kind, "creat"), strings.Contains(kind, "write"):
+					into = &at.Written
 				case strings.Contains(kind, "cache"):
 					into = &at.Cached
 				case kind == "input_token", kind == "thinking_input_token":

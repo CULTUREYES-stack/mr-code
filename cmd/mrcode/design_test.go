@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,6 +117,9 @@ func TestThePlansShapeNamesTheDesignsLines(t *testing.T) {
 	}
 	if err := writeState(m.beginPath("design.md"), []byte(serviceDesign), false); err != nil {
 		t.Fatal(err)
+	}
+	if names, _ := designLines("- **S1 — The day** opens first\n- **D2** one table"); !slices.Equal(names, []string{"S1", "D2"}) {
+		t.Fatalf("a titled line is not read: %v", names)
 	}
 	names, _ := designLines(serviceDesign)
 	for _, name := range names {

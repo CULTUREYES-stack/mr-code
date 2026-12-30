@@ -240,14 +240,14 @@ func (m *model) tellUsers(work *agent.Agent) {
 
 // holdWhileChanging keeps two windows from changing one project at once: the
 // first change of a conversation takes the same lock the work takes, until
-// the turn ends. A card sent in this turn waits for the owner: nothing changes
-// before they answer it.
+// the turn ends. A card sent in this turn waits for the owner: no file is
+// written before they answer it, and Main can still check with a command.
 func (m *model) holdWhileChanging(work *agent.Agent) func() {
 	var held io.Closer
 	before, waited := work.BeforeTool, m.waitingCards()
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 		changes := slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || call.Name == "git" && !tools.GitReads(call.Arguments) || startsApp(call)
-		if now := m.waitingCards(); changes && now != "" && now != waited {
+		if now := m.waitingCards(); changes && call.Name != "run_command" && !startsApp(call) && now != "" && now != waited {
 			return errors.New("not run: what you sent waits for the owner on its card. Correct it with its propose tool, or end your reply")
 		}
 		if held == nil && changes {

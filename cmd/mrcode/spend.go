@@ -81,7 +81,7 @@ func newSpendMeter() *spendMeter {
 // provider remembers from the request before; without a price of its own it
 // counts as new.
 type modelPrice struct {
-	in, out, reread float64
+	in, out, reread, written float64
 	// above are the prices of requests longer than over tokens.
 	over  int
 	above []modelPrice
@@ -94,7 +94,11 @@ func priceFrom(p openai.Price, above ...openai.PriceAbove) (modelPrice, bool) {
 	if err != nil {
 		reread = in
 	}
-	price := modelPrice{in: in, out: out, reread: reread}
+	written, err := p.Written.Float64()
+	if err != nil {
+		written = in
+	}
+	price := modelPrice{in: in, out: out, reread: reread, written: written}
 	for _, step := range above {
 		if more, ok := priceFrom(step.Price); ok {
 			more.over = step.Over
@@ -112,7 +116,8 @@ func (p modelPrice) of(u provider.Usage) float64 {
 		}
 	}
 	old := min(max(u.CachedTokens, 0), u.PromptTokens)
-	return float64(u.PromptTokens-old)*at.in + float64(old)*at.reread + float64(u.CompletionTokens)*at.out
+	made := min(max(u.CacheWriteTokens, 0), u.PromptTokens-old)
+	return float64(u.PromptTokens-old-made)*at.in + float64(made)*max(at.written, at.in) + float64(old)*at.reread + float64(u.CompletionTokens)*at.out
 }
 
 // setPrices keeps each model's price from the catalog.

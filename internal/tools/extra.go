@@ -176,7 +176,7 @@ func expandBraces(text string) []string {
 }
 
 func (p *Project) webSearchTool() agent.Tool {
-	return tool("web_search", "Search the web: pages that answer the question, with their addresses. Read one with web_fetch.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
+	search := tool("web_search", "Search the web: pages that answer the question, with their addresses. Read one with web_fetch.", map[string]any{"query": strSchema()}, func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error) {
 		var a struct{ Query string }
 		if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Query) == "" {
 			return agent.ToolResult{}, errors.New("query is required")
@@ -202,7 +202,9 @@ func (p *Project) webSearchTool() agent.Tool {
 			return agent.ToolResult{Content: err.Error(), IsError: true}, nil
 		}
 		return agent.ToolResult{Content: found}, nil
-	})
+	}).(agent.ToolFunc)
+	search.Off = func() bool { return p.SearchReady != nil && p.SearchReady() != nil }
+	return search
 }
 
 // webTransport never reaches the address where a cloud machine hands out its

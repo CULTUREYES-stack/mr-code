@@ -41,6 +41,8 @@ type Client struct {
 	caps   map[string]int
 	// refused is what a model on Bedrock turned down, by model and kind.
 	refused map[string]bool
+	// marked are the models whose provider prices keeping what they read.
+	marked map[string]bool
 }
 
 // DefaultOutputCap is the room for one reply the owner set, in tokens
@@ -257,6 +259,7 @@ type Price struct {
 	Prompt     json.Number `json:"prompt"`
 	Completion json.Number `json:"completion"`
 	Cached     json.Number `json:"input_cache_read"`
+	Written    json.Number `json:"input_cache_write"`
 }
 
 // PriceAbove is the price of a request with more than Over tokens.
@@ -424,6 +427,7 @@ func (c *Client) stream(ctx context.Context, req provider.Request, room int, tri
 			}
 			messages = append(messages, wire)
 		}
+		c.keepRead(model, messages)
 		body = map[string]any{"model": model, "messages": messages, "stream": true, "stream_options": map[string]any{"include_usage": true}}
 		if len(req.Tools) > 0 {
 			tools := make([]map[string]any, 0, len(req.Tools))
@@ -589,6 +593,7 @@ type chunk struct {
 		Details          struct {
 			CachedTokens     int `json:"cached_tokens"`
 			CacheWriteTokens int `json:"cache_write_tokens"`
+			CacheMade        int `json:"cache_creation_input_tokens"`
 		} `json:"prompt_tokens_details"`
 		// The same where the details are not sent: Moonshot's and DeepSeek's names.
 		Cached   int `json:"cached_tokens"`
@@ -689,7 +694,7 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 		// so Next passes on only the last one, once, when the reply ends.
 		if ch.Usage != nil {
 			s.total = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
-				CachedTokens: max(ch.Usage.Details.CachedTokens, ch.Usage.Cached, ch.Usage.CacheHit), CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
+				CachedTokens: max(ch.Usage.Details.CachedTokens, ch.Usage.Cached, ch.Usage.CacheHit), CacheWriteTokens: max(ch.Usage.Details.CacheWriteTokens, ch.Usage.Details.CacheMade)}
 		}
 		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`), Model: ch.Model}
 		if len(ch.Choices) > 0 {

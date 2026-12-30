@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -247,5 +248,35 @@ func TestTheBoardInHandIsShort(t *testing.T) {
 	}
 	if !strings.Contains(b.Details, mended) {
 		t.Fatal("/proof lost it")
+	}
+}
+
+// What a Coder left running ends with its task; another's goes on.
+func TestACodersShellsEndWithItsReport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	m, _ := workerModel(t, workerBlueprint)
+	m.project.ApproveCommand = approveAll
+	defer m.project.CloseShells()
+	for _, who := range []string{"1", "2"} {
+		if _, err := m.project.RunCommand(tools.Background(tools.FromCoder(t.Context(), who)), "sleep 41"+who, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if said := m.endShellsOf("1"); !strings.Contains(said, "sleep 411") || strings.Contains(said, "sleep 412") {
+		t.Fatalf("said %q", said)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		running := map[string]bool{}
+		for _, v := range m.project.Shells() {
+			running[v.Task] = v.Running
+		}
+		if !running["1"] && running["2"] {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("still running: %v", running)
+		}
 	}
 }

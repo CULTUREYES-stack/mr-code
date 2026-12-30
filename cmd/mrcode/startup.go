@@ -385,12 +385,23 @@ func run(args []string) error {
 	defer project.CloseBrowser()
 	defer project.CloseShells()
 	project.OnShellEnd = func(v tools.ShellView) { m.streamQueue <- shellEndMsg{v} }
+	project.OnShellQuiet = func(v tools.ShellView) {
+		note := agent.NotePrefix + fmt.Sprintf("Shell %d (%s) is still running and has gone quiet. A server waits like that. When nothing needs it any more, stop_shell ends it.", v.ID, v.Command)
+		if !m.lanes.tellCoder(v.Task, note) {
+			m.lanes.say(note)
+		}
+	}
 	// A long command frees the conversation by itself; he is told when it ends.
 	project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
 	project.CheckEdits = editErrors
 	project.OnCheckStuck = func(command string, quiet time.Duration, cardSeen bool) {
 		if m.notify != nil {
 			m.notify(quietCheck(command, quiet, cardSeen))
+		}
+		for _, l := range m.lanesActive() {
+			if l.label == ownCheckLane {
+				m.lanes.say(agent.NotePrefix + fmt.Sprintf("The check of task %s (%s) has done nothing for %d minutes and has not ended. stop_lane with \"%s\" ends it; then find what it waits for.", l.task, command, int(quiet.Minutes()), l.id))
+			}
 		}
 	}
 	project.OnServerStart = func(program string) {

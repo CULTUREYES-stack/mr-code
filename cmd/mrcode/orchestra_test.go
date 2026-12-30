@@ -71,9 +71,12 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		{"coder", "Set the line to corrected.", provider.Event{FinishReason: "stop"}},
 		{"coder", "Your last reply was empty", call("c", "write_file", `{"path":"unapproved.txt","content":"incorrect"}`)},
 		{"coder", "cannot edit unapproved.txt", provider.Event{TextDelta: "READY: Please check the current file."}},
+		// The report reaches Main first; the check runs once, when Main starts it.
+		{"main", "READY: Please check the current file.", call("k", "check_task", `{"task_id":"1"}`)},
 		{"main", "exit status 1", call("d", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"The content check failed. Update a.txt to the required line."}`)},
 		{"coder", "The content check failed.", call("e", "write_file", `{"path":"a.txt","content":"corrected\n"}`)},
 		{"coder", "Wrote a.txt", provider.Event{TextDelta: "READY: The scoped edit is in place."}},
+		{"main", "READY: The scoped edit is in place.", call("l", "check_task", `{"task_id":"1"}`)},
 		{"main", "Nothing missing: the closing report", provider.Event{TextDelta: "The line is corrected."}},
 	}
 	var requests, checks int
@@ -115,8 +118,8 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		}
 		checks++
 		command, ok := commandFromArgs(call.Arguments)
-		if !ok || command != check || requests != 6 && requests != 9 {
-			t.Fatalf("check ran outside Main's verification after Coder's report: request %d, %q", requests, command)
+		if !ok || command != check || requests != 7 && requests != 11 {
+			t.Fatalf("check ran without Main starting it: request %d, %q", requests, command)
 		}
 	}
 	job, err := m.loadJob()
@@ -185,6 +188,7 @@ func TestCoderFailureGoesBackToMain(t *testing.T) {
 	main := [][]provider.Event{
 		call("a", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected to a.txt."}`),
 		call("b", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Try again: write corrected to a.txt."}`),
+		call("k", "check_task", `{"task_id":"1"}`),
 		{{TextDelta: "Task 1 is done."}},
 	}
 	coder := [][]provider.Event{
@@ -344,7 +348,7 @@ func TestOnlyMainAsksTheOwner(t *testing.T) {
 func TestFinishedWorkIsProvenHoweverTheCoderEnds(t *testing.T) {
 	for name, ending := range map[string][][]provider.Event{
 		"READY at the end": {{{TextDelta: "All tests pass.\n\n**READY:**"}}},
-		"never says READY": {{{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}},
+		"never says READY": {{{TextDelta: "All tests pass."}}},
 	} {
 		m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
 		m.project.ApproveCommand = approveAll
@@ -369,7 +373,7 @@ func TestFinishedWorkIsProvenHoweverTheCoderEnds(t *testing.T) {
 			call("w", "write_file", map[string]string{"path": filepath.Join(root, "b.txt"), "content": "b"}),
 			call("c", "run_command", map[string]string{"command": "cd " + strings.ReplaceAll(root, " ", `\ `) + " && git hash-object b.txt"}),
 		}
-		work := agent.Agent{Provider: &scriptProvider{responses: append(append(responses, ending...), []provider.Event{{TextDelta: "Done."}})}, Model: "main", Tools: registry}
+		work := agent.Agent{Provider: &scriptProvider{responses: append(append(responses, ending...), call("k", "check_task", map[string]string{"task_id": "1"}), []provider.Event{{TextDelta: "Done."}})}, Model: "main", Tools: registry}
 		m.drivePlan(&work, m.readSpec())
 		if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -450,7 +454,7 @@ func TestTheCodersAnswerReachesMainInItsOwnWords(t *testing.T) {
 	if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
 		t.Fatal(err)
 	}
-	if coder != 2 || !strings.Contains(heard, "connection refused") || !strings.Contains(heard, "check was not run") || strings.Contains(heard, "Paused") {
+	if coder != 1 || !strings.Contains(heard, "connection refused") || !strings.Contains(heard, "changed no file") || strings.Contains(heard, "Paused") {
 		t.Fatalf("coder asked %d times; Main heard %q", coder, heard)
 	}
 }
@@ -917,5 +921,19 @@ func TestAnAdvisorAnswersFromOneRequest(t *testing.T) {
 		if (reading.Read == 1) == step.open || requests != i+1 || strings.Contains(newest, "--- code.txt ---") != step.held || strings.Contains(newest, "NOT NAMED") {
 			t.Fatalf("%+v: %d requests, %+v\n%s", step, requests, reading, newest)
 		}
+	}
+}
+
+// Main found a finished task wrong: handing it back opens it, whatever is next.
+func TestAFinishedTaskMainFoundWrongOpensAgain(t *testing.T) {
+	m, _ := workerModel(t, laneTwoTaskBlueprint())
+	plan := m.readSpec()
+	passTask(t, m, plan.ID, "1")
+	if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: "1", Command: plan.Tasks[0].Check, Status: reopenedStatus, By: "main", ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(t.Context(), plan)
+	if err != nil || board.Built != 0 || board.Reopened || !slices.Contains(board.Ready, "1") {
+		t.Fatalf("built %d, ready %v, held alone %t: %v", board.Built, board.Ready, board.Reopened, err)
 	}
 }

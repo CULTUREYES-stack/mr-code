@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 )
 
 type answers func(*http.Request) (int, string)
@@ -84,5 +86,54 @@ func TestAlibabasPricesComeFromItsOtherList(t *testing.T) {
 		if Alibaba(address) != is {
 			t.Errorf("%s: %t", address, !is)
 		}
+	}
+}
+
+// A model Alibaba prices the making of a cache for is asked to keep what it
+// read; one without that price gets the request as it always was. One that
+// refuses the mark is asked again without it.
+func TestAlibabaKeepsWhatItReadWherePriced(t *testing.T) {
+	var sent []string
+	refuse := false
+	client, err := New(Config{BaseURL: AlibabaURL, APIKey: "test-value", Client: &http.Client{Transport: answers(func(r *http.Request) (int, string) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/"):
+			return 200, alibabaPrices
+		case r.Method == http.MethodGet:
+			return 200, alibabaNames
+		}
+		body, _ := io.ReadAll(r.Body)
+		sent = append(sent, string(body))
+		if refuse && strings.Contains(string(body), "cache_control") {
+			return 400, `{"error":{"message":"cache_control is not supported"}}`
+		}
+		return 200, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Models(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(model string) string {
+		sent = nil
+		stream, err := client.Stream(context.Background(), provider.Request{Model: model, Messages: []provider.Message{
+			{Role: "system", Content: "rules"}, {Role: "user", Content: "first"}, {Role: "user", Content: "last"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream.Close()
+		return sent[len(sent)-1]
+	}
+	const mark = `"cache_control":{"type":"ephemeral"},"text":`
+	if body := ask("deepseek-v4.1-flash"); strings.Count(body, "cache_control") != 2 || !strings.Contains(body, mark+`"rules"`) || !strings.Contains(body, mark+`"last"`) {
+		t.Fatalf("not asked to keep it: %s", body)
+	}
+	if body := ask("qwen3-coder-flash"); strings.Contains(body, "cache_control") {
+		t.Fatalf("asked without a price for it: %s", body)
+	}
+	refuse = true
+	if body := ask("deepseek-v4.1-flash"); strings.Contains(body, "cache_control") || len(sent) != 2 {
+		t.Fatalf("a refused mark went again: %q", sent)
 	}
 }

@@ -29,6 +29,13 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The plan of a fix is asked what must stay as it is, shown on its card too, and for a check that proves that as well.
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
+- **One handover, one check.** The Coder reports once to Main. Main reads the work, then its check runs once. Tasks already built are not checked again during the build; everything is checked together at the end, where a check that passes without the work is found too.
+- Main can hand back a finished task he finds wrong, and a mistake in a test file is repaired in its task, with no new plan.
+- Main keeps his commands while a plan is written, so he can see what is installed before he plans on it.
+- What a Coder leaves running, such as a test server, ends with his report, which names it. Main is told of a check or a command in the background that went quiet, and can end it.
+- `web_search` is offered only where the provider can search.
+- The plan Mr. Code recommends says so on the choice itself.
+- Alibaba models that sell it keep what they read between steps, at the provider's own price, and that price is counted.
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
 - A test of his own that broke is never quietly replaced by a softer one: you see both, and the report says why.
 - A key he wrote in his own notes is taken out of MRCODE.md; your rules there stay as you wrote them.

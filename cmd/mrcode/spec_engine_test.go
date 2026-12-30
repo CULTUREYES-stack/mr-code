@@ -218,8 +218,8 @@ func TestUnboundLegacyCheckRequiresRecheckingEachTask(t *testing.T) {
 	}
 }
 
-// TestBlastRadius covers 1.4: while the work is built, a passing task re-checks
-// only the tasks right before and after it. The final proof checks them all.
+// TestBlastRadius covers 1.4: only a task that broke may change the files of
+// the tasks it stands on and those that stand on it.
 func TestBlastRadius(t *testing.T) {
 	blueprint := chainBlueprint + `- [ ] **9** unrelated
       needs —
@@ -233,18 +233,8 @@ func TestBlastRadius(t *testing.T) {
 	m, _ := specModel(t, blueprint)
 	s := m.readSpec()
 	task := func(id string) spec.Task { t, _ := s.Task(id); return t }
-	if got := strings.Join(recheckSet(s, task("2")), ","); got != "1,3" {
-		t.Fatalf("task 2 re-checks %s, want its neighbours 1,3", got)
-	}
-	if got := strings.Join(recheckSet(s, task("1")), ","); got != "2" {
-		t.Fatalf("task 1 re-checks %s, want 2, the next one, alone", got)
-	}
-	// Only a task that broke may change its chain's files to mend it.
 	if allowedNow(s, task("3"), false)("a.txt") || !allowedNow(s, task("3"), true)("a.txt") || allowedNow(s, task("3"), true)("other.txt") {
 		t.Fatal("a task may change its chain's files only once it broke, and never unrelated ones")
-	}
-	if got := strings.Join(recheckSet(s, task("3")), ","); got != "2" {
-		t.Fatalf("task 3 re-checks %s, want 2, the one before it, alone", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +67,10 @@ func TestTwoCodersBuildAtOnceAndEachTaskIsCheckedAlone(t *testing.T) {
 			}
 			if !strings.Contains(said, "Task 1:") || !strings.Contains(said, "Task 2:") {
 				t.Errorf("Main did not hear both tasks: %s", said)
+			}
+			if n < 4 {
+				id := strconv.Itoa(n - 1)
+				return reply(call("k"+id, "check_task", `{"task_id":"`+id+`"}`))
 			}
 			return reply(provider.Event{TextDelta: "Both tasks are built."})
 		}

@@ -626,3 +626,29 @@ func TestACommandThatLeavesAProgramRunningPassed(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A background command that goes quiet is told of once, and runs on.
+func TestAQuietShellIsToldOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	defer func(look, unit time.Duration, n int) { checkLook, stuckUnit, Limits.StuckMinutes = look, unit, n }(checkLook, stuckUnit, Limits.StuckMinutes)
+	checkLook, stuckUnit, Limits.StuckMinutes = 100*time.Millisecond, 500*time.Millisecond, 1
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, ended := make(chan ShellView, 9), make(chan ShellView, 1)
+	p.OnShellQuiet = func(v ShellView) { told <- v }
+	p.OnShellEnd = func(v ShellView) { ended <- v }
+	if _, err := p.RunCommand(Background(FromCoder(context.Background(), "1")), "sleep 3", 0); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if len(told) != 1 {
+		t.Fatalf("told %d times", len(told))
+	}
+	if v := <-told; !v.Running || v.Task != "1" {
+		t.Fatalf("%+v", v)
+	}
+}
