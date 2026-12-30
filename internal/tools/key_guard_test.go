@@ -161,6 +161,15 @@ func TestANewEnvironmentFileIsNotCommitted(t *testing.T) {
 			t.Errorf("%s: %q", command, got)
 		}
 	}
+	// What .gitignore leaves out is taken in by force alone.
+	if err := os.WriteFile(filepath.Join(p.Root, ".gitignore"), []byte(".env.local\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for command, refused := range map[string]bool{"git add . && git commit -m x": false, "git add -f .env.local && git commit -m x": true, "git add -Af; git commit -m x": true, "git add --force new.txt && git commit -m x": false} {
+		if got := p.commitRefusal(command); (got != "") != refused {
+			t.Errorf("%s: %q", command, got)
+		}
+	}
 }
 
 // A key the project's code already holds can be moved about in it, and a

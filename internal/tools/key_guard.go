@@ -358,7 +358,9 @@ func sortedNames[V any](m map[string]V) []string {
 }
 
 var (
-	gitAdds     = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b`)
+	gitAdds = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b`)
+	// forcedAdds take in what .gitignore leaves out.
+	forcedAdds  = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b[^;&|\n]*\s(?:-[A-Za-z]*f[A-Za-z]*|--force)(?:[\s;&|]|$)`)
 	quotedWords = regexp.MustCompile(`"[^"]*"|'[^']*'`)
 	shellWords  = regexp.MustCompile(`(?:"[^"]*"|'[^']*'|[^\s"';&|])+|[;&|\n]`)
 	allFlag     = regexp.MustCompile(`^-[^-mFCctuS]*a|^--all$`)
@@ -403,7 +405,7 @@ func addedToo(command string) (all bool, named []string) {
 		case !inAdd:
 			inAdd = inGit && word == "add"
 			inGit = inGit || word == "git"
-		case word == "--":
+		case word == "--" || word == "-f" || word == "--force":
 		case strings.HasPrefix(plain, "-") || strings.ContainsAny(plain, "$`*?[]{}()<>~\\:'\"") || path.Clean(plain) == ".":
 			return true, nil
 		default:
@@ -436,7 +438,8 @@ func (p *Project) commitRefusal(command string) string {
 	list := func(args ...string) []string {
 		return strings.FieldsFunc(p.gitText(append([]string{args[0], "-z"}, args[1:]...)...), func(r rune) bool { return r == 0 })
 	}
-	adds := gitAdds.MatchString(quotedWords.ReplaceAllString(command, "''"))
+	unquoted := quotedWords.ReplaceAllString(command, "''")
+	adds := gitAdds.MatchString(unquoted)
 	all, named := committedToo(command)
 	addsAll, news := addedToo(command)
 	all = all || adds && addsAll
@@ -464,7 +467,11 @@ func (p *Project) commitRefusal(command string) string {
 		read(p.gitText(append(append(diff, "--"), named...)...))
 	}
 	if adds {
-		for _, rel := range list(append([]string{"ls-files", "-o", "--exclude-standard", "--"}, news...)...) {
+		untracked := []string{"ls-files", "-o"}
+		if !forcedAdds.MatchString(unquoted) {
+			untracked = append(untracked, "--exclude-standard")
+		}
+		for _, rel := range list(append(append(untracked, "--"), news...)...) {
 			data, _ := os.ReadFile(filepath.Join(p.Root, rel))
 			added, gains[rel] = append(added, rel), string(data)
 		}
