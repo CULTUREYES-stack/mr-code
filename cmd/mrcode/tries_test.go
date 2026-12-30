@@ -587,7 +587,6 @@ func TestABreakIsRepairedWithoutAPlan(t *testing.T) {
 // open for the owner. One that spoils a file is caught by the checks.
 func TestCommandsRunOnFinishedWork(t *testing.T) {
 	for command, kept := range map[string]bool{"cat a.txt": true, "echo spoiled > a.txt": false} {
-		ran := filepath.ToSlash(filepath.Join(t.TempDir(), "ran"))
 		m, root := workerModel(t, strings.Replace(oneNote, "git hash-object a.txt", "git grep --no-index -q corrected a.txt", 1))
 		m.project.ApproveCommand = approveAll
 		open := m.readSpec()
@@ -596,9 +595,12 @@ func TestCommandsRunOnFinishedWork(t *testing.T) {
 		if passed, out, err := m.checkTask(t.Context(), open, open.Tasks[0], "mrcode"); err != nil || !passed {
 			t.Fatalf("%s %v", out, err)
 		}
-		closed, why, _ := workToTheEnd(t, m, tryCall("It is empty.", "test -s a.txt"), callsFor("run_command", map[string]string{"command": command + " && echo yes > '" + ran + "'"}), says("It is finished."), says("Done."), says("Done."), says("Done."))
-		if _, err := os.Stat(ran); err != nil || closed != kept {
-			t.Errorf("%s: %v, closed %t, %q", command, err, closed, why)
+		closed, why, p := workToTheEnd(t, m, tryCall("It is empty.", "test -s a.txt"), callsFor("run_command", map[string]string{"command": command + " && echo it-ran"}), says("It is finished."), says("Done."), says("Done."), says("Done."))
+		ran := slices.ContainsFunc(p.last.Messages, func(m provider.Message) bool {
+			return m.Role == "tool" && strings.Contains(m.Content, "it-ran")
+		})
+		if !ran || closed != kept {
+			t.Errorf("%s: ran %t, closed %t, %q", command, ran, closed, why)
 		}
 	}
 }

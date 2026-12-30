@@ -76,6 +76,7 @@ func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
 			built = true
 			return call("write_file", map[string]string{"path": "a.txt", "content": "corrected\n"}), nil
 		}
+		heard := "" // two messages can come in one step
 		for _, moment := range []string{"the check", "the final proof", "the last look"} {
 			if strings.Contains(said, "during "+moment) && !answered[moment] {
 				if !m.checkLaneActive() {
@@ -89,8 +90,11 @@ func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
 				if moment == "the last look" {
 					close(looked)
 				}
-				return &scriptStream{events: says("Answer about " + moment)}, nil
+				heard += "Answer about " + moment + ". "
 			}
+		}
+		if heard != "" {
+			return &scriptStream{events: says(heard)}, nil
 		}
 		if strings.Contains(said, "Every check passed, together") {
 			if !tried {

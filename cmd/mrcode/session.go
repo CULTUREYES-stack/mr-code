@@ -274,7 +274,11 @@ func (m *model) markSession(path string, encoded [][]byte) error {
 	if m.sessionPath == "" {
 		m.savedChatTalks(path)
 	}
-	m.sessionPath, m.sessionDigest = path, mark
+	// Written once: what works beside the turn reads it.
+	if m.sessionPath != path {
+		m.sessionPath = path
+	}
+	m.sessionDigest = mark
 	m.spend.saved(path)
 	return nil
 }

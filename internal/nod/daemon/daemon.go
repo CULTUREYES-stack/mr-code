@@ -210,12 +210,14 @@ type Daemon struct {
 	hub   *hub
 	now   func() time.Time
 
-	// mu guards sessions, seq and every bridgeConn.sess.
+	// mu guards sessions, seq, backWithin and every bridgeConn.sess.
 	mu       sync.Mutex
 	sessions map[string]*session
 	seq      int
-	quit     chan struct{}
-	quitOnce sync.Once
+	// backWithin is how long a window that lost its line may take to come back.
+	backWithin time.Duration
+	quit       chan struct{}
+	quitOnce   sync.Once
 
 	// tsMu serializes Tailscale Funnel runs requested over the socket.
 	tsMu sync.Mutex
@@ -251,6 +253,8 @@ func Start(opt Options) (*Daemon, error) {
 		now:   opt.Now,
 		done:  make(chan struct{}),
 		quit:  make(chan struct{}),
+
+		backWithin: time.Minute,
 
 		sessions: make(map[string]*session),
 	}

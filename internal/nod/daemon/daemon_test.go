@@ -1553,8 +1553,9 @@ echo '{"Web":{"a:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:%d"}}}}}'
 	until("not closed when the phones were forgotten", func() bool { return closes() == 2 })
 
 	// A window that is killed says nothing. One that comes back keeps it open.
-	defer func(was time.Duration) { backWithin = was }(backWithin)
-	backWithin = 300 * time.Millisecond
+	d.mu.Lock()
+	d.backWithin = 300 * time.Millisecond
+	d.mu.Unlock()
 	three := dialBridge(t, d)
 	three.send(map[string]any{"type": "hello", "project": "c", "window": "3"})
 	until("three did not join", func() bool { return open() == 1 })

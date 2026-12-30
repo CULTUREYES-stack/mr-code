@@ -610,7 +610,7 @@ func TestShowingOutputNeverHoldsTheCommand(t *testing.T) {
 }
 
 // A command that ended well has passed, also when a program it started holds
-// its output open; that one is named.
+// its output open; that one is named. Linux's sandbox ends it with the command.
 func TestACommandThatLeavesAProgramRunningPassed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a Unix shell")
@@ -619,7 +619,7 @@ func TestACommandThatLeavesAProgramRunningPassed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & echo ready"}`)); got.Execution == nil || got.Execution.Status != "passed" || !strings.Contains(got.Content, "ready") || !strings.Contains(got.Content, leftRunning) {
+	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & echo ready"}`)); got.Execution == nil || got.Execution.Status != "passed" || !strings.Contains(got.Content, "ready") || strings.Contains(got.Content, leftRunning) == (runtime.GOOS == "linux" && strings.Contains(got.Content, "sandboxed:")) {
 		t.Fatalf("%+v", got)
 	}
 	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & exit 3"}`)); got.Execution == nil || got.Execution.Status != "failed" {
