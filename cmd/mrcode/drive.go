@@ -1458,7 +1458,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if open := m.suggestedTests(ctx, plan); open != "" {
 		note += "\n\nWhat the advisors would test, yours to decide (try_to_break)" +
-			"\n- Nothing of it ran. The ones you want go in points, in the same run as yours." +
+			"\n- Nothing of it ran. The ones you want go in points, in the same run as yours; each other one is left out with leave and why. Until then the plan stays open." +
 			"\n- What broke is repaired; the plan stays as it is." + open
 	}
 	live := ""
@@ -1469,7 +1469,7 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		"\n- One script, start to end, every requirement in it: the way people use it, wrong or empty input, the second use, what must not happen. Leave out what the checks proved." +
 		"\n- Something private must stay out of what ships: one new example, through the real build, in that same script." +
 		"\n- It broke: repair everything it showed, together. The program runs it again by itself." +
-		"\n- The plan closes when the whole run held on these files." +
+		"\n- The plan closes only when the whole run held on these files." +
 		"\n\nSee it as the owner will" +
 		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, one walk through all that changed, with a picture step at each, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +

@@ -34,6 +34,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - A key he wrote in his own notes is taken out of MRCODE.md; your rules there stay as you wrote them.
 - The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
 - A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
+- A test that broke stays the owner's to leave, also after its author wrote a new one.
 - A task's check counts, and needs no second yes, also when it runs together with other commands.
 - A chat opened again with a "which plan" question asks only that. An answer you give while work runs joins that work, and what you were typing stays in the box.
 - A request a provider refuses rests the model for two minutes at first, not thirty, when the request itself may be the reason.

@@ -34,7 +34,11 @@ var (
 
 // advisorPoint is one thing an advisor left open. Unfit says why its test
 // cannot be used, and Decided how it was settled without a try.
-type advisorPoint struct{ ID, Text, Test, Author, Unfit, Decided string }
+type advisorPoint struct {
+	ID, Text, Test, Author, Unfit, Decided string
+	// Broke: its test broke, and its author replaced it since.
+	Broke bool
+}
 
 // pointAnswer is what an advisor said to an objection.
 type pointAnswer struct {
@@ -45,6 +49,7 @@ type pointAnswer struct {
 	// Rounds is how often Main objected to its test.
 	Rounds         int    `json:",omitempty"`
 	Unfit, Decided string `json:",omitempty"`
+	Broke          bool   `json:",omitempty"`
 }
 
 // saidLine is one line of an answer, with the block of code right under it.
@@ -142,7 +147,8 @@ func (m *model) advisorPoints(planID, workspace string) []advisorPoint {
 		if test := answers[points[i].ID].Test; test != "" {
 			points[i].Test = test
 		}
-		points[i].Unfit, points[i].Decided = answers[points[i].ID].Unfit, answers[points[i].ID].Decided
+		answer := answers[points[i].ID]
+		points[i].Unfit, points[i].Decided, points[i].Broke = answer.Unfit, answer.Decided, answer.Broke
 	}
 	return slices.DeleteFunc(points, func(p advisorPoint) bool { return answers[p.ID].Dropped })
 }
@@ -306,9 +312,10 @@ func (m *model) settles(try breakTry, point advisorPoint) bool {
 	return try.of(point) || try.Held && point.Test != "" && try.Command == m.project.Hide(point.Test)
 }
 
-// brokeLast reports a point whose newest try broke.
+// brokeLast reports a point whose newest try broke, also when its author has
+// replaced the test since and the new one has not run.
 func (m *model) brokeLast(planID string, point advisorPoint) bool {
-	broke := false
+	broke := point.Broke
 	for _, try := range m.readTries(planID) {
 		if try.of(point) {
 			broke = !try.Held
@@ -473,10 +480,11 @@ func (m *model) objectTo(ctx context.Context, plan spec.Spec, point advisorPoint
 	switch test := testIn(reading.Said); {
 	case test != "" && test != point.Test:
 		// The new test takes the old one's place, with nothing tried yet.
+		broke := m.brokeLast(plan.ID, point)
 		if err := m.forgetTries(plan.ID, point); err != nil {
 			return agent.ToolResult{}, err
 		}
-		answer, said = pointAnswer{Test: test, Rounds: answer.Rounds}, "It has a new test, and nothing ran. Send "+point.ID+" to run it."
+		answer, said = pointAnswer{Test: test, Rounds: answer.Rounds, Broke: broke}, "It has a new test, and nothing ran. Send "+point.ID+" to run it."
 	case test == "" && dropLine.MatchString(reading.Said):
 		answer.Dropped, said = true, "It is withdrawn."
 	default:

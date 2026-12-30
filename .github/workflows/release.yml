@@ -1,7 +1,8 @@
 name: Release
 
 # Every commit of main is tested. When CHANGELOG.md begins with a version that
-# has no tag yet, that version is tagged and published once the tests pass.
+# has no release yet, it is tagged and published once the tests pass. One that
+# was published in part stops here: it takes a new number.
 on:
   push:
     branches: [main]
@@ -17,10 +18,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           top=$(sed -n 's/^## //p' CHANGELOG.md | head -1)
-          if [[ $top =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && ! git ls-remote --exit-code --tags origin "refs/tags/v$top" >/dev/null; then
+          [[ $top =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          if ! files=$(gh release view "v$top" --json assets --jq '.assets[].name' 2>&1); then
+            if [[ $files != *"release not found"* ]]; then echo "::error::$files"; exit 1; fi
             echo "new=v$top" >> "$GITHUB_OUTPUT"
+          elif ! grep -qx mrcode.rb <<<"$files"; then
+            echo "::error::v$top was published in part. Give this version a new number in CHANGELOG.md."
+            exit 1
           fi
 
   # Every system must pass on this commit; these jobs hold no publishing
@@ -49,12 +57,13 @@ jobs:
         run: |
           awk -v v="## ${VERSION#v}" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md > "$RUNNER_TEMP/changed.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/changed.md"
-      # Kept from an earlier try of this same commit.
+      # Kept from an earlier try of this same commit; moved here from one that
+      # never published.
       - name: Tag it
         run: |
           if [ "$(git rev-parse -q --verify "$VERSION^{commit}")" != "$GITHUB_SHA" ]; then
-            git -c user.name="Mohamed Al Hajeri" -c user.email="250108847+culturesouq@users.noreply.github.com" tag -a "$VERSION" -m "Mr. Code ${VERSION#v}"
-            git push origin "refs/tags/$VERSION"
+            git -c user.name="Mohamed Al Hajeri" -c user.email="250108847+culturesouq@users.noreply.github.com" tag -f -a "$VERSION" -m "Mr. Code ${VERSION#v}"
+            git push -f origin "refs/tags/$VERSION"
           fi
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

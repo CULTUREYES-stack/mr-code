@@ -352,6 +352,8 @@ func TestAnAdvisorsTestIsNotMainsToChange(t *testing.T) {
 		"its author keeps it":             {broken, [][]provider.Event{run, object, reads("a.txt"), says("KEEP: they did."), object, done, done, done}, false, "The word may be missing."},
 		"its author rewrites it":          {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST: " + soft), run, done}, true, ""},
 		"rewritten, and nobody sent it":   {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST: " + soft), done, done, done}, false, "The word may be missing."},
+		"rewritten, and Main leaves it":   {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST: " + soft), send("leave", "It is right."), done, done, done}, false, "The word may be missing."},
+		"rewritten, and Main has his own": {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST: git grep --no-index -q corrected a.txt"), send("command", soft), done, done, done}, false, "The word may be missing."},
 		"its author withdraws it":         {broken, [][]provider.Event{run, object, reads("a.txt"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", soft), done}, true, ""},
 		"its answer had no colon":         {broken, [][]provider.Event{run, object, reads("a.txt"), says("TESTset -e"), says("TEST: " + soft), run, done}, true, ""},
 		"its answer had no command":       {broken, [][]provider.Event{run, object, reads("a.txt"), says("TEST:\n\nThe objection is right.\n\nWhy: x"), says("WITHDRAWN: right as it is."), tryCall("Wrong word.", soft), done}, true, ""},
