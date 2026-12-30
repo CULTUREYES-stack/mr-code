@@ -170,6 +170,83 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 	}
 }
 
+// The Coder's report is a step of its own: it ends the handoff and reaches Main
+// also beside other steps, and Main hears when the step before it failed.
+func TestTheCodersReportEndsItsPart(t *testing.T) {
+	step := func(name string, args map[string]string) provider.ToolCall {
+		data, _ := json.Marshal(args)
+		return provider.ToolCall{Name: name, Arguments: data}
+	}
+	look := step("run_command", map[string]string{"command": "git --version"})
+	fails := step("run_command", map[string]string{"command": "git hash-object missing.txt"})
+	done := step(reportToMain, map[string]string{"report": "a.txt is written."})
+	for name, test := range map[string]struct {
+		replies []provider.Event // after the file is written, over and over
+		at      int              // the reply that ends the handoff
+		want    string
+		without string
+	}{
+		"alone":         {[]provider.Event{{ToolCalls: []provider.ToolCall{look}}, {TextDelta: "All satisfied.", ToolCalls: []provider.ToolCall{done}}}, 2, "Coder coder: READY: a.txt is written.", "did not pass"},
+		"beside a step": {[]provider.Event{{ToolCalls: []provider.ToolCall{look, done}}}, 1, "Coder coder: READY: a.txt is written.", "did not pass"},
+		"after a failure": {[]provider.Event{{ToolCalls: []provider.ToolCall{fails, done}}}, 1,
+			"READY: a.txt is written.\nIts last step before the report did not pass: run_command git hash-object missing.txt", ""},
+		"an empty one is asked again": {[]provider.Event{{ToolCalls: []provider.ToolCall{step(reportToMain, map[string]string{"report": " "})}}, {ToolCalls: []provider.ToolCall{done}}}, 2, "READY: a.txt is written.", ""},
+		"cannot go on": {[]provider.Event{{ToolCalls: []provider.ToolCall{step(reportToMain, map[string]string{"report": "Half is written.", "needs_main": "b.txt is not in the task"})}}}, 1,
+			"NEEDS_MAIN: b.txt is not in the task\nHalf is written.", "READY"},
+		"in words": {[]provider.Event{{TextDelta: "READY: in words."}}, 1, "Coder coder: READY: in words.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := workerModel(t, oneNote)
+			m.project.ApproveCommand = approveAll
+			m.headless = true
+			m.modelCatalog, m.coderModel = []openai.Model{{ID: "coder"}}, "coder"
+			registry, err := agent.NewToolRegistry(m.project.Tools()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := errors.New("seen")
+			var mu sync.Mutex
+			coder, handed, heard := 0, false, ""
+			work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if request.Model == "coder" {
+					coder++
+					if coder == 1 {
+						return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}}}, nil
+					}
+					if coder > 12 {
+						return nil, errors.New("the Coder goes in a circle")
+					}
+					event := test.replies[(coder-2)%len(test.replies)]
+					event.ToolCalls = slices.Clone(event.ToolCalls)
+					for i := range event.ToolCalls {
+						event.ToolCalls[i].ID = fmt.Sprintf("s%d-%d", coder, i)
+					}
+					return &scriptStream{events: []provider.Event{event}}, nil
+				}
+				if !handed {
+					handed = true
+					return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","instructions":"Write it."}`)}}}}}, nil
+				}
+				heard = requestText(request)
+				return nil, stop
+			})}
+			j, err := m.loadJob()
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.drivePlan(&work, j.Spec)
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			defer cancel()
+			_, err = m.runOrchestra(ctx, &work, nil, "finish the job", func(agent.JudgeEvent) {})
+			if coder != test.at+1 || !strings.Contains(heard, test.want) || test.without != "" && strings.Contains(heard[strings.LastIndex(heard, "Coder coder:"):], test.without) {
+				t.Fatalf("the Coder was asked %d times, want %d, %v; Main heard: %.1200s", coder, test.at+1, err, heard[max(0, len(heard)-1200):])
+			}
+		})
+	}
+}
+
 // A Coder that fails goes back to Main, which decides the next step; the
 // turn does not end on it.
 func TestCoderFailureGoesBackToMain(t *testing.T) {

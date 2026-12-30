@@ -76,6 +76,7 @@ var stepNames = map[string]string{
 	"mcp_servers":         "⚙ Servers and plugins",
 	"find_server_tools":   "⌕ Tools of the servers",
 	"check_task":          "✓ Check a task",
+	reportToMain:          "✓ Report to Main",
 	"tell_coder":          "✎ Told the Coder",
 	"wait_lane":           "◷ Wait for the work in the background",
 	"pause_lane":          "‖ Pause the work in the background",

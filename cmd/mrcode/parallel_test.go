@@ -180,6 +180,10 @@ func TestABatchThatSkipsAReadyTaskChecksEachAsItsOwn(t *testing.T) {
 			if n == 1 {
 				return reply(provider.Event{ToolCalls: []provider.ToolCall{{ID: "m1", Name: "delegate_tasks", Arguments: []byte(`{"handoffs":[{"task_id":"1","instructions":"Fix a.txt."},{"task_id":"3","instructions":"Fix c.txt."}]}`)}}})
 			}
+			if n < 4 {
+				id := []string{"1", "3"}[n-2]
+				return reply(provider.Event{ToolCalls: []provider.ToolCall{{ID: "k" + id, Name: "check_task", Arguments: []byte(`{"task_id":"` + id + `"}`)}}})
+			}
 			return reply(provider.Event{TextDelta: "Noted."})
 		}
 		if strings.Contains(said, "Fix c.txt.") {

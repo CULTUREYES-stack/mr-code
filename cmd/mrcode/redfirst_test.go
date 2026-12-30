@@ -36,7 +36,7 @@ func TestACheckThatPassesWithoutTheWorkProvesNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final")
+			passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
 			if err != nil || passed != c.proves {
 				t.Fatalf("proved %t: %v\n%s", passed, err, out)
 			}

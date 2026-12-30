@@ -215,7 +215,7 @@ func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 	began := time.Now()
 	started := make(chan struct{})
 	known, seen := false, make(chan struct{})
-	var once sync.Once
+	var once, check sync.Once
 	m, _ := togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
 		switch n {
 		case 1:
@@ -230,7 +230,11 @@ func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 			// The task changed: what Main started before is still known.
 			once.Do(func() { known = strings.Contains(said, "lane-Command"); close(seen) })
 		}
-		return provider.Event{TextDelta: "They are being built."}
+		reply := provider.Event{TextDelta: "They are being built."}
+		if strings.Contains(said, "READY: written.") {
+			check.Do(func() { reply = asks("check_task", `{"task_id":"1"}`) })
+		}
+		return reply
 	}, func(n int, said string) provider.Event {
 		waitTold(t, started)
 		if strings.Contains(said, "Write done in b.txt.") {

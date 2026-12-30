@@ -325,7 +325,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					keptOut[no] = true
 					wayIn := "propose_plan, with the file added"
 					if own, _ := ctx.Value(coderRunKey{}).(bool); own {
-						wayIn = "end with NEEDS_MAIN: and the file"
+						wayIn = reportToMain + " with needs_main: the file"
 					}
 					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. Finish with those. Where the work needs this file: %s", task.ID, path, wayIn)
 				}
@@ -472,7 +472,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				// The owner checking for themselves never spends a try.
 				run.By = "owner"
 			}
-			if err := m.assessCheck(ctx, plan, task, judged, checkBefore, after, false, true); err != nil {
+			if err := m.assessCheck(ctx, plan, task, judged, checkBefore, after, true, true); err != nil {
 				return err
 			}
 			if judged != result {
@@ -481,7 +481,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			}
 			if run.Status == "passed" {
 				if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
-					if report := strings.TrimSpace(m.commitTask(ctx, plan, task, reopened)); report != "" {
+					report, err := m.checkNeighbours(ctx, plan, task)
+					if err != nil {
+						return err
+					}
+					if report = strings.TrimSpace(report + m.commitTask(ctx, plan, task, reopened)); report != "" {
 						result.Content += "\n" + report
 					}
 					m.tipNow("proven")
@@ -532,7 +536,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			}
 			if good {
 				passed = true
-				return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + m.slowCheck(plan.ID, task.ID) + m.commitTask(ctx, plan, task, reopened), nil
+				report, err := m.checkNeighbours(ctx, plan, task)
+				if err == nil {
+					report += m.commitTask(ctx, plan, task, reopened)
+				}
+				return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + m.slowCheck(plan.ID, task.ID) + report, err
 			}
 			verdict := "it failed"
 			if last, ran, _ := m.lastCheck(plan.ID, task.ID); ran && last.Status == unprovenStatus {
@@ -624,6 +632,61 @@ func allowedNow(plan spec.Spec, task spec.Task, reopened bool) func(string) bool
 		return func(string) bool { return false }
 	}
 	return area.AllowsPath
+}
+
+// recheckSet is which tasks are looked at again while the work is built: those
+// right before and after the one that passed. The final proof checks them all.
+func recheckSet(plan spec.Spec, task spec.Task) (out []string) {
+	for _, t := range plan.Tasks {
+		if t.ID != task.ID && (slices.Contains(task.Needs, t.ID) || slices.Contains(t.Needs, task.ID)) {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+// checkNeighbours checks again the built tasks right before and after a task
+// that just passed, so a break up or down the line shows early. A check that
+// passed on these very files is not run again, whichever task it proved.
+func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.Task) (string, error) {
+	board, err := m.evaluateSpec(ctx, plan)
+	if err != nil {
+		return "", err
+	}
+	built := map[string]bool{}
+	for _, row := range board.Rows {
+		built[row.ID] = row.State == "built" || row.State == "proven"
+	}
+	now, held := m.project.Workspace(ctx), map[string]bool{}
+	for _, t := range plan.Tasks {
+		last, ran, err := m.lastCheck(plan.ID, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if ran && last.Status == "passed" && now != "" && last.Workspace == now {
+			held[strings.TrimSpace(last.Command)] = true
+		}
+	}
+	var report strings.Builder
+	for _, id := range recheckSet(plan, task) {
+		t, ok := plan.Task(id)
+		if !ok || !built[id] || t.Unproved || held[strings.TrimSpace(t.Check)] {
+			continue
+		}
+		if last, ran, err := m.lastCheck(plan.ID, id); err == nil && ran && last.Status == "passed" && last.Seconds >= tools.SlowCommand {
+			fmt.Fprintf(&report, "\nTask %s's check takes %s, so it is not run again now: the final proof runs it.", id, tookOf(last))
+			continue
+		}
+		passed, output, err := m.checkTask(ctx, plan, t, "neighbour")
+		if err != nil {
+			return report.String(), err
+		}
+		held[strings.TrimSpace(t.Check)] = passed
+		if !passed {
+			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, m.shorten(output, m.checkRoom(len(plan.Tasks))))
+		}
+	}
+	return report.String(), nil
 }
 
 // What the final proof can find in what ships, beside the tasks' own checks.
@@ -918,7 +981,7 @@ func (m *model) stillOutside(ctx context.Context, planID string, sums map[string
 }
 
 // assessCheck is the single acceptance path for a direct command, a delegated
-// check and the final run. A Coder's observation is not sign-off.
+// check, a neighbour and the final run. A Coder's observation is not sign-off.
 func (m *model) assessCheck(ctx context.Context, plan spec.Spec, task spec.Task, result *agent.ToolResult, before string, after map[string]string, first, ask bool) error {
 	run := result.Execution
 	if run.Status != "passed" {
@@ -950,7 +1013,8 @@ func (m *model) assessCheck(ctx context.Context, plan spec.Spec, task spec.Task,
 			return err
 		}
 	}
-	if own, _ := ctx.Value(coderRunKey{}).(bool); !own && reason == "" {
+	// A neighbour is only looked over for breaks; the final proof sees it again.
+	if own, _ := ctx.Value(coderRunKey{}).(bool); !own && reason == "" && run.By != "neighbour" {
 		seen, err := m.observe(ctx, plan, task)
 		if err != nil {
 			return err
@@ -1033,8 +1097,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	if err != nil {
 		return false, "", err
 	}
-	// Whether it can fail without the work is looked at once, at the end.
-	first := by == "final" && (!ran || last.By != "final" || last.Status != "passed" || last.ProofVersion != currentProofVersion)
+	first := by == "mrcode" || !ran || last.Status != "passed" || last.ProofVersion != currentProofVersion
 	if err := m.assessCheck(ctx, plan, t, &result, before, nil, first, by == "mrcode"); err != nil {
 		return false, "", err
 	}

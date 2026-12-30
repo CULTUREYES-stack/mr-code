@@ -29,6 +29,9 @@ type orchestraTaskKey struct{}
 // coderReport is how the Coder ends a handoff, wherever in its reply.
 var coderReport = regexp.MustCompile(`(?m)^[\s*_#>-]*(READY|NEEDS_MAIN)\b`)
 
+// reportToMain is the Coder's step that ends a handoff.
+const reportToMain = "report_to_main"
+
 // advisorRunKey marks a step an advisor takes. It opens no card: only Main
 // brings something to the owner.
 type advisorRunKey struct{}
@@ -499,6 +502,24 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				coderTools = append(coderTools, tool)
 			}
 		}
+		coderTools = append(coderTools, orchestraTool(reportToMain, "Your report to Main. It ends your part of the task.\n- report: what you changed, what still fails, and anything you saw that breaks the plan or the owner's words.\n- needs_main: only when you cannot go on: what stops you, a file you need or a question.", []string{"report", "needs_main?"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			var args struct {
+				Report string `json:"report"`
+				Needs  string `json:"needs_main"`
+			}
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return agent.ToolResult{}, err
+			}
+			said := strings.TrimSpace(args.Report)
+			if needs := strings.TrimSpace(args.Needs); needs != "" {
+				said = "NEEDS_MAIN: " + needs + "\n" + said
+			} else if said == "" {
+				return agent.ToolResult{Content: "The report is empty: say what you changed.", IsError: true}, nil
+			} else if !coderReport.MatchString(said) {
+				said = "READY: " + said
+			}
+			return agent.ToolResult{Content: said, EndTurn: true}, nil
+		}))
 		coderRegistry, err := agent.NewToolRegistry(coderTools...)
 		if err != nil {
 			return agent.Turn{}, err
@@ -570,8 +591,8 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				Spill: role.Spill,
 				Instructions: m.asRole(role.Instructions, "- You are Mr. Code's Coder. Main leads and talks with the owner. You build one task."+screens, coderRegistry, servers...) + "\n\nYour work" +
 					"\n- Do what Main asks, in the files your task lists, also in a note while you work." + repairWay +
-					"\n- End with READY: and what you changed, with anything you saw that breaks the plan or the owner's words, or NEEDS_MAIN: and what stops you, a file you need or a question." +
-					"\n- Main reads your work after READY, then its check runs once." + m.coderServers() + m.coderMethod(coderID)}
+					"\n- Finished, or you cannot go on: report_to_main." +
+					"\n- Main reads your work after it, then its check runs once." + m.coderServers() + m.coderMethod(coderID)}
 			besideOthers(&coder, gate, &task)
 			// Its words go to Main as they are; an empty reply is asked for again.
 			coder.CheckResponse = func(string) error { return nil }
@@ -619,6 +640,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			memory := coderMemory(coderID, plan.ID, m.sessionPath, task.ID)
 			var changes []string
 			ran := false // a command of its own can change files too
+			reported, failed := "", ""
 			showResult := coder.OnToolResult
 			idle := m.idleWatch(ctx, "The Coder of task "+task.ID, task.ID)
 			coder.OnToolResult = func(call provider.ToolCall, result agent.ToolResult, err error) {
@@ -627,9 +649,18 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				}
 				idle(call, err)
 				if err != nil || result.IsError {
+					command, _ := commandFromArgs(call.Arguments)
+					failed = strings.TrimSpace(call.Name + " " + firstLineOf(command))
 					return
 				}
+				if call.Name != reportToMain {
+					failed = ""
+				}
 				switch call.Name {
+				case reportToMain:
+					if reported = result.Content; coder.OnText != nil {
+						coder.OnText(reported)
+					}
 				case "write_file", "edit_file":
 					changes = append(changes, firstLineOf(result.Content))
 				case "run_command", "git":
@@ -644,6 +675,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			taskCtx := context.WithValue(ctx, orchestraTaskKey{}, task.ID)
 			turn, err := coder.RunTurn(tools.FromCoder(context.WithValue(taskCtx, coderRunKey{}, true), task.ID), earlier, instructions+"\n\n"+brief)
+			if reported != "" {
+				if turn.AssistantText = reported; failed != "" {
+					turn.AssistantText += "\nIts last step before the report did not pass: " + failed
+				}
+			}
 			missed := unread()
 			if len(turn.Messages) > 0 {
 				shared.gate.Lock()
@@ -689,7 +725,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				return lane{task: task, result: agent.ToolResult{Content: report, IsError: true}}
 			}
 			if !coderReport.MatchString(turn.AssistantText) && len(changes) == 0 && !ran {
-				return lane{task: task, result: agent.ToolResult{Content: report + "\nThe Coder changed no file and did not say READY. If the task is done, check_task; no new handoff is needed."}}
+				return lane{task: task, result: agent.ToolResult{Content: report + "\nThe Coder changed no file and did not say it is finished. If the task is done, check_task; no new handoff is needed."}}
 			}
 			return lane{task: task, result: agent.ToolResult{Content: report + "\nIts check has not run. Read the work: right, check_task; wrong, hand back what you found."}}
 		}

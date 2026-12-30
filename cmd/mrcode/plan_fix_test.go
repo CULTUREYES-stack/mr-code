@@ -172,7 +172,7 @@ func TestAFinishedTaskIsTheOneThatWasBuilt(t *testing.T) {
 		// What was built before does not prove what is asked for now.
 		if name == "ticked, other words" || name == "open, new scope" {
 			m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
-			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final"); err != nil || passed {
+			if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode"); err != nil || passed {
 				t.Errorf("%s: the old work proved the new scope: %s %v", name, out, err)
 			}
 			if _, err := m.finalProof(ctx, plan); err != nil {

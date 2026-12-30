@@ -209,6 +209,11 @@ func TestMainHearsWhenManyStepsChangeNothing(t *testing.T) {
 		t.Fatalf("commands that change nothing: told %d times", len(steer))
 	}
 	<-steer
+	// The first count after an edit is a count too.
+	if step("write_file", "run_command", "run_command", "run_command", "run_command"); len(steer) != 1 {
+		t.Fatalf("four commands that change nothing after an edit: told %d times", len(steer))
+	}
+	<-steer
 	idleSteps = 0
 	if step("read_file", "read_file", "read_file"); len(steer) != 0 {
 		t.Fatal("told although the owner turned it off")

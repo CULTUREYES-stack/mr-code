@@ -1087,7 +1087,7 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 	plan := m.readSpec()
 	task := plan.Tasks[0]
 	m.rememberFilesAtStart(ctx, plan, task)
-	passed, out, err := m.checkTask(ctx, plan, task, "final")
+	passed, out, err := m.checkTask(ctx, plan, task, "mrcode")
 	if err != nil || passed || !strings.Contains(out, "Task 1 is not proven") {
 		t.Fatalf("a check that passed on what was already there proved its task: %v %v\n%s", passed, err, out)
 	}
@@ -1099,7 +1099,7 @@ func TestACheckThatPassesBeforeTheWorkDoesNotProveItsTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With the work there too: this check passes with or without it.
-	if passed, out, err := m.checkTask(ctx, plan, task, "final"); err != nil || passed || !strings.Contains(out, "passes without its work") {
+	if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); err != nil || passed || !strings.Contains(out, "passes without its work") {
 		t.Fatalf("a check that cannot tell proved its task: %v\n%s", err, out)
 	}
 	if board, _ := m.evaluateSpec(ctx, plan); board.Built != 0 || board.Rows[0].Tries != 0 {
@@ -1124,8 +1124,8 @@ func TestAVerifyOnlyTaskIsBuiltByTheOwnersOwnCheck(t *testing.T) {
 	if _, _, err := work.Progress(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	done, said, err := m.checkTask(context.Background(), m.readSpec(), m.readSpec().Tasks[0], "final")
-	if err != nil || done || !strings.Contains(said, "NEEDS_OWNER") {
+	said, done, err := work.Ready(context.Background())
+	if err != nil || done || !strings.Contains(said, "does not prove the task yet") || !strings.Contains(said, "NEEDS_OWNER") {
 		t.Fatalf("first check: %v %v %s", done, err, said)
 	}
 	if said, done, err := work.Ready(context.Background()); err != nil || done || !strings.Contains(said, "same files") {
@@ -1198,7 +1198,7 @@ func TestAFileTakenAwayAndMadeAgainIsWork(t *testing.T) {
 			m.carryTestsAtStart(old.ID, "1", revised.ID, "1")
 			m.rememberFilesAtStart(ctx, revised, revised.Tasks[0])
 			write()
-			run, out, err := m.checkTask(ctx, revised, revised.Tasks[0], "final")
+			run, out, err := m.checkTask(ctx, revised, revised.Tasks[0], "mrcode")
 			if last, _, _ := m.lastCheck(revised.ID, "1"); err != nil || (last.Status == "passed") != taken {
 				t.Errorf("recorded %s, %v: %v\n%s", last.Status, run, err, out)
 			}
@@ -1221,7 +1221,7 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 		if last, ran, _ := m.lastCheck(plan.ID, "1"); !ran || last.Status != reopenedStatus {
 			t.Fatalf("recorded as %+v", last)
 		}
-		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final")
+		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
 		if board, _ := m.evaluateSpec(ctx, plan); err != nil || board.Built != 0 || !strings.Contains(out, "made.txt") {
 			t.Errorf("built %d without its work: %v\n%s", board.Built, err, out)
 		}
@@ -1245,7 +1245,7 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final")
+			_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
 			board, _ := m.evaluateSpec(ctx, plan)
 			if err != nil || board.Built != c.built || c.built == 0 && !strings.Contains(out, "made.txt") {
 				t.Errorf("built %d, want %d: %v\n%s", board.Built, c.built, err, out)

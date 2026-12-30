@@ -383,12 +383,12 @@ func TestRecheckKeepsTheOwnersDecision(t *testing.T) {
 	}
 	m.rememberTestsAtStart(ctx, plan.ID, "2")
 	put("package calc\n")
-	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "final"); passed || err != nil || asked != 0 || !strings.Contains(out, "TestAdd") {
-		t.Fatalf("final: passed=%t asked=%d err=%v %s", passed, asked, err, out)
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "neighbour"); passed || err != nil || asked != 0 || !strings.Contains(out, "TestAdd") {
+		t.Fatalf("neighbour: passed=%t asked=%d err=%v %s", passed, asked, err, out)
 	}
 	board, _ := m.evaluateSpec(ctx, plan)
 	if board.Built != 0 || board.Rows[0].Tries != 0 {
-		t.Fatalf("final: %s tries=%d", board.Summary(), board.Rows[0].Tries)
+		t.Fatalf("neighbour: %s tries=%d", board.Summary(), board.Rows[0].Tries)
 	}
 	accept = true
 	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[1], "mrcode"); passed || err != nil || asked != 0 || !strings.Contains(out, "TestAdd") {
@@ -481,5 +481,69 @@ func TestATestThatNoLongerProvesIsSeen(t *testing.T) {
 				t.Error("tests counted by an older version are not compared on what it did not count")
 			}
 		})
+	}
+}
+
+// A finished task next to the one that just passed is checked again only when
+// a file changed since its own pass; the final proof runs every check anyway.
+func TestAProvenNeighbourIsNotCheckedAgainOnTheSameFiles(t *testing.T) {
+	ctx := context.Background()
+	m, root := workerModel(t, "- [ ] **1** first\n  touches a.txt\n  scope: x\n  check: git hash-object a.txt\n- [ ] **2** second\n  needs: 1\n  touches b.txt\n  scope: x\n  check: git hash-object b.txt")
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a.txt", "one\n")
+	put("b.txt", "one\n")
+	plan := m.readSpec()
+	for _, task := range plan.Tasks {
+		m.rememberTestsAtStart(ctx, plan.ID, task.ID)
+		if passed, out, err := m.checkTask(ctx, plan, task, "mrcode"); !passed || err != nil {
+			t.Fatalf("task %s: %v %s", task.ID, err, out)
+		}
+	}
+	ran := func() int {
+		runs, err := m.taskReceipts(plan.ID, "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(runs)
+	}
+	before := ran()
+	if report, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || report != "" || ran() != before {
+		t.Fatalf("the same files were checked again: %d then %d, %v %s", before, ran(), err, report)
+	}
+	put("b.txt", "two\n")
+	if _, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+1 {
+		t.Fatalf("a changed file was not checked: %d then %d, %v", before, ran(), err)
+	}
+	if _, err := m.finalProof(ctx, plan); err != nil || ran() != before+2 {
+		t.Fatalf("the final proof skipped a check: %d then %d, %v", before, ran(), err)
+	}
+	// One that takes long waits for the final proof, and that is said.
+	long, _, _ := m.lastCheck(plan.ID, "1")
+	long.Seconds, long.At = 970, ""
+	if err := m.recordExecution(long); err != nil {
+		t.Fatal(err)
+	}
+	before++
+	put("b.txt", "two and a half\n")
+	if report, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+2 || !strings.Contains(report, "takes 16m10s") {
+		t.Fatalf("%d then %d, %v %s", before, ran(), err, report)
+	}
+	long.Seconds = 0
+	if err := m.recordExecution(long); err != nil {
+		t.Fatal(err)
+	}
+	before++
+	// Both proven by one command: passing for the second says it for the first.
+	put("b.txt", "three\n")
+	plan.Tasks[1].Check = plan.Tasks[0].Check
+	if passed, out, err := m.checkTask(ctx, plan, plan.Tasks[1], "neighbour"); !passed || err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := m.checkNeighbours(ctx, plan, plan.Tasks[1]); err != nil || ran() != before+2 {
+		t.Fatalf("one check ran twice on the same files: %d then %d, %v", before, ran(), err)
 	}
 }
