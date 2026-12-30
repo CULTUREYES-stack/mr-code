@@ -196,7 +196,7 @@ func TestAFailedCommandSaysTheNetworkWasClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if SandboxAvailable() == SandboxNone {
+	if sandboxHere("") == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	for args, want := range map[string]bool{`{"command":"exit 1"}`: true, `{"command":"exit 1","network":true}`: false, `{"command":"exit 0"}`: false} {

@@ -91,7 +91,7 @@ func TestSelfCheckEvidence(t *testing.T) {
 	if err := checkDaily(); err != nil {
 		t.Error(err)
 	}
-	if tools.SandboxAvailable() != tools.SandboxNone {
+	if held := tools.HeldHere(); held != tools.SandboxNone && held != tools.SandboxOpenNet {
 		if r := checkSandboxOn(runtime.GOOS); r.State != checkPassed || !strings.Contains(r.Detail, "network closed") {
 			t.Errorf("a working sandbox: %+v", r)
 		}

@@ -26,7 +26,7 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if SandboxAvailable() == SandboxNone {
+	if sandboxHere("") == SandboxNone {
 		if !strings.HasPrefix(got.Content, "not sandboxed") {
 			t.Fatalf("nothing protects a command here and it does not say so: %q", got.Content)
 		}
@@ -174,7 +174,7 @@ func sandboxAvailableForTest() SandboxMode {
 	if runtime.GOOS == "windows" {
 		return SandboxNone
 	}
-	return SandboxAvailable()
+	return sandboxHere("")
 }
 
 // A sandboxed command cannot read keys and logins, and a folder whose name

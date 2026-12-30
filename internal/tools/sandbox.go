@@ -525,7 +525,3 @@ func openReach(image string) string {
 // HeldHere is the protection a command gets here, also one that leaves the
 // network open.
 func HeldHere() SandboxMode { return heldHere("") }
-
-// SandboxAvailable is the protection a command gets here, SandboxNone where
-// the network stays open to it.
-func SandboxAvailable() SandboxMode { return sandboxHere("") }
