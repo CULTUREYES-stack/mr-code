@@ -111,13 +111,15 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 	}
 	wg.Wait()
 	var findings []string
-	var reading Reading
+	reading := Reading{By: map[string]string{}}
 	for _, event := range outcomes {
 		switch event.Kind {
 		case "say":
-			findings = append(findings, event.Model+": "+event.Text)
+			reading.By[event.Model] = event.Model + ": " + event.Text
+			findings = append(findings, reading.By[event.Model])
 		case "ok":
-			findings = append(findings, event.Model+": no issue to add.")
+			reading.By[event.Model] = event.Model + ": no issue to add."
+			findings = append(findings, reading.By[event.Model])
 		default:
 			findings = append(findings, event.Model+" could not answer: "+event.Text)
 			why, _, _ := strings.Cut(event.Text, "\n")
@@ -131,6 +133,7 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 // Reading is what the advisors made of a question. One that paused, said
 // nothing or failed has not read it, whatever text came back.
 type Reading struct {
+	By     map[string]string // what each one who read it said
 	Said   string
 	Read   int
 	Unread []string // who could not, and why

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -221,6 +222,50 @@ func (m *model) readings(planID string) int {
 
 func (m *model) lastReadingPath(planID string) string {
 	return filepath.Join(m.stateDir, "jobs", planID, "reviewed.json")
+}
+
+// missingKey carries the advisors who have still to read the finished work.
+type missingKey struct{}
+
+// heardWork is what some advisors said of the finished work while another
+// failed: the next reading asks only who is missing.
+type heardWork struct {
+	Workspace, What string
+	By              map[string]string
+}
+
+func (m *model) heardPath(planID string) string {
+	return filepath.Join(m.stateDir, "jobs", planID, "heard.json")
+}
+
+// heardBefore is what today's advisors said already of these same files, and
+// who among them has not.
+func (m *model) heardBefore(planID, workspace, what string) (kept map[string]string, missing []string) {
+	var heard heardWork
+	if data, err := os.ReadFile(m.heardPath(planID)); err != nil || json.Unmarshal(data, &heard) != nil || heard.Workspace != workspace || heard.What != what {
+		heard.By = nil
+	}
+	kept = map[string]string{}
+	for _, id := range m.judgeModels {
+		if said := heard.By[id]; said != "" {
+			kept[id] = said
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	return kept, missing
+}
+
+func (m *model) keepHeard(planID, workspace, what string, kept, said map[string]string) {
+	all := heardWork{workspace, what, maps.Clone(kept)}
+	maps.Copy(all.By, said)
+	data, err := json.Marshal(all)
+	if err == nil {
+		err = writeState(m.heardPath(planID), data, false)
+	}
+	if err != nil {
+		logEvent("advisors", "what they said could not be kept", err)
+	}
 }
 
 // readBefore is what the advisors said of this plan's finished work before a

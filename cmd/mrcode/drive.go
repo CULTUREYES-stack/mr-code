@@ -1415,13 +1415,30 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 			m.say(fmt.Sprintf("The advisors read the finished work %d times. The last repair goes without another reading; the tests made so far run on it again.", roundsMost))
 		case earlier != "":
 			what, body = repairedWork, changed
+		}
+		kept, missing := m.heardBefore(plan.ID, workspace, what)
+		switch {
+		case closed || len(kept) > 0 && len(missing) == 0:
+		case len(kept) > 0:
+			m.step("Every check passed. Still to read the finished work: " + strings.Join(missing, ", ") + ".")
+		case what == repairedWork:
 			m.step("Every check passed. The advisors now read what the repair changed.")
 		default:
 			m.step("Every check passed. The advisors now read the finished work as a whole.")
 		}
 		reading := agent.Reading{Read: 1, Said: "Their talk is closed. They did not read the last repair: say so in the report."}
 		if !closed {
-			reading = ask(ctx, what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+			reading = agent.Reading{}
+			if len(kept) == 0 || len(missing) > 0 {
+				reading = ask(context.WithValue(ctx, missingKey{}, missing), what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+			}
+			if len(reading.Unread) > 0 {
+				m.keepHeard(plan.ID, workspace, what, kept, reading.By)
+			}
+			for _, id := range slices.Sorted(maps.Keys(kept)) {
+				reading.Said = strings.TrimSpace(kept[id] + "\n" + reading.Said)
+				reading.Read++
+			}
 		}
 		if ctx.Err() != nil {
 			return ""

@@ -34,6 +34,7 @@ type bgLane struct {
 	tasks   []string // built here, each on its own files; none for one mended alone
 	rests   int      // of them, paused with their last step ended
 	stopped bool
+	byMain  atomic.Bool // Main ended it, and goes on without it
 	done    bool
 	result  agent.ToolResult
 	err     error

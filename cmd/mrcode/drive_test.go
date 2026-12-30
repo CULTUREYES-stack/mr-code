@@ -1293,6 +1293,56 @@ func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
 	}
 }
 
+// One who does not answer holds nobody: Main ends the reading and goes on with
+// what the others said. The owner's stop leaves the piece to be read again.
+func TestMainGoesOnWithoutAnAdvisorWhoIsSilent(t *testing.T) {
+	for name, c := range map[string]struct {
+		read    int
+		said    string
+		byMain  bool
+		content string
+		waits   bool
+	}{
+		"one of two answered": {1, "one thing is missing", true, "one thing is missing", false},
+		"nobody answered":     {0, "slow could not answer", true, "no advisor could read", false},
+		"the owner's stop":    {0, "slow could not answer", false, "stopped before its end", true},
+	} {
+		m, _ := workerModel(t, "")
+		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+		ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(ctx context.Context, _, _ string) agent.Reading {
+			<-ctx.Done()
+			return agent.Reading{Said: c.said, Read: c.read, Unread: []string{"slow (context canceled)"}}
+		})
+		m.advisorsFirst(ctx, "study", "x", "", "")
+		l := m.lanesActive()[0]
+		got := ""
+		if c.byMain {
+			result, err := m.stopLaneTool().Call(ctx, json.RawMessage(`{"lane":"`+l.id+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = result.Content
+		} else {
+			l.claim()
+			l.stop()
+			l.ends(time.Second)
+			result, _ := l.finish()
+			got = result.Content
+		}
+		m.lanes.drop(l.id)
+		if !strings.Contains(got, c.content) || strings.Contains(got, "not proven") {
+			t.Errorf("%s: %q", name, got)
+		}
+		if unread := m.beginText("unread.study"); (unread != "") != c.byMain {
+			t.Errorf("%s: the card names %q", name, unread)
+		}
+		if _, waits := m.advisorsFirst(ctx, "study", "x", "", ""); waits != c.waits {
+			t.Errorf("%s: it waits %v", name, waits)
+		}
+		m.endLanes()
+	}
+}
+
 // Main leads the advisors' talk: his answer goes back to them with what was
 // said, and after the third round it is closed, whatever he sends.
 func TestMainClosesTheAdvisorsTalk(t *testing.T) {

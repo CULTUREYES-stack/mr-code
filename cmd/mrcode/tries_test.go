@@ -172,6 +172,49 @@ func TestThePlanStaysOpenUntilAnAdvisorReadIt(t *testing.T) {
 	}
 }
 
+// One advisor who fails costs only its own reading: what the others said of the
+// same files is kept, also when the owner replaces the one who failed.
+func TestOnlyTheMissingAdvisorIsAskedAgain(t *testing.T) {
+	m, _, _ := noteDone(t)
+	m.judgeModels = []string{"good", "slow"}
+	var asked []string
+	slow := true
+	ctx := context.WithValue(t.Context(), wholeReviewKey{}, func(ctx context.Context, _, _ string) agent.Reading {
+		ids, _ := ctx.Value(missingKey{}).([]string)
+		asked = append(asked, strings.Join(ids, "+"))
+		reading := agent.Reading{By: map[string]string{}}
+		for _, id := range ids {
+			if id == "slow" && slow {
+				reading.Unread = append(reading.Unread, "slow (no answer)")
+				continue
+			}
+			reading.By[id] = id + ": read by " + id
+			reading.Said += reading.By[id] + "\n"
+			reading.Read++
+		}
+		return reading
+	})
+	plan := m.readSpec()
+	if note := m.closing(ctx, plan); note != "" {
+		t.Fatalf("closed without one of them:\n%s", note)
+	}
+	m.judgeModels = []string{"good", "other"}
+	if note := m.closing(ctx, plan); !strings.Contains(note, "read by good") || !strings.Contains(note, "read by other") {
+		t.Fatalf("a reading is lost:\n%s", note)
+	}
+	m.judgeModels = []string{"good"}
+	if note := m.closing(ctx, plan); !strings.Contains(note, "read by good") {
+		t.Fatalf("a reading is lost:\n%s", note)
+	}
+	if got := strings.Join(asked, " | "); got != "good+slow | other" {
+		t.Fatalf("asked %q", got)
+	}
+	m.judgeModels, slow = []string{"good", "slow"}, false
+	if note := m.closing(ctx, plan); !strings.Contains(note, "read by slow") || asked[len(asked)-1] != "slow" {
+		t.Fatalf("asked %q:\n%s", asked, note)
+	}
+}
+
 // The owner's card says when their advisors could not read what is on it, and
 // a reading that did not happen is asked for again.
 func TestTheCardSaysWhoDidNotReadIt(t *testing.T) {

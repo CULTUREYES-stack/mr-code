@@ -40,6 +40,13 @@ func (m *model) startWork(text string) tea.Cmd {
 	}
 	if !m.ownWaits() && m.planOutdated() {
 		m.addBlock("notice", "The plan comes first", "The design changed, so the plan is revised first and waits for your yes. To keep the plan as it is, type /plan cancel.")
+		if text != "" && !strings.HasPrefix(text, agent.NotePrefix) {
+			// Main reads the owner's words, and in his instructions that the plan
+			// is revised first.
+			m.busy = true
+			m.status = "Waiting for model · Esc cancels"
+			return m.runTurn(text, "plan")
+		}
 		return m.goOn(followDesign)
 	}
 	if text == "" {

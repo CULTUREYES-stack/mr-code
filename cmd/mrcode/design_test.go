@@ -452,6 +452,11 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 		if !m.planOutdated() {
 			t.Fatal("the plan is not held")
 		}
+		m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+		if m.startWork("also keep the old export"); !m.busy || m.working {
+			t.Fatal("the owner's words did not go to Main")
+		}
+		m.busy = false
 		m.cancelStart()
 		if m.planOutdated() || m.beginText("design.md") != strings.TrimSpace(first) {
 			t.Fatalf("the plan goes on with another design: %q", m.beginText("design.md"))

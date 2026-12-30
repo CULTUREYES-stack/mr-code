@@ -1104,24 +1104,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				l.resume()
 				return agent.ToolResult{Content: "Resumed " + l.id + "."}, nil
 			}),
-			orchestraTool("stop_lane", "Stop a background lane now. Its command tree is cancelled; the task is not proven.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-				var args struct{ Lane string }
-				if err := json.Unmarshal(raw, &args); err != nil {
-					return agent.ToolResult{}, err
-				}
-				l := m.laneByID(args.Lane)
-				if l == nil {
-					return agent.ToolResult{Content: noLane(args.Lane) + " Now at work: " + m.lanesNow() + ".", IsError: true}, nil
-				}
-				l.claim()
-				l.stop()
-				if !l.ends(stopWait) {
-					l.release(m.streamQueue)
-					return agent.ToolResult{Content: "Stopping " + l.id + "; its last step is still ending. The task is not proven."}, nil
-				}
-				result, _ := l.finish()
-				return agent.ToolResult{Content: strings.TrimSpace("Stopped " + l.id + ". The task is not proven.\n" + result.Content)}, nil
-			}),
+			m.stopLaneTool(),
 		)
 		// The handoff itself has no file effects. Its nested writes and check
 		// each enter the original tool guard under the same project lock.
@@ -1161,6 +1144,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return role.AfterTool(ctx, call, result)
 		}
+	}
+	if work.PlanID == "" && len(m.judgeModels) > 0 && m.reviewTools != nil {
+		mainTools = append(mainTools, m.stopLaneTool())
 	}
 	// In chat, handing off a task is asking for the plan's work: the same step
 	// as start_work, which opens the plan card when the plan still waits.
@@ -1269,7 +1255,11 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			} else if before := m.approvedBefore(what); before != "" {
 				question += onlyChanged(what, before, body)
 			}
-			return m.consult(ctx, &role, "Advisor", slices.Clone(m.judgeModels), question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
+			ids := slices.Clone(m.judgeModels)
+			if missing, _ := ctx.Value(missingKey{}).([]string); len(missing) > 0 {
+				ids = missing
+			}
+			return m.consult(ctx, &role, "Advisor", ids, question, fmt.Sprintf("whole-%d-", consultations.Add(1)), what == finishedWork || what == repairedWork, m.lacksOnFinished(what), emitRole)
 		})
 		ctx = context.WithValue(ctx, authorKey{}, func(ctx context.Context, author, question string) agent.Reading {
 			return m.consult(ctx, &role, "Advisor", []string{author}, question, fmt.Sprintf("test-%d-", consultations.Add(1)), true, lacksAnswer, emitRole)
@@ -1416,7 +1406,7 @@ func (m *model) adviseOnce(ctx context.Context, what, body string) string {
 		return ""
 	}
 	reading := ask(ctx, what, body)
-	if ctx.Err() != nil || m.setApart(ctx) {
+	if ctx.Err() != nil && !goesWithout(ctx) || m.setApart(ctx) {
 		return ""
 	}
 	m.noteUnread(m.beginPath("unread."+what), reading.Unread)
@@ -1558,6 +1548,40 @@ func (m *model) readingOf(ctx context.Context, l *bgLane, steer <-chan string, s
 	return result
 }
 
+// stopLaneTool lets Main end what runs in the background.
+func (m *model) stopLaneTool() agent.Tool {
+	return orchestraTool("stop_lane", "Stop a background lane now. Its command tree is cancelled; a task is not proven. Advisors on a piece: it goes on without those who have not answered.", []string{"lane"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var args struct{ Lane string }
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return agent.ToolResult{}, err
+		}
+		l := m.laneByID(args.Lane)
+		if l == nil {
+			return agent.ToolResult{Content: noLane(args.Lane) + " Now at work: " + m.lanesNow() + ".", IsError: true}, nil
+		}
+		proven := " The task is not proven."
+		if strings.HasPrefix(l.label, advisorsOn("")) {
+			proven = ""
+		}
+		l.claim()
+		l.byMain.Store(true)
+		l.stop()
+		if !l.ends(stopWait) {
+			l.release(m.streamQueue)
+			return agent.ToolResult{Content: "Stopping " + l.id + "; its last step is still ending." + proven}, nil
+		}
+		result, _ := l.finish()
+		return agent.ToolResult{Content: strings.TrimSpace("Stopped " + l.id + "." + proven + "\n" + result.Content)}, nil
+	})
+}
+
+// goesWithout reports a reading Main ended: what was said until then counts,
+// and the rest have not read it.
+func goesWithout(ctx context.Context) bool {
+	l, _ := ctx.Value(laneKey{}).(*bgLane)
+	return l != nil && l.byMain.Load()
+}
+
 // advisorsFirst has the advisors read a whole piece once before the owner sees
 // it, in the background: Main stays free for the owner meanwhile. It reports
 // whether the piece still waits for them. answer is Main's word to what they
@@ -1591,7 +1615,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 	if err := writeState(m.beginPath("read."+what), []byte(body), false); err != nil {
 		return agent.ToolResult{Content: "What the advisors are to read could not be kept: " + err.Error(), IsError: true}, true
 	}
-	m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
+	l := m.openLane(context.WithoutCancel(ctx), label, "", false, func(ctx context.Context) (agent.ToolResult, error) {
 		read := ""
 		if what == "design" {
 			read = m.ownViews(ctx)
@@ -1600,7 +1624,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 		if m.setApart(ctx) {
 			return agent.ToolResult{Content: "The " + what + " the advisors were reading was set aside meanwhile. Nothing of it goes on.", NotRun: true}, nil
 		}
-		if said == "" && ctx.Err() != nil {
+		if said == "" && ctx.Err() != nil && !goesWithout(ctx) {
 			return agent.ToolResult{Content: notYet + ": the reading was stopped before its end, so the advisors have said nothing about the " + what + ". Sent again as_read, they read it.", NotRun: true}, nil
 		}
 		if read += said; read == "" {
@@ -1609,7 +1633,7 @@ func (m *model) advisorsFirst(ctx context.Context, what, body, answer, then stri
 		}
 		return agent.ToolResult{Content: notYet + ". From your advisors, to you alone:\n" + read + "\n\n" + weighAdvice + "\n" + then + m.roundsLeft(what), NotRun: true}, nil
 	})
-	return agent.ToolResult{Content: notYet + ": their advisors are reading it. What they say comes to you. Nothing is needed from the owner for that: end your reply without NEEDS_OWNER.", NotRun: true}, true
+	return agent.ToolResult{Content: notYet + ": their advisors are reading it (" + l.id + "). What they say comes to you. Nothing is needed from the owner for that: end your reply without NEEDS_OWNER.", NotRun: true}, true
 }
 
 // noteUnread keeps who could not read a piece, and why, beside it.
