@@ -324,7 +324,7 @@ func TestTheirAnswerComesBeforeTheDesignIsRead(t *testing.T) {
 		return agent.Reading{Read: 1, Said: "advisor: about the " + what}
 	})
 	saved := ""
-	for _, tool := range m.proposeBeginTools(nil, func(kind string) { saved = kind }) {
+	for _, tool := range m.proposeBeginTools(false, func(kind string) { saved = kind }) {
 		if tool.Spec().Name != "propose_design" {
 			continue
 		}

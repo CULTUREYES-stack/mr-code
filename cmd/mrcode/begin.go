@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -226,7 +225,7 @@ var outlives = []string{"kind", "kind.by", "kind.why", "study.before.md", "plan.
 // unplanned are the files of something new, from its judgement to the choice of
 // its plan. Approving a plan clears them, so beside an open plan they are never
 // that plan's own.
-var unplanned = []string{"judged.json", "size", "talk", "ran.json", "study.draft.md", "study.why", "study.md", studyPlace, chosenFile, chooseQuestionFile, "skipped", cancelled, "advised", "read.study", "rounds.study", "noted.study", "unread.study"}
+var unplanned = []string{"judged.json", "size", "ran.json", "study.draft.md", "study.why", "study.md", studyPlace, chosenFile, chooseQuestionFile, "skipped", cancelled, "advised", "read.study", "rounds.study", "noted.study", "unread.study"}
 
 // emptyBegin removes everything kept for the work at hand but these.
 func (m *model) emptyBegin(but ...string) error {
@@ -828,7 +827,7 @@ const cardOpens = "\n- Only its answer says whether the card is open. Until then
 // proposeBeginTools hand the owner the study and the design, each in its own
 // card. heard says whether the owner has answered since the change was judged; it
 // is nil where nobody can, and the card itself carries what is open to them.
-func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []agent.Tool {
+func (m *model) proposeBeginTools(chat bool, saved func(kind string)) []agent.Tool {
 	about := map[string]string{
 		"study":  "Sum up what you and the owner settled in the chat, for their yes in its card. Never to ask them something." + cardOpens,
 		"design": "Send the map and design for the owner to approve in its card, after the approved study." + cardOpens,
@@ -874,11 +873,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 					note = form.Error()
 				}
 				if kind == "study" {
-					lacks, err := m.talkLacks(text, heard)
-					if err != nil {
-						return agent.ToolResult{}, err
-					}
-					if len(lacks) > 0 {
+					if lacks := m.studyLacks(text); len(lacks) > 0 {
 						return refuse(strings.Join(lacks, ".\n- And ") + onlyThat(kind))
 					}
 				}
@@ -907,7 +902,7 @@ func (m *model) proposeBeginTools(heard func() bool, saved func(kind string)) []
 						apart = "\n- Beside the study: " + beside + ". Right only where it changes nothing."
 					}
 				}
-				if heard != nil {
+				if chat {
 					ask = "\n- What only the owner can settle, ask in the chat and end your reply there; send it after they answer."
 				}
 				again := "as_read or with changes."
@@ -1182,7 +1177,7 @@ func (m *model) approveBegin() tea.Cmd {
 		}
 		// The next study has a talk of its own, and the early points were about
 		// the one before.
-		for _, name := range []string{chooseQuestionFile, "talk", "views.md", "read.study", chosenFile, "skipped", cancelled} {
+		for _, name := range []string{chooseQuestionFile, "views.md", "read.study", chosenFile, "skipped", cancelled} {
 			if err := removeState(m.beginPath(name)); err != nil {
 				return fail(err)
 			}
@@ -1478,85 +1473,8 @@ func (m *model) goOnFrom(note string) tea.Cmd {
 	return m.runTurn(agent.NotePrefix+note, "plan")
 }
 
-// talk is where the talk before a study stands: the conversation it is held
-// in, what it is about, and whether the owner has answered what was found.
-type talk struct {
-	Chat  string
-	Files []string
-	Heard bool
-}
-
-func (m *model) talk() (t talk) {
-	_ = json.Unmarshal([]byte(m.beginText("talk")), &t)
-	return t
-}
-
-func (m *model) keepTalk(t talk) error {
-	data, err := json.Marshal(t)
-	if err != nil {
-		return err
-	}
-	return writeState(m.beginPath("talk"), data, false)
-}
-
-// awaitOwner marks that what was found waits for the owner's answer. One given
-// already stays, unless this is another conversation or about other files.
-func (m *model) awaitOwner(files []string) error {
-	t, chat := m.talk(), filepath.Base(m.sessionPath)
-	same := len(files) == 0 || len(t.Files) == 0
-	for _, now := range files {
-		for _, was := range t.Files {
-			now, was := path.Clean(now)+"/", path.Clean(was)+"/"
-			same = same || strings.HasPrefix(now, was) || strings.HasPrefix(was, now)
-		}
-	}
-	if !same {
-		t.Files = nil
-	}
-	t.Heard = t.Heard && same && t.Chat == chat
-	t.Chat = chat
-	t.Files = append(t.Files, files...)
-	slices.Sort(t.Files)
-	t.Files = slices.Compact(t.Files)
-	return m.keepTalk(t)
-}
-
-// ownerAnswers notes that the owner spoke after that. A message typed while Mr.
-// Code still works is not one: they have not read what he found.
-func (m *model) ownerAnswers() {
-	if t := m.talk(); !t.Heard && t.Chat == filepath.Base(m.sessionPath) {
-		t.Heard = true
-		if err := m.keepTalk(t); err != nil {
-			logEvent("study", "cannot keep that the owner answered", err)
-		}
-	}
-}
-
-// ownerPicks notes the owner's answer to a question he asked them. It counts
-// for the change it is about, also when that is judged only after it.
-func (m *model) ownerPicks() {
-	if err := m.keepTalk(talk{Chat: filepath.Base(m.sessionPath), Heard: true}); err != nil {
-		logEvent("study", "cannot keep that the owner answered", err)
-	}
-}
-
-// ownerHeard reports whether they did.
-func (m *model) ownerHeard() bool {
-	t := m.talk()
-	return t.Heard && t.Chat == filepath.Base(m.sessionPath)
-}
-
-// talkLacks says all that keeps a study from the owner, in one answer.
-func (m *model) talkLacks(text string, heard func() bool) (lacks []string, err error) {
-	if heard != nil && !heard() {
-		lacks = append(lacks, "the owner has not answered what you found. Tell them in the chat, in plain words, what you understood, what you found and what is still open, and end your reply there; send the study once they are satisfied")
-		if err := m.awaitOwner(nil); err != nil {
-			return nil, err
-		}
-	}
-	if open := strings.TrimSpace(studyParts(text, beginParts["study"].sections)[stillOpen]); heard != nil && open != "" && !saysNone(open) {
-		lacks = append(lacks, "it still asks the owner: "+open+"\nAsk that in the chat and end your reply there. In the study write None, with what they decided or left for later")
-	}
+// studyLacks says all that keeps a study from the owner, in one answer.
+func (m *model) studyLacks(text string) (lacks []string) {
 	kind, size := m.projectKind() != "", fileReadable(m.beginPath("size"))
 	if !kind {
 		lacks = append(lacks, "no project kind is recorded yet. Read the facts and record it with set_project_kind first; a study does not go out without one")
@@ -1570,7 +1488,7 @@ func (m *model) talkLacks(text string, heard func() bool) (lacks []string, err e
 			lacks = append(lacks, fault.Error())
 		}
 	}
-	return lacks, nil
+	return lacks
 }
 
 // shortParts are what the owner reads first on the card, in this order.

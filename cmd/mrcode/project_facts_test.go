@@ -162,7 +162,7 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 	if rule := m.beginRule(); !strings.Contains(rule, "go.mod") {
 		t.Fatalf("nothing to choose the kind from:\n%s", rule)
 	}
-	tools := m.proposeBeginTools(nil, func(string) {})
+	tools := m.proposeBeginTools(false, func(string) {})
 	var set agent.Tool
 	for _, tool := range tools {
 		if tool.Spec().Name == "set_project_kind" {
@@ -249,7 +249,7 @@ func TestMainRecordsKindAndOwnerCorrectsItOnTheCard(t *testing.T) {
 // A design never goes out without a kind, whatever path led to it.
 func TestDesignNeedsAKindOnEveryWayIn(t *testing.T) {
 	m, _ := workerModel(t, "")
-	tools := m.proposeBeginTools(nil, func(string) {})
+	tools := m.proposeBeginTools(false, func(string) {})
 	var design agent.Tool
 	for _, tool := range tools {
 		if tool.Spec().Name == "propose_design" {

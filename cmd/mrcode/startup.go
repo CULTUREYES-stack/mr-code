@@ -733,7 +733,7 @@ func run(args []string) error {
 				proposed, began, state = len(card.Tasks), card.Kind, "Plan not started"
 			}
 		})}
-		tools = append(tools, m.proposeBeginTools(nil, func(kind string) { began = kind })...)
+		tools = append(tools, m.proposeBeginTools(false, func(kind string) { began = kind })...)
 		var aside agreedAside
 		tools = append(tools, m.setAsideTool(func(agreed agreedAside) { aside = agreed }))
 		for _, spec := range m.reviewTools.Specs() {
@@ -908,9 +908,6 @@ func run(args []string) error {
 		}
 		select {
 		case answer := <-reply:
-			if answer != "" {
-				m.ownerPicks()
-			}
 			return answer, nil
 		case <-ctx.Done():
 			return "", ctx.Err()

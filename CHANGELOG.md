@@ -36,6 +36,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **One handover, one check.** The Coder reports once to Main, with a step of its own that ends its part, whichever model it is. Main reads the work, then its check runs once: a check that passes without the work is told there, and a finished task right before or after it is looked at again only when files changed. The whole is checked together at the end.
 - **Working alone is one path.** With no Coder, Main builds the plan himself, one task at a time. He hands nothing over and brings in no other model; before, he could hand a task to a second copy of himself. A check that just passed on the same files is not run again at the end.
 - **Finished work is not locked.** Once every check has passed, a command still runs: to read, to test, or to keep the app open for you. What it changes in the project is checked again.
+- **A study is no longer held back from you.** He was sent back to ask again when you had answered already. It now goes to its card, with anything still open first, and you decide there.
 - **What fits comes up when the work needs it.** A step on a file brings the skill made for such files (`paths` in its SKILL.md) and the rules of its folder. The app-design skill comes up on screens.
 - **A skill he opened stays with him** when a task begins and after a summary. Before, one opened while planning was gone when the building began.
 - A project without git keeps to its `.gitignore` too, so what an app saves while it runs is no change to the work.

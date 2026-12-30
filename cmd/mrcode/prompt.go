@@ -31,7 +31,6 @@ func (m *model) queueEnter(text string) tea.Cmd {
 		m.queued = append(m.queued, text)
 		return nil
 	}
-	m.ownerAnswers()
 	return m.sendMessage(text)
 }
 
@@ -50,7 +49,6 @@ func (m *model) sendQueued() tea.Cmd {
 				continue
 			}
 		}
-		m.ownerAnswers()
 		if cmd := m.sendMessage(next); cmd != nil {
 			return cmd
 		}

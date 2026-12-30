@@ -650,7 +650,7 @@ func TestTheStudysTalkGoesBothWays(t *testing.T) {
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.project.ApproveCommand = approveAll
 	saved := 0
-	reg, err := agent.NewToolRegistry(append(m.project.Tools(), m.proposeBeginTools(func() bool { return true }, func(string) { saved++ })...)...)
+	reg, err := agent.NewToolRegistry(append(m.project.Tools(), m.proposeBeginTools(true, func(string) { saved++ })...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

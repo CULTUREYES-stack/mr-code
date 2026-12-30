@@ -91,8 +91,8 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	if err := m.saveSession(nil); err != nil {
 		t.Fatal(err)
 	}
-	heard, sent := false, ""
-	begin := m.proposeBeginTools(func() bool { return heard }, func(kind string) { sent = kind })
+	sent := ""
+	begin := m.proposeBeginTools(true, func(kind string) { sent = kind })
 	study, design, plan := begin[0], begin[1], m.proposePlanTool(func(int) {})
 	refused := func(tool agent.Tool, args map[string]string, want string) {
 		t.Helper()
@@ -101,8 +101,6 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 		}
 	}
 	refused(plan, map[string]string{"plan": sampleDraft}, "no plan is chosen yet")
-	refused(study, map[string]string{"text": sampleStudy}, "has not answered what you found")
-	heard = true
 	refused(study, map[string]string{"text": strings.Replace(sampleStudy, "- **Versions today:** None, plain HTML.", "", 1)}, "Versions today")
 	// A finding with no source stops nothing: Main is told, once, and decides.
 	unsourced := map[string]string{"text": strings.Replace(sampleStudy, "None, plain HTML.", "React 18", 1)}
@@ -188,77 +186,22 @@ func TestNewWorkIsStudiedAndDesignedBeforeItIsPlanned(t *testing.T) {
 	}
 }
 
-// The talk comes first: a study waits until the owner answered after the change
-// was judged, holds no question for them, and says at once all it lacks.
-func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
+// A study goes to the owner's card whatever was said before it, what is still
+// open first. Only one that lacks a part is sent back.
+func TestAStudyGoesToTheOwnersCard(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.setProjectKind("app", "owner", "")
-	if err := m.saveSession(nil); err != nil {
-		t.Fatal(err)
-	}
-	study := m.proposeBeginTools(m.ownerHeard, func(string) {})[0]
-	send := func(text string) string {
-		t.Helper()
-		if got := callTool(t, study, map[string]string{"text": text}); got.IsError {
-			return got.Content
-		}
-		return ""
-	}
-	says := func(text string) { t.Helper(); m.busy = false; m.queueEnter(text) }
-	says("hi")
-	says("ok, go on")
 	judged(t, m)
+	study := m.proposeBeginTools(true, func(string) {})[0]
 	asks := strings.Replace(sampleStudy, "None: she likes the slow voice.", "- Which voice does she like?", 1)
-	first := send(strings.Replace(asks, "- **Versions today:** None, plain HTML.", "", 1))
-	for _, want := range []string{"has not answered what you found", "Which voice does she like?", "Versions today"} {
-		if !strings.Contains(first, want) {
-			t.Fatalf("the refusal leaves out %q:\n%s", want, first)
-		}
+	if got := callTool(t, study, map[string]string{"text": strings.Replace(asks, "- **Versions today:** None, plain HTML.", "", 1)}); !got.IsError || !strings.Contains(got.Content, "Versions today") || strings.Contains(got.Content, "Which voice") {
+		t.Fatalf("%+v", got)
 	}
-	m.runTurn(agent.NotePrefix + "go on")
-	m.runTurn("go on", "work")
-	m.runTurn(initBrief)
-	m.busy = true
-	m.queueEnter("and make it blue") // typed before he told what he found
-	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
-		t.Fatalf("a step of Mr. Code's own passed for the owner: %q", got)
+	if got := callTool(t, study, map[string]string{"text": asks}); got.IsError {
+		t.Fatalf("held back from the owner: %s", got.Content)
 	}
-	says("the slow one")
-	judged(t, m) // judging again asks for no second round
-	if got := send(asks); !strings.Contains(got, "Which voice") || strings.Contains(got, "has not answered") {
-		t.Fatalf("a question went out inside the study: %q", got)
-	}
-	was := m.sessionPath
-	m.sessionPath = filepath.Join(m.stateDir, "session-other.json")
-	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
-		t.Fatalf("an answer in one chat counted in another: %q", got)
-	}
-	says("yes, that one")
-	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"other/idea.txt"}, "unknown": []string{}, "can_undo": true, "undo": "delete it"}); got.IsError {
-		t.Fatal(got.Content)
-	}
-	if got := send(sampleStudy); !strings.Contains(got, "has not answered") {
-		t.Fatalf("the answer to one idea counted for another: %q", got)
-	}
-	says("yes, that one")
-	if got := send(sampleStudy); got != "" {
-		t.Fatalf("another chat never gets through: %s", got)
-	}
-	m.sessionPath = was
-	card, _ := m.waitingDraft()
-	m.specCard, m.draftReady, m.busy = &card, true, false
-	m.approvePlanCard(false)
-	if m.ownerHeard() {
-		t.Fatal("the next study needs no talk of its own")
-	}
-	// Picked on his question before the change was judged: asked once is enough.
-	m.ownerPicks()
-	judged(t, m)
-	if !m.ownerHeard() {
-		t.Fatal("the owner's pick did not count, and he asks again")
-	}
-	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"other/idea.txt"}, "unknown": []string{}, "can_undo": true, "undo": "delete it"}); got.IsError || m.ownerHeard() {
-		t.Fatalf("the pick for one idea counted for another: %s", got.Content)
+	if card, waits := m.waitingDraft(); !waits || card.Kind != "study" || !strings.Contains(string(card.blueprint), "Which voice does she like?") {
+		t.Fatalf("%+v", card)
 	}
 }
 
@@ -315,7 +258,7 @@ func TestAChangedIdeaGoesBackToTheStudy(t *testing.T) {
 	if err := writeState(m.beginPath("design.md"), []byte(strings.Replace(sampleDesign, "S2", "S9", -1)), false); err != nil {
 		t.Fatal(err)
 	}
-	begin := m.proposeBeginTools(nil, func(string) {})
+	begin := m.proposeBeginTools(false, func(string) {})
 	plan := m.proposePlanTool(func(int) {})
 	revised := map[string]string{"plan": strings.Replace(fullPlan(twoTasks), "the second note", "a spoken note", 1), "why": "She speaks and does not type."}
 	if _, _, _, open := m.openPlan(); !open || m.beginStage() != "" {
@@ -373,7 +316,7 @@ func TestTheOwnerCanSetAsideWhatWaitsBesideAnOpenPlan(t *testing.T) {
 			if got := callTool(t, m.proposePlanTool(func(int) {}), revised); got.IsError {
 				t.Fatal(got.Content)
 			}
-		} else if got := callTool(t, m.proposeBeginTools(nil, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+		} else if got := callTool(t, m.proposeBeginTools(false, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
 			t.Fatal(got.Content)
 		}
 		card, waiting := m.waitingDraft()
@@ -412,7 +355,7 @@ func TestApprovingAStudyLeavesTheOpenPlanAlone(t *testing.T) {
 		{{ToolCalls: []provider.ToolCall{{ID: "go", Name: "start_work", Arguments: []byte(`{}`)}}}},
 		{{TextDelta: "Which tablet does she have?"}},
 	}}}
-	if got := callTool(t, m.proposeBeginTools(nil, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
+	if got := callTool(t, m.proposeBeginTools(false, func(string) {})[0], map[string]string{"text": sampleStudy}); got.IsError {
 		t.Fatal(got.Content)
 	}
 	card, _ := m.waitingDraft()

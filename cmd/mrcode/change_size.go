@@ -385,7 +385,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
 			}
 			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
-			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
+			if err := m.keepJudged(judged); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
 			near := ""

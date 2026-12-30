@@ -184,7 +184,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		draftWaiting := m.draftWaits()
 		proposed, began := 0, ""
 		if canPropose {
-			offered := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool(), m.keepNoteTool())
+			offered := append(m.proposeBeginTools(true, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool(), m.keepNoteTool())
 			if m.reviewTools != nil {
 				for _, one := range m.reviewTools.Specs() {
 					tool := m.reviewTools.Lookup(one.Name)
@@ -697,7 +697,7 @@ func (m *model) workToolset() []agent.Tool {
 	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(), m.generalRuleTool()}
 	if m.beginText("design.md") != "" || m.beginText("design.kept.md") != "" {
 		// A decision the work shows wrong goes back to the design.
-		tools = append(tools, m.proposeBeginTools(nil, func(string) {})[1])
+		tools = append(tools, m.proposeBeginTools(false, func(string) {})[1])
 	}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)
