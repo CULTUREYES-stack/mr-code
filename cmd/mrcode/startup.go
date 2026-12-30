@@ -909,7 +909,7 @@ func run(args []string) error {
 		select {
 		case answer := <-reply:
 			if answer != "" {
-				m.ownerAnswers()
+				m.ownerPicks()
 			}
 			return answer, nil
 		case <-ctx.Done():

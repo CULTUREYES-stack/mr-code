@@ -251,6 +251,15 @@ func TestTheStudyIsWrittenAfterTheTalk(t *testing.T) {
 	if m.ownerHeard() {
 		t.Fatal("the next study needs no talk of its own")
 	}
+	// Picked on his question before the change was judged: asked once is enough.
+	m.ownerPicks()
+	judged(t, m)
+	if !m.ownerHeard() {
+		t.Fatal("the owner's pick did not count, and he asks again")
+	}
+	if got := callTool(t, m.judgeChangeTool(), map[string]any{"files": []string{"other/idea.txt"}, "unknown": []string{}, "can_undo": true, "undo": "delete it"}); got.IsError || m.ownerHeard() {
+		t.Fatalf("the pick for one idea counted for another: %s", got.Content)
+	}
 }
 
 // The card opens with the few lines the owner reads, anything open first, on

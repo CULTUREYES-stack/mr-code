@@ -1532,6 +1532,14 @@ func (m *model) ownerAnswers() {
 	}
 }
 
+// ownerPicks notes the owner's answer to a question he asked them. It counts
+// for the change it is about, also when that is judged only after it.
+func (m *model) ownerPicks() {
+	if err := m.keepTalk(talk{Chat: filepath.Base(m.sessionPath), Heard: true}); err != nil {
+		logEvent("study", "cannot keep that the owner answered", err)
+	}
+}
+
 // ownerHeard reports whether they did.
 func (m *model) ownerHeard() bool {
 	t := m.talk()
