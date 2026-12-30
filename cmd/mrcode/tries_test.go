@@ -150,6 +150,43 @@ func TestWhatATryLeftBehindCanBePutBack(t *testing.T) {
 	}
 }
 
+// asksAfter runs something before one of the replies.
+type asksAfter struct {
+	*scriptProvider
+	at  int
+	run func()
+}
+
+func (p *asksAfter) Stream(ctx context.Context, r provider.Request) (provider.Stream, error) {
+	if p.i == p.at {
+		p.run()
+	}
+	return p.scriptProvider.Stream(ctx, r)
+}
+
+// A file changed by someone else while the report is written: tried again on
+// the new files, the final proof runs again too, and the plan closes.
+func TestAFileChangedDuringTheReportIsProvenAgain(t *testing.T) {
+	m, root, _ := noteDone(t)
+	held, report := tryCall("The word is missing.", "git grep --no-index -q corrected a.txt"), says("It is finished.")
+	registry, err := agent.NewToolRegistry(m.workToolset()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &asksAfter{&scriptProvider{responses: [][]provider.Event{held, report, held, report, report, report}}, 1, func() { putFile(t, root, "a.txt", "corrected by another\n") }}
+	work := agent.Agent{Provider: p, Model: "main", Tools: registry}
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.drivePlan(&work, j.Spec)
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", func(agent.JudgeEvent) {})
+	m.finishPlan(context.Background(), j, &turn, &err)
+	if !j.board.Closed {
+		t.Fatalf("it stayed open after %d replies: %v", p.i, err)
+	}
+}
+
 // An advisor that paused, said nothing, failed or opened no file has not read
 // the finished work: with none that did, the plan stays open and says why.
 func TestThePlanStaysOpenUntilAnAdvisorReadIt(t *testing.T) {

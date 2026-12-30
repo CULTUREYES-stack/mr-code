@@ -156,6 +156,7 @@ func forgetLogin(address, account string) error {
 	}
 	dropSecret(dir)
 	_ = os.Remove(filepath.Join(dir, "provider.dpapi"))
+	_ = os.Remove(filepath.Join(dir, "renew.lock"))
 	err := os.Remove(filepath.Join(dir, "remembered-provider"))
 	_ = os.Remove(dir) // the main one stays while it names other accounts
 	return err
