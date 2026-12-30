@@ -42,6 +42,9 @@ func (p *Project) projectFiles(ctx context.Context, under string) ([]string, err
 			return nil, err
 		}
 	}
+	if p.elsewhere {
+		files = slices.DeleteFunc(files, secretsUnder(p.Root))
+	}
 	return p.withoutChats(p.withoutIgnored(p.withoutOwnState(files))), nil
 }
 

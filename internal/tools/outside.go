@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
@@ -78,7 +79,7 @@ func (p *Project) otherFolder(name string) (*Project, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	other.Launch = LaunchFolder(other.Root)
+	other.Launch, other.elsewhere = LaunchFolder(other.Root), true
 	rel, err := filepath.Rel(other.Root, path)
 	return other, rel, err
 }
@@ -120,6 +121,26 @@ func secretPlace(path string) bool {
 		}
 	}
 	return false
+}
+
+// secretsUnder reports, for names under root, those in a place that holds keys
+// and logins.
+func secretsUnder(root string) func(name string) bool {
+	low := strings.ToLower(root)
+	var places []string
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, place := range secretPaths(home) {
+			if place = strings.ToLower(place); within(low, place) {
+				places = append(places, place)
+			}
+		}
+	}
+	state := strings.ToLower(resolvedPath(mrcodeState()))
+	ours := state != "" && (within(low, state) || within(state, low))
+	return func(name string) bool {
+		full := filepath.Join(low, strings.ToLower(filepath.FromSlash(name)))
+		return ours && savedKeys(full) || slices.ContainsFunc(places, func(place string) bool { return within(place, full) })
+	}
 }
 
 // readOther asks the owner before a read leaves the open project. It returns

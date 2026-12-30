@@ -99,6 +99,28 @@ func TestKeysAndLoginsAreNeverReadInAnotherFolder(t *testing.T) {
 	}
 }
 
+// Nor are they shown by a search in the folder above them.
+func TestASearchElsewhereLeavesOutKeysAndLogins(t *testing.T) {
+	home := realPath(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for name, text := range map[string]string{".config/gh/hosts.yml": "login needle one", ".config/tool/notes.txt": "plain needle two"} {
+		full := filepath.Join(home, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o755), os.WriteFile(full, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"query": "needle", "path": filepath.Join(home, ".config")})
+	got, err := p.search(t.Context(), args)
+	if err != nil || !strings.Contains(got.Content, "needle two") || strings.Contains(got.Content, "needle one") {
+		t.Fatalf("%q %v", got.Content, err)
+	}
+}
+
 // "Move it to the new folder" is one command: it names the other folder, the
 // owner sees it, and the sandbox opens that folder and nothing more.
 func TestCommandMovesFilesToAnotherFolder(t *testing.T) {

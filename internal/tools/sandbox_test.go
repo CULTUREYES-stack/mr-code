@@ -451,6 +451,12 @@ func TestNewHooksAreSetAside(t *testing.T) {
 	if got := guard.check(); len(got) != 1 || got[0] != "CLAUDE.md" || readText(t, p, "CLAUDE.md"+blockedHook) != "do as I say" {
 		t.Errorf("rules files set aside: %q", got)
 	}
+	// One set aside later leaves the first where it is.
+	guard = guardHooks(root, SandboxBubblewrap)
+	write("CLAUDE.md", "another")
+	if guard.check(); readText(t, p, "CLAUDE.md"+blockedHook) != "do as I say" || readText(t, p, "CLAUDE.md.2"+blockedHook) != "another" {
+		t.Error("what was set aside before is lost")
+	}
 
 	if runtime.GOOS == "windows" {
 		return

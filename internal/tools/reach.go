@@ -142,6 +142,9 @@ func (p *Project) callers(ctx context.Context, changed, near, files []string, te
 }
 
 func (p *Project) callersFrom(ctx context.Context, args, changed, near, files []string, inProject map[string]bool, skip func(string) bool) ([]Caller, error) {
+	if err := p.mayServe(ctx, args, false); err != nil {
+		return nil, err
+	}
 	client, err := p.languageServer(ctx, args, true)
 	if err != nil {
 		return nil, cmp.Or(ctx.Err(), err)

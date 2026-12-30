@@ -218,6 +218,43 @@ func TestAnEditBringsBackTheErrorsFound(t *testing.T) {
 	}
 }
 
+// A language server runs the project's code: with no sandbox it needs the
+// owner's yes, once, and a look nobody asked for never asks.
+func TestAServerWithNoSandboxNeedsAYes(t *testing.T) {
+	t.Setenv("MRCODE_SANDBOX", "off")
+	asked, yes := 0, false
+	project := func() *Project {
+		p, err := NewProject(t.TempDir(), func(_ context.Context, action, detail string) (bool, error) {
+			asked++
+			if action != "run command" || !strings.Contains(detail, "Command: some-server --stdio") {
+				t.Errorf("%s: %s", action, detail)
+			}
+			return yes, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	server := []string{"some-server", "--stdio"}
+	p := project()
+	if p.mayServe(t.Context(), server, false) == nil || asked != 0 {
+		t.Fatalf("started unasked, asked %d", asked)
+	}
+	if p.mayServe(t.Context(), server, true) == nil || p.mayServe(t.Context(), server, true) == nil || asked != 1 {
+		t.Fatalf("a no does not hold, asked %d", asked)
+	}
+	yes, p = true, project()
+	if p.mayServe(t.Context(), server, true) != nil || p.mayServe(t.Context(), server, false) != nil || asked != 2 {
+		t.Fatalf("a yes does not hold, asked %d", asked)
+	}
+	p = project()
+	p.Trusted = func() bool { return true }
+	if p.mayServe(t.Context(), server, false) != nil || asked != 2 {
+		t.Fatal("trusted was asked")
+	}
+}
+
 // A server that cannot start is not started again by every edit.
 func TestAServerThatCannotStartIsLeftAlone(t *testing.T) {
 	defer func(found func(string) ([]string, string, bool)) { lspServerFor = found }(lspServerFor)

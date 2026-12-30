@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -354,6 +355,9 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 	if err != nil {
 		return "", err
 	}
+	if err := p.mayServe(ctx, args, true); err != nil {
+		return "", err
+	}
 	ctx, cancel := lspTime(ctx)
 	defer cancel()
 	client, err := p.languageServer(ctx, args, true)
@@ -397,6 +401,32 @@ func (p *Project) lspNavigate(ctx context.Context, path, kind string, line, colu
 		out = append(out, fmt.Sprintf("%s:%d:%d", p.locationFile(loc), loc.Range.Start.Line+1, loc.Range.Start.Character+1))
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// mayServe reports whether a language server may start. It runs the project's
+// own code, so where no sandbox holds it, it needs the yes a command needs.
+// ask is false for a look nobody asked for: that one goes on without it.
+func (p *Project) mayServe(ctx context.Context, args []string, ask bool) error {
+	if p.opened() || sandboxHere("") != SandboxNone {
+		return nil
+	}
+	program := filepath.Base(args[0])
+	yes, asked := p.servers.Load(args[0])
+	if !asked {
+		if !ask || p.ApproveCommand == nil {
+			return errors.New(program + " runs the project's code, no sandbox is here to hold it, and the owner was not asked yet")
+		}
+		ok, err := p.ApproveCommand(ctx, "run command", fmt.Sprintf("Working directory: %s\nNetwork: open (no sandbox on this system)\nCommand: %s", p.Root, strings.Join(append([]string{program}, args[1:]...), " ")))
+		if err != nil {
+			return err
+		}
+		p.servers.Store(args[0], ok)
+		yes = ok
+	}
+	if yes != true {
+		return errors.New("the owner said no to " + program)
+	}
+	return nil
 }
 
 // languageServer is the running server for this project, started when wait

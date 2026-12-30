@@ -27,9 +27,11 @@ func decodeModels(data []byte) ([]Model, error) {
 	}
 	// A provider that names each model's kind (Together) lists base, image,
 	// embedding and other models that cannot chat: only chat models are kept.
+	// Where no kind is called chat, language is the one that chats (Vercel).
+	named := slices.ContainsFunc(list.Data, func(m Model) bool { return m.Type == "chat" })
 	chat := list.Data[:0]
 	for _, entry := range list.Data {
-		if !notChat[entry.Type] {
+		if !notChat[entry.Type] || entry.Type == "language" && !named {
 			chat = append(chat, entry)
 		}
 	}

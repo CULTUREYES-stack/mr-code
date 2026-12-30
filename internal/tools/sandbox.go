@@ -93,6 +93,10 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	// the shell files where keys are often exported.
 	".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
 	".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".config/fish/config.fish", ".config/fish/conf.d",
+	// The same on Windows.
+	"_netrc", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gcloud", "AppData/Local/github-copilot", "AppData/Local/1Password",
+	"AppData/Local/Google/Chrome/User Data", "AppData/Local/Microsoft/Edge/User Data", "AppData/Local/BraveSoftware", "AppData/Local/Chromium/User Data", "AppData/Roaming/Mozilla/Firefox",
+	"AppData/Roaming/Microsoft/Credentials", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Protect", "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
 	// The connected servers, and the phone link with its way in.
 	".mrcode/mcp.json", ".agent-phone"}, browserPlace()...)
 
@@ -449,13 +453,23 @@ func hookText(folder *os.Root, rel string) string {
 	return fmt.Sprintf("%v %x", info.Mode(), sha256.Sum256(data))
 }
 
+// freeAside is the first free name with the ending blockedHook, so nothing set
+// aside before is lost.
+func freeAside(name string, taken func(string) bool) string {
+	free := name + blockedHook
+	for i := 2; taken(free); i++ {
+		free = fmt.Sprintf("%s.%d%s", name, i, blockedHook)
+	}
+	return free
+}
+
 // check sets aside each hook the command added or changed and names them.
 func (g hookGuard) check() (blocked []string) {
 	g.each(func(folder *os.Root, rel string) {
 		if text, known := g.before[rel]; known && text == hookText(folder, rel) {
 			return
 		}
-		if err := folder.Rename(rel, rel+blockedHook); err != nil {
+		if err := folder.Rename(rel, freeAside(rel, func(name string) bool { _, err := folder.Lstat(name); return err == nil })); err != nil {
 			blocked = append(blocked, filepath.ToSlash(rel)+" (still there: "+err.Error()+")")
 			return
 		}
@@ -469,7 +483,7 @@ func (g hookGuard) check() (blocked []string) {
 		if _, own := ownWrites.Load(realPath(full)); own || g.rules[rel] {
 			continue
 		}
-		if err := os.Rename(full, full+blockedHook); err != nil {
+		if err := os.Rename(full, freeAside(full, func(name string) bool { _, err := os.Lstat(name); return err == nil })); err != nil {
 			rel += " (still there: " + err.Error() + ")"
 		}
 		blocked = append(blocked, filepath.ToSlash(rel))

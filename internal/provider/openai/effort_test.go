@@ -77,6 +77,9 @@ func TestOnlyChatModelsAndWhoThinks(t *testing.T) {
 	if strings.Join(ids, ",") != "a,d,e" {
 		t.Fatalf("kept %v", ids)
 	}
+	if list, err = decodeModels([]byte(`[{"id":"a","type":"language"},{"id":"b","type":"embedding"}]`)); err != nil || len(list) != 1 || list[0].ID != "a" {
+		t.Fatalf("kept %v, %v", list, err)
+	}
 	models, err := decodeModels([]byte(`[{"id":"own","reasoning":{"supported_efforts":["max","high","low","none"],"default_effort":"max"}},{"id":"all","reasoning":{"supported_efforts":null}},{"id":"fixed","reasoning":{"mandatory":true}},{"id":"plain","supported_parameters":["tools"]},{"id":"silent"}]`))
 	if err != nil {
 		t.Fatal(err)

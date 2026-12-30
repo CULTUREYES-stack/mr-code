@@ -935,11 +935,12 @@ func (p *Project) readLibrary(ctx context.Context, place string, parts []string,
 		return "\nIts copy could not be read.", nil
 	}
 	ours := within(realPath(p.Root), place) || within(p.Root, place)
+	private := secretsUnder(place)
 	collect := func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
 			return fs.SkipDir
 		}
-		if name != "." && (isSecret(name) || other.linksToPrivate(name) || ours && p.hides(filepath.Join(place, name))) {
+		if name != "." && (isSecret(name) || private(name) || other.linksToPrivate(name) || ours && p.hides(filepath.Join(place, name))) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}

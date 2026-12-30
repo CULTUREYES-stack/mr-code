@@ -35,6 +35,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
 - A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
 - An advisor who does not answer about a study, a design or a plan holds nobody: Main can end the wait and go on with what the others said. The card names who did not read it.
+- A search in another folder never shows lines from the places that hold keys and logins, and those places are known on Windows too.
+- Where there is no sandbox (Windows, or Linux without bubblewrap), a language server runs the project's own code, so it starts only after the yes a command needs, or when you turned on errors after edits.
+- A file set aside after a command never replaces one set aside before.
+- Providers that call their chat models "language" show them in the list.
 - In a code editor, a push or a deletion is always written in the chat for you to answer. The editor cannot approve it by itself.
 - A command that ended well is no longer called failed because a program it started is still running.
 - On Windows without Developer Mode, a check in a copy has the packages the project needs.

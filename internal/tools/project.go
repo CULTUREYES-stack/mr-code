@@ -86,6 +86,11 @@ type Project struct {
 	// Launch is set when Mr. Code was started in the home folder and no project
 	// is open yet. Nothing is written, fingerprinted or searched across it.
 	Launch bool
+	// elsewhere is set for a folder outside the open project.
+	elsewhere bool
+	// servers are the language servers the owner said yes or no to, where no
+	// sandbox holds them.
+	servers sync.Map
 	// HideBrowser keeps Mr. Code's own browser without a window: no one is there.
 	HideBrowser bool
 	// ShowOwner opens a page in the owner's own browser.
