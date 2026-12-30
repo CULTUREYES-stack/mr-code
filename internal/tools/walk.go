@@ -22,7 +22,8 @@ import (
 )
 
 // projectFiles lists the project's own files for every tool: Git's tracked and
-// not ignored files, or without Git a walk that skips generated folders.
+// not ignored files, or without Git a walk that skips generated folders and
+// what .gitignore names.
 // Protected files are listed by name; callers decide whether to open them.
 // Paths are relative, slashed and sorted. under limits it to one folder.
 func (p *Project) projectFiles(ctx context.Context, under string) ([]string, error) {
@@ -40,6 +41,12 @@ func (p *Project) projectFiles(ctx context.Context, under string) ([]string, err
 		var err error
 		if files, err = p.walkFiles(ctx, under); err != nil {
 			return nil, err
+		}
+		// shortcut: only the .gitignore at the top is read; one in a folder
+		// counts once the project uses Git.
+		rules := rulesIn(filepath.Join(p.Root, ".gitignore"))
+		if kept := slices.DeleteFunc(slices.Clone(files), func(name string) bool { return ignoredBy(rules, name) }); len(kept) > 0 {
+			files = kept
 		}
 	}
 	if p.elsewhere {

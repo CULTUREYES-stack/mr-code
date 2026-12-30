@@ -1488,7 +1488,7 @@ func TestAChangeDuringTheReportRunsTheFinalProofAgain(t *testing.T) {
 	m.drivePlan(&work, j.Spec)
 	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
 	summary, _ := m.finishPlan(context.Background(), j, &turn, &err)
-	if err != nil || !strings.Contains(summary, "1/1 proven · closed") || !strings.Contains(told, "it runs again now") {
+	if err != nil || !strings.Contains(summary, "1/1 proven · closed") || strings.Contains(told, "Take this step again") {
 		t.Fatalf("the work stopped between two steps: %q %v\n%s", summary, err, tail(told, 1500))
 	}
 }

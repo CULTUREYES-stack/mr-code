@@ -259,10 +259,13 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if err := m.dataHeld(ctx, plan, false); err != nil {
 			return err
 		}
-		if (!board.Pending || task.ID == "") && startsApp(call) {
+		// With no task open a command still runs: to read, to test, to keep the
+		// app open. What it changes, the final proof sees.
+		if (!board.Pending || task.ID == "") && call.Name != "write_file" && call.Name != "edit_file" {
+			m.mending = m.mending || board.Pending // files changed: the proof runs again after it
 			return nil
 		}
-		if !board.Pending && (call.Name == "write_file" || call.Name == "edit_file") {
+		if !board.Pending {
 			var a struct{ Path string }
 			_ = json.Unmarshal(call.Arguments, &a)
 			if opened, err := m.openForRepair(ctx, plan, "", filepath.ToSlash(filepath.Clean(m.project.ProjectPath(a.Path)))); err != nil {

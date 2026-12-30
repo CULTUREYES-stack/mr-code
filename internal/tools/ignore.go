@@ -24,8 +24,10 @@ type ignoreRule struct {
 }
 
 // ignoreRules reads the project's .mrcodeignore.
-func ignoreRules(root string) []ignoreRule {
-	data, err := os.ReadFile(filepath.Join(root, IgnoreFile))
+func ignoreRules(root string) []ignoreRule { return rulesIn(filepath.Join(root, IgnoreFile)) }
+
+func rulesIn(file string) []ignoreRule {
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil
 	}
