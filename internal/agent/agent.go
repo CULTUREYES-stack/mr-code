@@ -395,9 +395,12 @@ type Agent struct {
 	Ready       func(ctx context.Context) (report string, moved bool, err error)
 	ToolContext func(context.Context, provider.ToolCall) context.Context
 	// About names the tasks a note that came in is about.
-	About         func(note string) []string
-	BeforeTool    func(context.Context, provider.ToolCall) error
-	AfterTool     func(context.Context, provider.ToolCall, *ToolResult) error
+	About      func(note string) []string
+	BeforeTool func(context.Context, provider.ToolCall) error
+	AfterTool  func(context.Context, provider.ToolCall, *ToolResult) error
+	// Fits is what the program has for a file a step was on: a skill for such
+	// files, its folder's rules. said reports words the model still has.
+	Fits          func(path string, said func(string) bool) []string
 	CheckResponse func(string) error
 	OnToolCall    func(provider.ToolCall)
 	OnToolResult  func(provider.ToolCall, ToolResult, error)
@@ -496,12 +499,7 @@ type streamResult struct {
 func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, instructions string, budgetBytes int, board string) (streamResult, error) {
 	res := streamResult{}
 	var request []provider.Message
-	// What came before the newest summary is in the summary.
-	messages = stillTrue(a.withHere(messages), a.earlier)
-	messages = messages[lastSummary(messages):]
-	if a.Part != nil {
-		messages = onlyThisPart(messages)
-	}
+	messages = a.sentOf(messages)
 	if budgetBytes > 0 {
 		budget := max(1, a.room(budgetBytes)-len(instructions))
 		size, start := 0, len(messages)
@@ -1070,7 +1068,7 @@ func (a *Agent) summarize(ctx context.Context, messages []provider.Message) []pr
 	whole := a.room(a.ContextBytes)
 	// Copies that are no longer sent do not count.
 	sent := stillTrue(messages, a.earlier)
-	conversation := requestBytes(sent[lastSummary(sent):])
+	conversation := requestBytes(a.withOpened(messages, sent[lastSummary(sent):]))
 	if len(a.Instructions)+conversation <= whole/10*9 || conversation < whole/2 {
 		return nil
 	}
@@ -1872,6 +1870,10 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 			// Every result of the round comes first; providers take no
 			// picture inside one.
 			messages = append(messages, provider.Message{Role: "user", Note: true, Images: pictures, Content: NotePrefix + "The pictures the step above brought back. Look at them as the person who will use it."})
+			err = save(messages)
+		}
+		if fits := a.fitsNow(messages, assistantCalls); err == nil && fits != "" {
+			messages = append(messages, provider.Message{Role: "user", Note: true, Content: NotePrefix + fits})
 			err = save(messages)
 		}
 		if err != nil {

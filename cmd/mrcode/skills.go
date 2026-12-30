@@ -207,10 +207,13 @@ var skillAboutKept sync.Map
 type aboutKept struct {
 	changed time.Time
 	text    string
+	paths   []string
 }
 
 // skillAbout is the description in a SKILL.md's front matter.
-func skillAbout(location skillLocation) string {
+func skillAbout(location skillLocation) string { return aboutSkill(location).text }
+
+func aboutSkill(location skillLocation) aboutKept {
 	path, changed := filepath.Join(location.root.Name(), location.path), location.changed
 	if changed.IsZero() {
 		if info, err := location.root.Stat(location.path); err == nil {
@@ -218,29 +221,114 @@ func skillAbout(location skillLocation) string {
 		}
 	}
 	if kept, ok := skillAboutKept.Load(path); ok && kept.(aboutKept).changed.Equal(changed) {
-		return kept.(aboutKept).text
+		return kept.(aboutKept)
 	}
 	file, err := location.root.Open(location.path)
 	if err != nil {
-		return ""
+		return aboutKept{}
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, 8<<10))
 	if err != nil {
-		return ""
+		return aboutKept{}
 	}
-	text := clipRunes(descriptionIn(string(data)), 1024)
-	skillAboutKept.Store(path, aboutKept{changed, text})
-	return text
+	about := aboutKept{changed, clipRunes(descriptionIn(string(data)), 1024), pathsIn(string(data))}
+	skillAboutKept.Store(path, about)
+	return about
 }
 
-func descriptionIn(body string) string {
+// frontMatter is the part of a SKILL.md between its --- marks, or all of it.
+func frontMatter(body string) []string {
 	lines := strings.Split(body, "\n")
 	if strings.TrimSpace(lines[0]) == "---" {
 		if end := slices.IndexFunc(lines[1:], func(line string) bool { return strings.TrimSpace(line) == "---" }); end >= 0 {
 			lines = lines[:end+1]
 		}
 	}
+	return lines
+}
+
+// pathsIn are the files a skill says it is for: paths, on one line or as a list.
+func pathsIn(body string) []string {
+	if !strings.HasPrefix(body, "---") {
+		return nil
+	}
+	lines := frontMatter(body)
+	at := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "paths:") })
+	if at < 0 {
+		return nil
+	}
+	said := strings.Trim(strings.TrimSpace(strings.TrimPrefix(lines[at], "paths:")), "[]")
+	for _, line := range lines[at+1:] {
+		item, ok := strings.CutPrefix(strings.TrimSpace(line), "- ")
+		if !ok {
+			break
+		}
+		said += "," + item
+	}
+	var out []string
+	depth, from := 0, 0
+	for i, r := range said + "," {
+		switch {
+		case r == '{':
+			depth++
+		case r == '}':
+			depth--
+		case r == ',' && depth <= 0:
+			if one := strings.Trim(strings.TrimSpace(said[from:i]), "\"'"); one != "" {
+				out = append(out, one)
+			}
+			from = i + 1
+		}
+	}
+	return out
+}
+
+// fits tells what is here for a file a step was on, once while the model has
+// it: the skills for such files, and the rules of the folders it is in.
+func (m *model) fits() func(string, func(string) bool) []string {
+	if m.launch || m.root == "" || m.project == nil {
+		return nil
+	}
+	type forFiles struct {
+		name  string
+		paths []string
+	}
+	skills := sync.OnceValue(func() (out []forFiles) {
+		found, done, err := m.findSkills()
+		defer done()
+		if err != nil {
+			return nil
+		}
+		for name, location := range found {
+			if strings.HasPrefix(location.source, "project") && !m.projectTrusted {
+				continue
+			}
+			if paths := aboutSkill(location).paths; len(paths) > 0 {
+				out = append(out, forFiles{name, paths})
+			}
+		}
+		slices.SortFunc(out, func(a, b forFiles) int { return strings.Compare(a.name, b.name) })
+		return out
+	})
+	return func(path string, said func(string) bool) []string {
+		rel := filepath.ToSlash(filepath.Clean(m.project.ProjectPath(path)))
+		if !filepath.IsLocal(rel) || m.project.Outside(path) {
+			return nil
+		}
+		var out []string
+		for _, s := range skills() {
+			line := "The skill " + s.name + " is for files like "
+			if tools.FitsPath(s.paths, rel) && !said(line) && !said("Skill "+s.name+" (") {
+				out = append(out, line+rel+": use_skill.")
+			}
+		}
+		return append(out, m.folderRules(rel, said)...)
+	}
+}
+
+func descriptionIn(body string) string {
+	lines := frontMatter(body)
 	for i, line := range lines {
 		value, ok := strings.CutPrefix(strings.TrimSpace(line), "description:")
 		if !ok {

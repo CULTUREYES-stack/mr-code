@@ -121,6 +121,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		work := *m.agent
 		work.Images = m.imagesIn(text)
 		work.SessionID = m.conversationID
+		work.Fits = m.fits()
 		if act == "helper" && len(action) > 1 {
 			work.Model = action[1]
 		}

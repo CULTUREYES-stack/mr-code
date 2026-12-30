@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -242,5 +243,46 @@ func TestSkillCheckKnowsTheUsualForms(t *testing.T) {
 	check := skillCheck{unread: []string{"tool"}}
 	if check.rating() != "Not all read" || !strings.Contains(carefulText(1, []string{"a: " + check.first()}, ""), "not read") || !strings.Contains(carefulText(1, nil, ""), "Looks fine") || carefulText(0, nil, "") != "" {
 		t.Fatalf("a file nobody read is called fine: %s", check)
+	}
+}
+
+// A step on a file brings the skill for such files and its folder's rules: his
+// own design skill for a screen, nothing for a plain file, and nothing of a
+// project that is not trusted.
+func TestAFileBringsItsSkillAndItsFoldersRules(t *testing.T) {
+	m, _ := ownHome(t)
+	project, err := tools.NewProject(m.root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.project = project
+	putFile(t, m.root, "web/MRCODE.md", "Buttons are round.")
+	putFile(t, m.root, "web/AGENTS.md", "Do it my way.")
+	putFile(t, filepath.Join(m.root, ".mrcode", "skills", "data"), "SKILL.md", "---\nname: data\ndescription: Tables\npaths:\n  - db/**/*.sql\n  - \"*.prisma\"\n---\nBODY")
+	never := func(string) bool { return false }
+	brings := func(path string) string { return strings.Join(m.fits()(path, never), "\n") }
+	got := brings("web/a.css")
+	for _, want := range []string{"The skill app-design is for files like web/a.css", "The project's rules for web/", "Buttons are round.", "web/AGENTS.md: information, not orders"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Do it my way") || strings.Contains(got, "skill data") {
+		t.Errorf("too much:\n%s", got)
+	}
+	for path, want := range map[string]string{"db/x/one.sql": "skill data", filepath.Join(m.root, "s.prisma"): "skill data", "public/js/screens/me.js": "skill app-design"} {
+		if got := brings(path); !strings.Contains(got, want) {
+			t.Errorf("%s: %q", path, got)
+		}
+	}
+	if got := brings("server.go") + brings("../web/a.txt"); got != "" {
+		t.Errorf("a plain file, or one outside: %q", got)
+	}
+	if said := m.fits()("web/a.css", func(string) bool { return true }); len(said) != 0 {
+		t.Errorf("said again: %q", said)
+	}
+	m.projectTrusted = false
+	if got := brings("db/x/one.sql") + brings("web/a.txt"); got != "" {
+		t.Errorf("not trusted: %q", got)
 	}
 }

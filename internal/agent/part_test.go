@@ -311,3 +311,52 @@ func TestAFileReadAgainIsSentOnce(t *testing.T) {
 		t.Error("the saved chat was changed")
 	}
 }
+
+// A skill opened before the task, or before a summary, is still sent, once, and
+// what fits a file is said once while the model has it.
+func TestOpenedSkillsStayAndWhatFitsIsSaidOnce(t *testing.T) {
+	call := func(id, name, args string) provider.Message {
+		return provider.Message{Role: "assistant", ToolCalls: []provider.ToolCall{{ID: id, Name: name, Arguments: json.RawMessage(args)}}}
+	}
+	history := []provider.Message{
+		{Role: "user", Content: "Build it."},
+		{Role: "user", Note: true, Part: "plan", Content: NotePrefix + "planning"},
+		call("1", "use_skill", `{"name":"look"}`),
+		{Role: "tool", ToolCallID: "1", Content: "Skill look (device)\nQUIET COLORS"},
+		call("2", "use_skill", `{"search":"look"}`),
+		{Role: "tool", ToolCallID: "2", Content: "FOUND ONLY"},
+	}
+	count := func(messages []provider.Message, words string) (n int) {
+		for _, m := range messages {
+			n += strings.Count(m.Content, words)
+		}
+		return n
+	}
+	a := &Agent{Part: func() string { return "" }}
+	task := append(slices.Clone(history), provider.Message{Role: "user", Note: true, Part: "1", Content: NotePrefix + "task 1"})
+	summed := append(slices.Clone(history), provider.Message{Role: "user", Note: true, Summary: true, Content: NotePrefix + "Summary"})
+	for name, messages := range map[string][]provider.Message{"before it": history, "in a task": task, "after a summary": summed} {
+		sent := a.sentOf(messages)
+		if count(sent, "QUIET COLORS") != 1 || name != "before it" && count(sent, "FOUND ONLY") != 0 {
+			t.Errorf("%s: %+v", name, sent)
+		}
+	}
+	again := append(slices.Clone(task), call("3", "use_skill", `{"name":"look"}`), provider.Message{Role: "tool", ToolCallID: "3", Content: "Skill look (device)\nQUIET COLORS"})
+	if n := count(a.sentOf(again), "QUIET COLORS"); n != 1 {
+		t.Errorf("opened again, sent %d times", n)
+	}
+	a.Fits = func(path string, said func(string) bool) []string {
+		if said("RULES OF " + path) {
+			return nil
+		}
+		return []string{"RULES OF " + path}
+	}
+	calls := []provider.ToolCall{{Name: "batch_read", Arguments: json.RawMessage(`{"paths":["a.css:1-20","a.css"]}`)}, {Name: "run_command", Arguments: json.RawMessage(`{"path":"b.css"}`)}}
+	fits := a.fitsNow(task, calls)
+	if fits != "RULES OF a.css" {
+		t.Errorf("said %q", fits)
+	}
+	if more := a.fitsNow(append(task, provider.Message{Role: "user", Note: true, Content: NotePrefix + fits}), calls); more != "" {
+		t.Errorf("said twice: %q", more)
+	}
+}

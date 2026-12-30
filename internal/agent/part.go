@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -252,4 +253,112 @@ func onlyThisPart(messages []provider.Message) []provider.Message {
 		}
 	}
 	return kept
+}
+
+// sentOf is what a request holds of a conversation. What came before the
+// newest summary is in the summary.
+func (a *Agent) sentOf(messages []provider.Message) []provider.Message {
+	sent := stillTrue(a.withHere(messages), a.earlier)
+	sent = sent[lastSummary(sent):]
+	if a.Part != nil {
+		sent = onlyThisPart(sent)
+	}
+	return a.withOpened(messages, sent)
+}
+
+const openedSkills = NotePrefix + "Skills you opened earlier, still yours:"
+
+// withOpened puts back the skills opened in what sent leaves out, the newest
+// first, in the room of one result. Those with no room are named.
+func (a *Agent) withOpened(all, sent []provider.Message) []provider.Message {
+	there, results := map[string]bool{}, map[string]string{}
+	for _, m := range sent {
+		if m.Role == "tool" {
+			there[m.ToolCallID] = true
+		}
+	}
+	for _, m := range all {
+		if m.Role == "tool" {
+			results[m.ToolCallID] = m.Content
+		}
+	}
+	seen := map[string]bool{}
+	var bodies, names []string
+	room := a.resultRoom()
+	for i := len(all) - 1; i >= 0; i-- {
+		for _, call := range slices.Backward(all[i].ToolCalls) {
+			var on struct{ Name, File string }
+			body := results[call.ID]
+			if call.Name != "use_skill" || json.Unmarshal(call.Arguments, &on) != nil || on.Name == "" || !strings.HasPrefix(body, "Skill "+on.Name+" ") {
+				continue
+			}
+			key := strings.TrimSpace(on.Name + " " + on.File)
+			if seen[key] {
+				continue
+			}
+			if seen[key] = true; there[call.ID] {
+				continue
+			}
+			if len(body) > room {
+				names = append(names, key)
+				continue
+			}
+			room -= len(body)
+			bodies = append(bodies, body)
+		}
+	}
+	if len(bodies)+len(names) == 0 {
+		return sent
+	}
+	note := openedSkills + "\n\n" + strings.Join(bodies, "\n\n")
+	if len(names) > 0 {
+		note += "\n\nOpened before too, load again with use_skill: " + strings.Join(names, ", ")
+	}
+	at := 0
+	if len(sent) > 0 && sent[0].Summary {
+		at = 1
+	}
+	return slices.Insert(slices.Clone(sent), at, provider.Message{Role: "user", Note: true, About: []string{provider.AboutAll}, Content: note})
+}
+
+// linesAsked is the part of a file batch_read was asked for: src/app.js:120-260.
+var linesAsked = regexp.MustCompile(`:\d+(-\d*)?$`)
+
+// fitsNow is what fits the files a round was on and the model does not have.
+// shortcut: files a shell command touches are not seen, read them from the
+// command when that turns out to matter.
+func (a *Agent) fitsNow(messages []provider.Message, calls []provider.ToolCall) string {
+	if a.Fits == nil {
+		return ""
+	}
+	var paths []string
+	for _, call := range calls {
+		var on struct {
+			Path  string
+			Paths []string
+		}
+		switch call.Name {
+		case "read_file", "batch_read", "write_file", "edit_file":
+			if json.Unmarshal(call.Arguments, &on) == nil {
+				for _, path := range append(on.Paths, on.Path) {
+					paths = append(paths, linesAsked.ReplaceAllString(path, ""))
+				}
+			}
+		}
+	}
+	var fits []string
+	var sent []provider.Message
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if sent == nil {
+			sent = a.sentOf(messages)
+		}
+		fits = append(fits, a.Fits(path, func(words string) bool {
+			return slices.ContainsFunc(fits, func(f string) bool { return strings.Contains(f, words) }) ||
+				slices.ContainsFunc(sent, func(m provider.Message) bool { return m.Role != "assistant" && strings.Contains(m.Content, words) })
+		})...)
+	}
+	return strings.Join(fits, "\n")
 }

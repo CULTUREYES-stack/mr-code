@@ -125,6 +125,33 @@ func globPath(pattern, name string) bool {
 	return match(0, 0)
 }
 
+// FitsPath reports whether a project path fits one of the patterns: *.css in
+// any folder, src/** below one, {a,b} either.
+func FitsPath(patterns []string, rel string) bool {
+	for _, pattern := range patterns {
+		if from, to := strings.Index(pattern, "{"), strings.Index(pattern, "}"); from >= 0 && to > from {
+			for _, one := range strings.Split(pattern[from+1:to], ",") {
+				if FitsPath([]string{pattern[:from] + strings.TrimSpace(one) + pattern[to+1:]}, rel) {
+					return true
+				}
+			}
+			continue
+		}
+		pattern = strings.TrimPrefix(strings.TrimPrefix(pattern, "./"), "/")
+		if strings.HasSuffix(pattern, "/") {
+			pattern += "**"
+		}
+		name := rel
+		if !strings.Contains(pattern, "/") {
+			name = path.Base(rel)
+		}
+		if globPath(pattern, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // Private reports a file the model never sees: a secret by its name, or one
 // the owner hid in .mrcodeignore. rel is relative to the project root.
 func (p *Project) Private(rel string) bool {

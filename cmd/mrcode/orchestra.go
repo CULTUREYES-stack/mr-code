@@ -574,7 +574,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			if len(m.connectedTools()) > 0 {
 				servers = []string{"and those of the connected servers"}
 			}
-			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, ContextBytes: m.orchestraBudget(coderID), SessionID: role.SessionID, Lock: role.Lock,
+			coder := agent.Agent{Effort: m.effortOf("Coder", coderID, work.Drive), Provider: m.memberProvider(coderID, work.Provider), Model: coderID, Tools: coderRegistry, Connected: role.Connected, Fits: role.Fits, ContextBytes: m.orchestraBudget(coderID), SessionID: role.SessionID, Lock: role.Lock,
 				// The same steps as Main's tools: the plan's own check runs as
 				// approved with the plan, and a large result is saved, not sent.
 				Spill: role.Spill,
