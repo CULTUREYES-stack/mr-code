@@ -676,3 +676,30 @@ func TestHeadlessSetsAsideOnTheOwnersWords(t *testing.T) {
 		t.Fatalf("it still waits: %+v", out)
 	}
 }
+
+// Without a screen a changed design is followed by its plan in the same run;
+// the run stops only at the card.
+func TestHeadlessPlanFollowsTheDesign(t *testing.T) {
+	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: \u2014\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: \u2014\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	m, root := projectWithPlan(t, plan)
+	if err := writeState(m.beginPath("redesigned"), []byte(m.readSpec().ID), false); err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	model := localModel(t, func(n int, body string) []frame {
+		switch {
+		case n == 1: // the work is started, though the design changed
+			return callsTool("s", "start_work", frame{"open_plan": true})
+		case !strings.Contains(body, "Plan saved with"):
+			asked = strings.Contains(body, "The owner approved a corrected design")
+			return callsTool("p", "propose_plan", frame{"plan": strings.Replace(plan, "scope: one file", "scope: one file, with a line", 1), "why": "the design changed", "unknown": []string{}, "can_undo": true, "undo": "git"})
+		case strings.Contains(body, "Plan saved with"):
+			return saysText("The plan follows the design now.")
+		}
+		return saysText("Done.")
+	})
+	out := runProgram(t, root, model, nil, "run", "--trusted", "go on with the open plan")
+	if _, waits := m.waitingPlan(); !asked || !waits || out.code != 4 || !strings.Contains(out.stderr, "waits for your approval") {
+		t.Fatalf("asked %t, a card waits %t: %+v", asked, waits, out)
+	}
+}

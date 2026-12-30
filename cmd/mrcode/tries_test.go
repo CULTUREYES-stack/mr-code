@@ -690,3 +690,23 @@ func TestABrokenTryIsNotQuietlyReplaced(t *testing.T) {
 		t.Errorf("%+v %v", got, err)
 	}
 }
+
+// What a fix leaves as it is, is asked for in the last run and shown on the
+// board, tried or not.
+func TestWhatStaysIsTriedAtTheEnd(t *testing.T) {
+	m, _ := projectWithPlan(t, "# Tuesday is missing\n\n## Findings\n- The list skips Tuesday: `days.go` holds six names.\n\n## Located\n- `days.go:4` the list itself.\n\n## Stays as it is\n- The order of the days, which `main.go` reads.\n\n## Tasks\n- [ ] **1** put Tuesday back\n  needs: \u2014\n  touches: days.go\n  scope: line 4\n  check: git grep --no-index -q Tuesday days.go\n")
+	putFile(t, m.root, "days.go", "Tuesday\n")
+	plan, now := m.readSpec(), m.project.Workspace(t.Context())
+	if note := m.closing(t.Context(), plan); !strings.Contains(note, "still working as before: The order of the days") {
+		t.Fatalf("Main is not told what must stay:\n%s", note)
+	}
+	if _, details := m.reviewEvidence(plan, now); !strings.Contains(details, "Stays 1 The order of the days") || !strings.Contains(details, "not tried yet") {
+		t.Fatalf("before a run: %s", details)
+	}
+	if err := writeState(m.triesPath(plan.ID), []byte(`[{"What":"All of it.","Command":"x","Workspace":"`+now+`","Held":true}]`), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, details := m.reviewEvidence(plan, now); strings.Contains(details, "not tried yet") || !strings.Contains(details, "Stays 1") {
+		t.Fatalf("after it: %s", details)
+	}
+}

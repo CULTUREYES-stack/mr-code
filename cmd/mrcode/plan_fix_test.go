@@ -727,3 +727,33 @@ func TestACheckThatIsASentenceIsTold(t *testing.T) {
 		}
 	}
 }
+
+// A check written in words is told also when its first word is a program.
+func TestACheckInWordsIsASentence(t *testing.T) {
+	for check, sentence := range map[string]bool{
+		"make sure the page opens":                       true,
+		"open the page and see that it works.":           true,
+		"make lint test build docs":                      false,
+		"go test ./...":                                  false,
+		"npm run build":                                  false,
+		`git grep -q "the page and the menu" index.html`: false,
+		"pytest tests -k the and a":                      false,
+	} {
+		if isSentence(check) != sentence {
+			t.Errorf("%q: %t", check, !sentence)
+		}
+	}
+}
+
+// The same on Windows, where its own shell looks the word up.
+func TestWindowsKnowsItsPrograms(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("PowerShell looks the word up")
+	}
+	m, _ := workerModel(t, "")
+	for check, missing := range map[string]bool{"oneword: git status": true, "git status": false, "Get-ChildItem": false, "if ($true) { git status }": false} {
+		if got := m.project.NoProgram(t.Context(), check); (got != "") != missing {
+			t.Errorf("%q: %q", check, got)
+		}
+	}
+}

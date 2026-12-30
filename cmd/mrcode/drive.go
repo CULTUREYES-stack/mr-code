@@ -105,6 +105,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	// justRan is the task whose check the next note already reports; ranAt is
 	// how long the conversation was then.
 	justRan, ranAt := "", 0
+	toldNow := "" // the current task as last told in full
 	heard := newOwnerHeard()
 	dataRead := false
 	work.Part = func() string { return task.ID }
@@ -173,15 +174,21 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if reopened || len(addedFiles(approved, task)) > 0 || !strings.Contains(work.Lock, strings.TrimSpace(task.Scope)) {
 				details = fmt.Sprintf("Scope: %s\nAllowed files: %s\n", task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "))
 			}
-			report += fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
+			now := fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
 				task.ID, task.Name, details, labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
 			if m.coderModel == "" {
 				// Main builds it: told once a task, as a Coder is.
 				if usersFor != task.ID {
 					users, usersFor = m.usersOf(ctx, task), task.ID
 				}
-				report += users
+				now += users
 			}
+			if now == toldNow && slices.ContainsFunc(messages, func(message provider.Message) bool { return strings.Contains(message.Content, strings.TrimSpace(now)) }) {
+				now = "\nCurrent task " + task.ID + ", as told before.\n"
+			} else {
+				toldNow = now
+			}
+			report += now
 			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus && justRan != task.ID {
 				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
@@ -746,12 +753,23 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 	}
 	// The very same command, asked by several tasks, runs once in this proof.
 	same := map[string]string{}
+	measures := func(t spec.Task) bool { return t.Measure != "" || len(t.Answers) > 0 }
+	// One that also measures goes first: its run answers for the others.
+	var tasks, answered []spec.Task
 	for _, t := range plan.Tasks {
+		if !measures(t) && slices.ContainsFunc(plan.Tasks, func(o spec.Task) bool {
+			return measures(o) && !o.Unproved && strings.TrimSpace(o.Check) == strings.TrimSpace(t.Check)
+		}) {
+			answered = append(answered, t)
+		} else {
+			tasks = append(tasks, t)
+		}
+	}
+	for _, t := range append(tasks, answered...) {
 		if t.Unproved || again && len(failed) > 0 {
 			continue
 		}
-		plain := t.Measure == "" && len(t.Answers) == 0
-		if first := same[strings.TrimSpace(t.Check)]; plain && first != "" {
+		if first := same[strings.TrimSpace(t.Check)]; !measures(t) && first != "" {
 			run, ran, err := m.lastCheck(plan.ID, first)
 			if err != nil {
 				return report.String(), err
@@ -769,7 +787,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		if err != nil {
 			return report.String(), err
 		}
-		if passed && plain {
+		if passed {
 			same[strings.TrimSpace(t.Check)] = t.ID
 		}
 		if !passed {
@@ -1482,8 +1500,14 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if m.beginText("design.md") != "" {
 		live = ", through the design's live test as a user"
 	}
+	stays := ""
+	if text, _, _, _ := m.openPlan(); spec.ReadBlueprint(text).IsFix() {
+		for _, held := range mustHold(text) {
+			stays += "\n- In it too, still working as before: " + held.Text
+		}
+	}
 	return note + "\n\nTry to break it: one run of the whole (try_to_break)" +
-		"\n- One script, start to end, every requirement in it: the way people use it, wrong or empty input, the second use, what must not happen. Leave out what the checks proved." +
+		"\n- One script, start to end, every requirement in it: the way people use it, wrong or empty input, the second use, what must not happen. Leave out what the checks proved." + stays +
 		"\n- Something private must stay out of what ships: one new example, through the real build, in that same script." +
 		"\n- It broke: repair everything it showed, together. The program runs it again by itself." +
 		"\n- The plan closes only when the whole run held on these files." +

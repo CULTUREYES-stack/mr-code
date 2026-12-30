@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -430,7 +431,7 @@ func (m *model) modelPickerView(width int) string {
 // pickerDetail is what a row says of its model: the price, the memory, and
 // what it has shown in the role it is being chosen for.
 func (m *model) pickerDetail(item openai.Model) string {
-	detail := priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request)
+	detail := cmp.Or(item.Pricing.Yuan, priceOf(item.Pricing.Prompt, item.Pricing.Completion, item.Pricing.Request))
 	if len(item.Pricing.Above) > 0 {
 		detail = "from " + detail // a longer request costs more
 	}

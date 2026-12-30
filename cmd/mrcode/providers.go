@@ -326,7 +326,7 @@ func (m *model) fromProvider(id string) string {
 func (m *model) memberGives(id string) string {
 	if at, placed := m.teamPlaces[id]; placed {
 		entry := openai.Model{ContextLength: at.Context, MaxOutput: at.MaxOutput}
-		entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request = at.In, at.Out, at.Each
+		entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request, entry.Pricing.Yuan = at.In, at.Out, at.Each, at.Yuan
 		return providerGives(entry)
 	}
 	if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
@@ -343,7 +343,7 @@ func providerGives(entry openai.Model) string {
 	if entry.MaxOutput > 0 {
 		gives = append(gives, "replies up to "+thousands(entry.MaxOutput))
 	}
-	if price := priceOf(entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request); price != "Price unknown" {
+	if price := cmp.Or(entry.Pricing.Yuan, priceOf(entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request)); price != "Price unknown" {
 		gives = append(gives, price)
 	}
 	says := "Its provider lists no limits; it says when one is reached."

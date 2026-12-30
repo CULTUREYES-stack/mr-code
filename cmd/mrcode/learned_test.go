@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -315,6 +316,23 @@ func TestTheNextPlanKnowsTheSlowChecks(t *testing.T) {
 	}
 	m.learnJob(quick)
 	if said := m.learnedFor(nil, "", true); said != "" {
+		t.Fatal(said)
+	}
+}
+
+// Every slow check is told, not only the newest few.
+func TestEverySlowCheckIsTold(t *testing.T) {
+	m, _ := projectWithPlan(t, pagePlan)
+	for i := range 5 {
+		plan := m.readSpec()
+		plan.ID, plan.Tasks = fmt.Sprintf("plan-%d", i), plan.Tasks[:1:1]
+		plan.Tasks[0].Check = fmt.Sprintf("echo slow-%d", i)
+		if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: plan.Tasks[0].ID, Command: plan.Tasks[0].Check, Status: "passed", Seconds: 970, ProofVersion: currentProofVersion}); err != nil {
+			t.Fatal(err)
+		}
+		m.learnJob(plan)
+	}
+	if said := m.learnedFor(nil, "", true); strings.Count(said, "slow-") != 5 {
 		t.Fatal(said)
 	}
 }

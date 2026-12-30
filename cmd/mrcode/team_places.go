@@ -131,7 +131,7 @@ func (m *model) placeMember(id, place, protocol string, entry openai.Model) {
 // placedModel is a model at a provider, with what that provider's list says.
 func placedModel(id, place, protocol string, entry openai.Model) backupModel {
 	levels, own := ownThinking(entry)
-	return backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, Reread: entry.Pricing.Cached, Above: entry.Pricing.Above, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
+	return backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, Reread: entry.Pricing.Cached, Above: entry.Pricing.Above, Yuan: entry.Pricing.Yuan, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
 }
 
 // factsMsg is what another provider's list says now.

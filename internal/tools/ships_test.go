@@ -183,11 +183,19 @@ func TestACopyWhereLinksAreRefused(t *testing.T) {
 	p, put := shippingProject(t)
 	put("node_modules/lib/index.js", []byte("lib"))
 	put(".env", []byte("API_KEY=made-up-value-1\n"))
+	// A package that is a link itself, as pnpm makes them.
+	put("node_modules/.pnpm/dep/index.js", []byte("dep"))
+	from, link := filepath.Join(p.Root, "node_modules", ".pnpm", "dep"), filepath.Join(p.Root, "node_modules", "dep")
+	if err := os.Symlink(from, link); err != nil {
+		if err := junction(from, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dir, done, err := p.Copy(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, need := range []string{"node_modules/lib/index.js", ".env"} {
+	for _, need := range []string{"node_modules/lib/index.js", "node_modules/dep/index.js", ".env"} {
 		if data, err := os.ReadFile(filepath.Join(dir, need)); err != nil || len(data) == 0 {
 			t.Errorf("%s is missing: %v", need, err)
 		}

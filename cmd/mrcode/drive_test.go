@@ -1491,3 +1491,27 @@ func TestAChangeDuringTheReportRunsTheFinalProofAgain(t *testing.T) {
 		t.Fatalf("the work stopped between two steps: %q %v\n%s", summary, err, tail(told, 1500))
 	}
 }
+
+// The current task is told whole once; after that only what is new.
+func TestTheCurrentTaskIsToldWholeOnce(t *testing.T) {
+	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "git hash-object a.txt", holdsCorrected))
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, last := 0, ""
+	work := agent.Agent{Model: "worker", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		last = requestText(r)
+		if step++; step > 3 {
+			return nil, errors.New("enough")
+		}
+		putFile(t, root, "a.txt", fmt.Sprintf("wrong %d\n", step))
+		return sayStep("Task 1 is done.")
+	})}
+	m.drivePlan(&work, m.readSpec())
+	_, _ = m.runOrchestra(t.Context(), &work, nil, "finish the job", nil)
+	if n := strings.Count(last, "Exact check:"); step < 3 || n != 1 || !strings.Contains(last, "Current task 1, as told before.") {
+		t.Fatalf("after %d steps the task was told whole %d times:\n%s", step, n, tail(last, 3000))
+	}
+}

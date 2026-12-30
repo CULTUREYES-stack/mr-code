@@ -377,7 +377,7 @@ func (m *model) learnedFor(areas []string, failed string, owner bool) string {
 		near := failed != "" && fact.Said != "" && len(about) < learnedGiven && tools.Alike(fact.Said, failed) >= learnedAlike
 		switch {
 		case fact.Took > 0:
-			if owner && len(slow) < learnedGiven {
+			if owner {
 				slow = append(slow, "- "+fact.words())
 			}
 		case fact.Owner != "":

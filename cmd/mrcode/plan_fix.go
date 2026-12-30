@@ -115,7 +115,9 @@ func (m *model) planHints(plan spec.Spec, body string) string {
 	}
 	for _, task := range plan.Tasks {
 		if m.project != nil {
-			if word := m.project.NoProgram(context.Background(), task.Check); word != "" {
+			if isSentence(task.Check) {
+				hints = append(hints, "task "+task.ID+"'s check reads as a sentence: the line is only the command, as it is typed")
+			} else if word := m.project.NoProgram(context.Background(), task.Check); word != "" {
 				hints = append(hints, fmt.Sprintf("task %s's check begins with %q, and this computer has no such program: the line is only the command, as it is typed. Right only when an earlier task installs it", task.ID, word))
 			}
 		}
@@ -531,4 +533,16 @@ func shipsChange(old, body string) string {
 		}
 	}
 	return out.String()
+}
+
+var (
+	onlyWords  = regexp.MustCompile(`^[A-Za-z',]+(?: [A-Za-z',]+){4,}[.]?$`)
+	joinsWords = regexp.MustCompile(`(?i) (the|a|an|is|are|and|that|it|with|when|still) `)
+)
+
+// isSentence says whether a check is written in words, also when the first of
+// them is a program, such as "make sure the page opens".
+func isSentence(check string) bool {
+	check = strings.TrimSpace(check)
+	return onlyWords.MatchString(check) && joinsWords.MatchString(check)
 }

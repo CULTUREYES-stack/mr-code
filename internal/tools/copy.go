@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -112,10 +113,21 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 // administrator.
 var symlink = os.Symlink
 
+// junction is Windows' own link to a folder, which needs no such right. What
+// is a link inside the folder stays one.
+func junction(full, to string) error {
+	if runtime.GOOS != "windows" {
+		return errors.ErrUnsupported
+	}
+	quoted := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "''") + "'" }
+	return exec.Command(WindowsShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+		encodedScript("$ErrorActionPreference = 'Stop'; [void](New-Item -ItemType Junction -Path "+quoted(to)+" -Target "+quoted(full)+")")).Run()
+}
+
 // linkFolder gives the copy a folder a build only reads, copied where no link
 // can be made. A copy without it would fail for a reason of its own.
 func linkFolder(full, to string) error {
-	if symlink(full, to) == nil {
+	if symlink(full, to) == nil || junction(full, to) == nil {
 		return nil
 	}
 	if err := os.CopyFS(to, os.DirFS(full)); err != nil {

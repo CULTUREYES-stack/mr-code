@@ -404,6 +404,19 @@ func completedCheck(run *provider.Execution) bool {
 	return run.Status == "passed" && code == 0 || run.Status == "failed" && code > 0 && code != 126 && code != 127
 }
 
+// mustHold is what the finished work is tried for: the requirements, and in a
+// fix what has to stay as it is.
+func mustHold(text string) []spec.Requirement {
+	b := spec.ReadBlueprint(text)
+	needed := b.Requirements
+	if b.IsFix() {
+		for i, stays := range b.Stays {
+			needed = append(needed, spec.Requirement{ID: fmt.Sprintf("Stays %d", i+1), Text: stays})
+		}
+	}
+	return needed
+}
+
 // requirements are the ids of what the open plan has to make true.
 func (m *model) requirements() []string {
 	text, _, _, _ := m.openPlan()
@@ -420,7 +433,7 @@ func (m *model) reviewEvidence(plan spec.Spec, now string) (gap, details string)
 	tried, held := map[string][]string{}, map[string]bool{}
 	var broke, missing, open []string
 	points := m.advisorPoints(plan.ID, now)
-	needed := spec.ReadBlueprint(text).Requirements
+	needed := mustHold(text)
 	for _, try := range m.readTries(plan.ID) {
 		if try.Workspace != now || now == "" {
 			continue

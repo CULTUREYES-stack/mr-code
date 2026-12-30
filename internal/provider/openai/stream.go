@@ -235,6 +235,9 @@ type Model struct {
 		Request json.Number `json:"request"`
 		// Above are the dearer prices of longer requests.
 		Above []PriceAbove `json:"-"`
+		// Yuan is the price as shown where it is not in dollars; none of the
+		// others is set then, so it is never counted as dollars.
+		Yuan string `json:"-"`
 	} `json:"pricing"`
 	Architecture struct {
 		InputModalities []string `json:"input_modalities"`

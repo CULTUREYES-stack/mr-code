@@ -29,6 +29,8 @@ type backupModel struct {
 	Reread json.Number `json:",omitempty"`
 	// Above are the prices of long requests.
 	Above []openai.PriceAbove `json:",omitempty"`
+	// Yuan is a price that is not in dollars, as shown.
+	Yuan string `json:",omitempty"`
 	// Supports and Inputs are what its provider's list says the model takes.
 	Supports, Inputs []string `json:",omitempty"`
 	MaxOutput        int      `json:",omitempty"`

@@ -62,6 +62,9 @@ func TestAlibabasPricesComeFromItsOtherList(t *testing.T) {
 		}
 		deep, coder := models[0], models[1]
 		if !c.priced {
+			if yuan := deep.Pricing.Yuan; (yuan == "¥0.3 in / ¥1.2 out per 1M") != (name == "yuan") {
+				t.Errorf("%s: shown as %q", name, yuan)
+			}
 			if deep.Pricing.Prompt != "" {
 				t.Errorf("%s: a price was made up: %+v", name, deep.Pricing)
 			}

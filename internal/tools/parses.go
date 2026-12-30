@@ -38,18 +38,31 @@ exec /bin/sh -n -c "$1"`
 
 var firstWord = regexp.MustCompile(`^\s*([\w.+-]+:?)(?:\s|$)`)
 
+// powerShellWords are PowerShell's own, which it does not list as commands.
+var powerShellWords = regexp.MustCompile(`(?i)^(if|for|foreach|while|do|switch|try|throw|exit|return|function|param|begin|process|end|trap|using)$`)
+
 // NoProgram is the word a command begins with when this computer has no such
 // program, or "".
 func (p *Project) NoProgram(ctx context.Context, command string) string {
 	first := firstWord.FindStringSubmatch(command)
-	if first == nil || runtime.GOOS == "windows" || p.SandboxImage != "" {
+	if first == nil {
 		return ""
 	}
 	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `command -v "$1" >/dev/null 2>&1`, "mrcode-check", first[1])
+	args := []string{"/bin/sh", "-c", `command -v "$1" >/dev/null 2>&1 || exit 3`, "mrcode-check", first[1]}
+	if p.SandboxImage != "" { // the container's own programs run it
+		args = append([]string{"docker", "run", "--rm", "--pull=never", "--network=none", p.SandboxImage}, args...)
+	} else if runtime.GOOS == "windows" {
+		if powerShellWords.MatchString(first[1]) {
+			return ""
+		}
+		args = []string{WindowsShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+			encodedScript("if (-not (Get-Command -Name '" + first[1] + "' -ErrorAction SilentlyContinue)) { exit 3 }")}
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir, cmd.Env = p.Root, CommandEnv(os.Environ())
-	if _, ended := cmd.Run().(*exec.ExitError); !ended || ctx.Err() != nil {
+	if ended, ok := cmd.Run().(*exec.ExitError); !ok || ended.ExitCode() != 3 || ctx.Err() != nil {
 		return ""
 	}
 	return first[1]

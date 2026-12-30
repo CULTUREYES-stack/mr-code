@@ -487,3 +487,24 @@ func TestAnAppWithALiveTestIsNotAskedToRunTwice(t *testing.T) {
 		t.Fatal("asked twice")
 	}
 }
+
+// A command shared with a task that also measures runs once: that task goes
+// first, and its run answers for the others.
+func TestAMeasuredCheckAnswersForTheOthers(t *testing.T) {
+	needsShell(t)
+	m, plan, _ := measuredWork(t, "echo sum 100.0\n", "#now\necho sum 100.0\n", "exactly")
+	plain := plan.Tasks[0]
+	plain.ID, plain.Measure, plain.Result = "0", "", ""
+	plan.Tasks = []spec.Task{plain, plan.Tasks[0]}
+	var steps []string
+	m.passing = func(text string) { steps = append(steps, text) }
+	if out, err := m.finalProof(t.Context(), plan); err != nil || !strings.Contains(out, "Final proof passed.") {
+		t.Fatal(out, err)
+	}
+	if said := strings.Join(steps, "\n"); strings.Contains(said, "Checking task 0") || !strings.Contains(said, "Task 0's check is task 1's") {
+		t.Errorf("the check ran twice:\n%s", said)
+	}
+	if run, ran, err := m.lastCheck(plan.ID, "0"); err != nil || !ran || run.Status != "passed" || run.By != "final" {
+		t.Errorf("task 0 has no receipt: %+v %v", run, err)
+	}
+}

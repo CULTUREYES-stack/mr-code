@@ -133,7 +133,7 @@ func (m *Model) alibaba(facts []alibabaModel, dollars bool) bool {
 			at := prices[over]
 			for _, p := range part.Prices {
 				each, ok := number(p.Price)
-				if !ok || !dollars || !alibabaMillion.MatchString(p.Unit) {
+				if !ok || !alibabaMillion.MatchString(p.Unit) {
 					continue // a guessed unit would count a wrong price
 				}
 				kind := strings.ToLower(p.Type)
@@ -159,6 +159,12 @@ func (m *Model) alibaba(facts []alibabaModel, dollars bool) bool {
 	}
 	first := prices[0]
 	if first.Prompt == "" || first.Completion == "" {
+		return true
+	}
+	if !dollars {
+		in, _ := first.Prompt.Float64()
+		out, _ := first.Completion.Float64()
+		m.Pricing.Yuan = fmt.Sprintf("¥%.4g in / ¥%.4g out per 1M", in*1e6, out*1e6)
 		return true
 	}
 	m.Pricing.Price = first
