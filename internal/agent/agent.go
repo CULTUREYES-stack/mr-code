@@ -353,6 +353,8 @@ type Agent struct {
 	// Effort is how hard the model is asked to think in the next request.
 	Effort   func() string
 	Progress func(context.Context, []provider.Message) (string, bool, error)
+	// Shorter leaves out of a progress note what the messages already say.
+	Shorter func(note string, messages []provider.Message) string
 	// Closing runs once, when nothing is open: its note asks the model to look at
 	// the whole and report, and the model's next words end the turn. An empty note
 	// ends it at once. interrupted: the owner wrote meanwhile and is answered first.
@@ -556,6 +558,9 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	// Every request carries the current board. When the note that sent it
 	// was trimmed away, it rides at the start, like the earlier requests.
 	if board = strings.TrimSpace(board); board != "" {
+		if a.Shorter != nil {
+			board = a.Shorter(board, append(slices.Clone(request), provider.Message{}))
+		}
 		carried := false
 		for _, message := range request {
 			carried = carried || message.Note && strings.Contains(message.Content, board)
@@ -1356,7 +1361,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 	if err != nil {
 		return result, err
 	}
-	var previousProgress, progressSent, noteSent string
+	var previousProgress, progressSent, boardSent, noteSent string
 	var attempted map[[sha256.Size]byte]string
 	managed := a.Drive || a.CheckResponse != nil
 	var lastProblem, rejectedFile string
@@ -1476,13 +1481,17 @@ func (a *Agent) RunTurn(ctx context.Context, history []provider.Message, userTex
 		note := ""
 		if progress != "" && progress != progressSent {
 			note, progressSent = strings.TrimSpace(progress), progress
+			if a.Shorter != nil {
+				note = a.Shorter(note, messages)
+			}
+			boardSent = note
 		}
 		if correction := strings.TrimSpace(correctionNote); correction != "" {
 			note = strings.TrimSpace(note + "\n\n" + correction)
 		}
 		correctionNote = ""
 		if note != "" {
-			messages = withNote(messages, note, progressSent, noteSent)
+			messages = withNote(messages, note, boardSent, noteSent)
 			noteSent = messages[len(messages)-1].Content
 			if a.Part != nil {
 				messages[len(messages)-1].Part = strings.Join(a.ofPlan(a.Part()), "")

@@ -65,6 +65,9 @@ func TestAlibabasPricesComeFromItsOtherList(t *testing.T) {
 			if yuan := deep.Pricing.Yuan; (yuan == "¥0.3 in / ¥1.2 out per 1M") != (name == "yuan") {
 				t.Errorf("%s: shown as %q", name, yuan)
 			}
+			if coder.Pricing.Yuan != "" && !strings.HasPrefix(coder.Pricing.Yuan, "from ¥") {
+				t.Errorf("%s: a price that grows is shown as %q", name, coder.Pricing.Yuan)
+			}
 			if deep.Pricing.Prompt != "" {
 				t.Errorf("%s: a price was made up: %+v", name, deep.Pricing)
 			}

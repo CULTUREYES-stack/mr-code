@@ -733,6 +733,9 @@ func TestACheckInWordsIsASentence(t *testing.T) {
 	for check, sentence := range map[string]bool{
 		"make sure the page opens":                       true,
 		"open the page and see that it works.":           true,
+		"make sure the sign-in page opens":               true,
+		"make sure the page shows 3 items":               true,
+		"make sure it works":                             true,
 		"make lint test build docs":                      false,
 		"go test ./...":                                  false,
 		"npm run build":                                  false,

@@ -87,11 +87,17 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 		if err != nil {
 			return nil
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			if target, err := os.Readlink(full); err == nil {
 				// A whole path into the project leads into the copy instead.
 				if inside, err := filepath.Rel(p.Root, target); err == nil && filepath.IsAbs(target) && filepath.IsLocal(inside) {
 					target = filepath.Join(dir, inside)
+				}
+				if info.Mode()&os.ModeIrregular != 0 { // Windows' own link to a folder
+					if symlink(target, to) == nil || junction(target, to) == nil {
+						return nil
+					}
+					return linkFolder(full, to)
 				}
 				return symlink(target, to)
 			}

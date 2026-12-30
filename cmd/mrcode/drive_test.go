@@ -1503,8 +1503,14 @@ func TestTheCurrentTaskIsToldWholeOnce(t *testing.T) {
 	step, last := 0, ""
 	work := agent.Agent{Model: "worker", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		last = requestText(r)
-		if step++; step > 3 {
+		if step++; step > 4 {
 			return nil, errors.New("enough")
+		}
+		if !strings.Contains(last, "Exact check:") {
+			t.Errorf("step %d does not hold the task", step)
+		}
+		if step == 1 { // an empty reply: the next note takes this one's place
+			return &scriptStream{}, nil
 		}
 		putFile(t, root, "a.txt", fmt.Sprintf("wrong %d\n", step))
 		return sayStep("Task 1 is done.")
@@ -1513,5 +1519,26 @@ func TestTheCurrentTaskIsToldWholeOnce(t *testing.T) {
 	_, _ = m.runOrchestra(t.Context(), &work, nil, "finish the job", nil)
 	if n := strings.Count(last, "Exact check:"); step < 3 || n != 1 || !strings.Contains(last, "Current task 1, as told before.") {
 		t.Fatalf("after %d steps the task was told whole %d times:\n%s", step, n, tail(last, 3000))
+	}
+}
+
+// The short form stands only while the whole one is in the request.
+func TestATrimmedTaskIsToldWholeAgain(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	work := agent.Agent{Model: "worker"}
+	work.Tools, _ = agent.NewToolRegistry()
+	m.drivePlan(&work, m.readSpec())
+	report, _, err := work.Progress(t.Context(), nil)
+	if err != nil || !strings.Contains(report, "Exact check:") {
+		t.Fatal(report, err)
+	}
+	told := []provider.Message{{Note: true, Content: agent.NotePrefix + strings.TrimSpace(report)}, {Role: "assistant", Content: "Yes."}}
+	if short := work.Shorter(report, told); strings.Contains(short, "Exact check:") || !strings.Contains(short, "as told before") {
+		t.Errorf("told again: %s", short)
+	}
+	for _, gone := range [][]provider.Message{nil, told[1:], told[:1]} {
+		if whole := work.Shorter(report, gone); whole != report {
+			t.Errorf("the task is lost: %s", whole)
+		}
 	}
 }

@@ -118,7 +118,16 @@ func (m *model) keepLearned(fact learnedFact) error {
 	})
 	fact.At = time.Now().UTC().Format(time.RFC3339)
 	all = append(all, fact)
-	data, err := json.Marshal(all[max(0, len(all)-learnedKept):])
+	// The oldest go first; a slow check stays until a later job shows it quick.
+	over := len(all) - learnedKept
+	all = slices.DeleteFunc(all, func(old learnedFact) bool {
+		if over <= 0 || old.Took > 0 {
+			return false
+		}
+		over--
+		return true
+	})
+	data, err := json.Marshal(all)
 	if err != nil {
 		return err
 	}

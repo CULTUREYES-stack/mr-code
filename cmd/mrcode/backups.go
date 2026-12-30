@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -307,7 +308,7 @@ func groupedDigits(n int) string {
 }
 
 func (b backupModel) detail() string {
-	return hostOf(b.BaseURL) + " · " + priceOf(b.In, b.Out, b.Each)
+	return hostOf(b.BaseURL) + " · " + cmp.Or(b.Yuan, priceOf(b.In, b.Out, b.Each))
 }
 
 func (m *model) handleBackup(parts []string) (*model, tea.Cmd) {

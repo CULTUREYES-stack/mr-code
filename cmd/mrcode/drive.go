@@ -105,7 +105,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	// justRan is the task whose check the next note already reports; ranAt is
 	// how long the conversation was then.
 	justRan, ranAt := "", 0
-	toldNow := "" // the current task as last told in full
+	now := "" // the current task, told whole
 	heard := newOwnerHeard()
 	dataRead := false
 	work.Part = func() string { return task.ID }
@@ -174,7 +174,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			if reopened || len(addedFiles(approved, task)) > 0 || !strings.Contains(work.Lock, strings.TrimSpace(task.Scope)) {
 				details = fmt.Sprintf("Scope: %s\nAllowed files: %s\n", task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "))
 			}
-			now := fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
+			now = fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
 				task.ID, task.Name, details, labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
 			if m.coderModel == "" {
 				// Main builds it: told once a task, as a Coder is.
@@ -182,11 +182,6 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					users, usersFor = m.usersOf(ctx, task), task.ID
 				}
 				now += users
-			}
-			if now == toldNow && slices.ContainsFunc(messages, func(message provider.Message) bool { return strings.Contains(message.Content, strings.TrimSpace(now)) }) {
-				now = "\nCurrent task " + task.ID + ", as told before.\n"
-			} else {
-				toldNow = now
 			}
 			report += now
 			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus && justRan != task.ID {
@@ -232,6 +227,14 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			report = strings.Replace(report, "Still open: "+board.Open+"\n", still, 1)
 		}
 		return report, board.Pending, nil
+	}
+	work.Shorter = func(note string, messages []provider.Message) string {
+		whole := strings.TrimSpace(now)
+		// The last message can be the note this one replaces.
+		if whole == "" || !slices.ContainsFunc(messages[:max(0, len(messages)-1)], func(message provider.Message) bool { return strings.Contains(message.Content, whole) }) {
+			return note
+		}
+		return strings.Replace(note, whole, "Current task "+task.ID+", as told before.", 1)
 	}
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 		checkBefore, sumsBefore = "", nil

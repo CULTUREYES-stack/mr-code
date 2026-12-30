@@ -536,7 +536,7 @@ func shipsChange(old, body string) string {
 }
 
 var (
-	onlyWords  = regexp.MustCompile(`^[A-Za-z',]+(?: [A-Za-z',]+){4,}[.]?$`)
+	onlyWords  = regexp.MustCompile(`^[A-Za-z']+,?(?: [A-Za-z0-9']+(?:-[A-Za-z0-9']+)*,?){3,}[.]?$`)
 	joinsWords = regexp.MustCompile(`(?i) (the|a|an|is|are|and|that|it|with|when|still) `)
 )
 

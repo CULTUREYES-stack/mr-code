@@ -332,7 +332,10 @@ func TestEverySlowCheckIsTold(t *testing.T) {
 		}
 		m.learnJob(plan)
 	}
-	if said := m.learnedFor(nil, "", true); strings.Count(said, "slow-") != 5 {
+	for i := range learnedKept + 5 {
+		m.learnOwner("plan", fmt.Sprintf("word %d", i))
+	}
+	if said := m.learnedFor(nil, "", true); strings.Count(said, "slow-") != 5 || len(m.learnedFacts()) != learnedKept {
 		t.Fatal(said)
 	}
 }

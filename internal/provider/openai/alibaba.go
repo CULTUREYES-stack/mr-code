@@ -24,7 +24,7 @@ var alibabaHost = regexp.MustCompile(`^https://(dashscope[\w-]*|[\w-]+\.[\w-]+\.
 func Alibaba(address string) bool { return alibabaHost.MatchString(address) }
 
 // alibabaYuan are the regions whose prices are not in dollars.
-var alibabaYuan = regexp.MustCompile(`^https://(dashscope|[\w-]+\.cn-[\w-]+\.maas)\.aliyuncs\.com/`)
+var alibabaYuan = regexp.MustCompile(`^https://(dashscope(-finance)?|[\w-]+\.cn-[\w-]+\.maas)\.aliyuncs\.com/`)
 
 type alibabaModel struct {
 	Model, Name string
@@ -165,6 +165,9 @@ func (m *Model) alibaba(facts []alibabaModel, dollars bool) bool {
 		in, _ := first.Prompt.Float64()
 		out, _ := first.Completion.Float64()
 		m.Pricing.Yuan = fmt.Sprintf("¥%.4g in / ¥%.4g out per 1M", in*1e6, out*1e6)
+		if len(prices) > 1 {
+			m.Pricing.Yuan = "from " + m.Pricing.Yuan // a longer request costs more
+		}
 		return true
 	}
 	m.Pricing.Price = first
