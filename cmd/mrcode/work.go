@@ -524,7 +524,7 @@ func tasksWord(n int) string {
 
 func provenLine(n int) string {
 	if n == 1 {
-		return "The check passed again on the final files."
+		return "The check passed on the final files."
 	}
 	return fmt.Sprintf("All %d checks passed together on the same files.", n)
 }

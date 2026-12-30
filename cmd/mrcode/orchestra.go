@@ -193,7 +193,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	if len(m.judgeModels) > 0 {
 		work.Instructions += advisorsRule
-	} else if m.reviewTools != nil {
+	} else if len(m.asksOthers()) > 0 {
 		work.Instructions += "\n- Stuck, or a hard task ahead: consult_specialist."
 	}
 	work.Instructions += m.teamMethod()
@@ -219,6 +219,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		key := [2]string{purpose, id}
 		if id == work.Model {
 			return nil
+		}
+		if m.coderModel == "" {
+			return errors.New("working alone: only the owner brings in another model, in /team")
 		}
 		if allowed, asked := approved[key]; asked {
 			if allowed {
@@ -246,7 +249,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		}
 		return nil
 	}
-	if m.client != nil || len(available) != 0 {
+	if slices.Contains(m.asksOthers(), "find_team_models") {
 		mainTools = append(mainTools, orchestraTool("find_team_models", "Find models to choose from.", []string{"query"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct{ Query string }
 			if err := json.Unmarshal(raw, &args); err != nil {
@@ -271,7 +274,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			return agent.ToolResult{Content: strings.Join(matches, "\n")}, nil
 		}))
 	}
-	if m.reviewTools != nil {
+	if len(m.asksOthers()) > 0 {
 		var names []string
 		for name := range m.specialists {
 			names = append(names, name)
@@ -524,26 +527,12 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 		if err != nil {
 			return agent.Turn{}, err
 		}
-		// coderFor is the Coder's model: the owner's Coder when one is set,
-		// never replaced by Main; with none set, Main, or a catalog model the
-		// owner says yes to.
-		coderFor := func(ctx context.Context, named string) (string, error) {
-			coderID := strings.TrimSpace(named)
-			if m.coderModel != "" && coderID != "" && coderID != m.coderModel {
+		// coderFor is the owner's Coder, which only the owner changes.
+		coderFor := func(named string) (string, error) {
+			if named = strings.TrimSpace(named); named != "" && named != m.coderModel {
 				return "", errors.New("the owner set the Coder: " + m.coderModel + ". Leave model_id blank; only the owner changes it, in /team")
 			}
-			if coderID == "" {
-				coderID = m.coderModel
-				if coderID == "" {
-					coderID = work.Model
-				}
-			}
-			if coderID != m.coderModel {
-				if err := allowModel(ctx, "Coder", coderID); err != nil {
-					return "", err
-				}
-			}
-			return coderID, nil
+			return m.coderModel, nil
 		}
 		// A model its provider lists without tools builds only when the owner
 		// says so; once it has used a tool, its record answers.
@@ -777,7 +766,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}
 			return agent.ToolResult{Content: "Mr. Code's check: " + said, IsError: result.IsError}, nil
 		}
-		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. Its report comes to you: read the work, then check_task.\n- A repair: say what was found and where, not the whole task again. A finished task you found wrong opens again.\n- model_id: empty, for the owner's Coder. Another model: only when none is set, with their yes.\n- files: a file the task needs beyond its list, separated by commas. The owner is asked for you.", []string{"task_id", "instructions?", "model_id?", "files?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		mainTools = append(mainTools, orchestraTool("delegate_task", "Hand a task of the plan to the Coder. Its report comes to you: read the work, then check_task.\n- A repair: say what was found and where, not the whole task again. A finished task you found wrong opens again.\n- model_id: empty, for the owner's Coder.\n- files: a file the task needs beyond its list, separated by commas. The owner is asked for you.", []string{"task_id", "instructions?", "model_id?", "files?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {
 				ID           string `json:"task_id"`
 				Instructions string
@@ -852,7 +841,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			} else if why := m.failedWords(plan.ID, task, args.Instructions); why != "" {
 				return agent.ToolResult{Content: why, IsError: true}, nil
 			}
-			coderID, err := coderFor(ctx, args.ModelID)
+			coderID, err := coderFor(args.ModelID)
 			if err == nil {
 				err = mayBuild(ctx, coderID)
 			}
@@ -946,7 +935,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if why := sideBySide(plan, board, ids, m.besideNowMost()); why != "" {
 					return agent.ToolResult{Content: "These tasks cannot be built at once: " + why + ". Hand over the current task " + board.NextID + " with delegate_task, or a set that fits.", IsError: true}, nil
 				}
-				coderID, err := coderFor(ctx, args.ModelID)
+				coderID, err := coderFor(args.ModelID)
 				if err == nil {
 					err = mayBuild(ctx, coderID)
 				}
@@ -1157,6 +1146,9 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			}),
 			m.stopLaneTool(),
 		)
+		if m.coderModel == "" {
+			mainTools = slices.DeleteFunc(mainTools, func(t agent.Tool) bool { return coderOnly[t.Spec().Name] })
+		}
 		// The handoff itself has no file effects. Its nested writes and check
 		// each enter the original tool guard under the same project lock.
 		began := time.Now()
@@ -1201,7 +1193,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 	}
 	// In chat, handing off a task is asking for the plan's work: the same step
 	// as start_work, which opens the plan card when the plan still waits.
-	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" {
+	if start := slices.IndexFunc(mainTools, func(t agent.Tool) bool { return t.Spec().Name == "start_work" }); start >= 0 && work.PlanID == "" && m.coderModel != "" {
 		begin := mainTools[start]
 		mainTools = append(mainTools, orchestraTool("delegate_task", "From chat this only starts or continues the plan's work, as start_work does.", []string{"task_id", "instructions", "model_id?"}, func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			var args struct {

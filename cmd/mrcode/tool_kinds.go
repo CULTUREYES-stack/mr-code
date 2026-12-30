@@ -22,6 +22,9 @@ var workTools = toolSet("fresh_start", "save_key", "set_project_kind", "judge_ch
 // A tool in no kind (an MCP tool) is treated as a change.
 var changeTools = toolSet("run_command", "edit_file", "write_file", "git", "delegate_task", "delegate_tasks")
 
+// coderOnly are the steps that need a Coder: Main working alone has none.
+var coderOnly = toolSet("delegate_task", "delegate_tasks", "check_task", "tell_coder", "pause_lane", "resume_lane", "find_team_models")
+
 // discoveryTools read project files; a run of them folds into one row.
 var discoveryTools = toolSet("read_file", "batch_read", "list_files", "search_files", "find_files", "project_map", "code_navigation")
 

@@ -542,10 +542,10 @@ func (m *model) teamWays() (ways []teamWay) {
 		ways = append(ways, teamWay{"You hold little at once: read the part of a file you need, not the whole.", "Main reads files in parts: it holds little at once."})
 	}
 	coder := m.builder()
-	if coder.struggles() {
+	if m.coderModel != "" && coder.struggles() {
 		ways = append(ways, teamWay{"Hand the Coder one small step at a time, with the exact files and lines, and look at the result before the next.", "The Coder gets one small step at a time: it lost steps or failed checks lately. The checks stay the same."})
 	}
-	if coder.says.Context > 0 && main.says.Context > coder.says.Context {
+	if m.coderModel != "" && coder.says.Context > 0 && main.says.Context > coder.says.Context {
 		ways = append(ways, teamWay{"Give the Coder only the files and lines it needs.", "The Coder gets only the files and lines it needs: it holds less than Main."})
 	}
 	return ways

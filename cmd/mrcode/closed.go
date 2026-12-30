@@ -29,8 +29,8 @@ func (m *model) closedTools(work *agent.Agent) map[string]agent.ClosedTool {
 	}
 	closed := map[string]agent.ClosedTool{}
 	for name, spec := range m.toolsSeen {
-		// One the owner turned off is gone, not closed.
-		if work.Tools.Lookup(name) != nil || len(m.withoutDenied([]agent.Tool{agent.ToolFunc{ToolSpec: spec}})) == 0 {
+		// One the owner turned off is gone, not closed; so is a Coder's when none is set.
+		if work.Tools.Lookup(name) != nil || m.coderModel == "" && (coderOnly[name] || name == "consult_specialist") || len(m.withoutDenied([]agent.Tool{agent.ToolFunc{ToolSpec: spec}})) == 0 {
 			continue
 		}
 		closed[name] = agent.ClosedTool{Spec: spec, Why: m.whyClosed(name, work.PlanID != "")}

@@ -158,7 +158,7 @@ func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 	said := map[string]string{}
 	for _, change := range []changeSize{{Size: smallChange, Changes: true}, {Size: largeChange, Lasting: true}} {
 		m, _ := workerModel(t, workerBlueprint)
-		m.seen, m.modelName = ownRecords(t), "main"
+		m.seen, m.modelName, m.coderModel = ownRecords(t), "main", "coder"
 		m.modelCatalog = []openai.Model{{ID: "main", Reasoning: levelsOf([]string{"low", "high"}, "medium")}}
 		data, _ := json.Marshal(change)
 		if err := m.closePlan("test"); err != nil {
@@ -173,10 +173,10 @@ func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 		}
 		said[change.Size] = strings.Join(record.Allotted, "\n")
 	}
-	if !strings.Contains(said[smallChange], "main at low, because the change is small") || !strings.Contains(said[smallChange], "up to 3 at once") {
+	if !strings.Contains(said[smallChange], "main at low, the others at their own level, because the change is small") || !strings.Contains(said[smallChange], "up to 3 at once") {
 		t.Error(said[smallChange])
 	}
-	if !strings.Contains(said[largeChange], "main at high, because it cannot be undone") || !strings.Contains(said[largeChange], "one at a time, because this change cannot be undone") {
+	if !strings.Contains(said[largeChange], "main at high, the others at their own level, because it cannot be undone") || !strings.Contains(said[largeChange], "one at a time, because this change cannot be undone") {
 		t.Error(said[largeChange])
 	}
 }
@@ -328,21 +328,26 @@ func TestAnUnchangedChangeKeepsTheInstructions(t *testing.T) {
 	}
 }
 
-// What the card says of the team is what Main is told, line for line, also
-// when Main's own model builds.
+// What the card says of the team is what Main is told, line for line. Alone,
+// there is no Coder to speak of, and tasks go one after the other.
 func TestTheCardSaysWhatMainIsTold(t *testing.T) {
 	ownSettings(t)
 	for _, coder := range []string{"coder", ""} {
 		m, _ := workerModel(t, workerBlueprint)
 		m.seen, m.modelName, m.coderModel = ownRecords(t), "main", coder
 		m.modelCatalog = []openai.Model{{ID: "main", ContextLength: 9000}, {ID: "coder", ContextLength: 900}}
-		m.seen.change("Coder", m.baseURL, m.builder().id, func(r *modelRecord) { r.Answers, r.Steps = 9, "xxxxx" })
+		m.seen.change("Coder", m.baseURL, "coder", func(r *modelRecord) { r.Answers, r.Steps = 9, "xxxxx" })
 		card, told := strings.Join(m.allotted(changeSize{Size: newWork}), "\n"), m.teamMethod()
-		if !strings.Contains(card, "one small step at a time") || !strings.Contains(told, "one small step at a time") || !strings.Contains(card, "one at a time, because the Coder lost steps") || m.besideNowMost().most != 1 {
-			t.Errorf("coder %q: card %s\ntold %s", coder, card, told)
+		if m.besideNowMost().most != 1 || !strings.Contains(card, "one at a time") {
+			t.Errorf("coder %q: card %s", coder, card)
 		}
-		if smaller := coder != ""; strings.Contains(card, "only the files and lines") != smaller || strings.Contains(told, "only the files and lines") != smaller {
-			t.Errorf("coder %q: card %s\ntold %s", coder, card, told)
+		for _, way := range []string{"one small step at a time", "only the files and lines"} {
+			if with := coder != ""; strings.Contains(card, way) != with || strings.Contains(told, way) != with {
+				t.Errorf("coder %q, %q: card %s\ntold %s", coder, way, card, told)
+			}
+		}
+		if coder == "" && strings.Contains(card+told, "Coder") {
+			t.Errorf("alone, a Coder is spoken of: %s\n%s", card, told)
 		}
 	}
 }

@@ -297,10 +297,16 @@ func TestHeadlessPendingDraft(t *testing.T) {
 		})
 		root := t.TempDir()
 		studied(t, root)
-		out := runProgram(t, root, model, nil, "run", "--trusted", "make a file")
 		m := testModel()
 		real, _ := filepath.EvalSymlinks(root)
 		m.stateDir, _ = sessionDir(real)
+		if starts == "delegate_task" { // only a team hands over
+			team, _ := json.Marshal(providerProfile{BaseURL: model, Model: "local", CoderModel: "coder"})
+			if err := writeState(filepath.Join(m.settingsDir(), "provider.json"), team, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := runProgram(t, root, model, nil, "run", "--trusted", "make a file")
 		if q := m.chooseQuestionWaiting(); out.code != 4 || q == nil || len(q.Options) != 3 || !strings.HasPrefix(q.Options[0], "Full plan") {
 			t.Fatalf("%s: the question which plan is not waiting: %+v", starts, out)
 		}

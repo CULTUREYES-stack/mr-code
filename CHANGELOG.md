@@ -34,6 +34,7 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
 - **One handover, one check.** The Coder reports once to Main, with a step of its own that ends its part, whichever model it is. Main reads the work, then its check runs once: a check that passes without the work is told there, and a finished task right before or after it is looked at again only when files changed. The whole is checked together at the end.
+- **Working alone is one path.** With no Coder, Main builds the plan himself, one task at a time. He hands nothing over and brings in no other model; before, he could hand a task to a second copy of himself. A check that just passed on the same files is not run again at the end.
 - Main hears when a Coder took many steps that changed no file. The first count after a change was lost before, so it came twice as late.
 - Main can hand back a finished task he finds wrong, and a mistake in a test file is repaired in its task, with no new plan.
 - Main keeps his commands while a plan is written, so he can see what is installed before he plans on it.

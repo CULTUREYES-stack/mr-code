@@ -775,6 +775,22 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 				continue
 			}
 		}
+		// Alone, what just passed on these very files is not run again.
+		if m.coderModel == "" && !measures(t) {
+			run, ran, err := m.lastCheck(plan.ID, t.ID)
+			if err != nil {
+				return report.String(), err
+			}
+			if ran && run.Status == "passed" && run.ProofVersion == currentProofVersion && before != "" && run.Workspace == before && strings.TrimSpace(run.Command) == strings.TrimSpace(t.Check) && (run.By != "neighbour" || t.Observed() == "") {
+				run.By, run.At = "final", ""
+				if err := m.recordExecution(run); err != nil {
+					return report.String(), err
+				}
+				same[strings.TrimSpace(t.Check)] = t.ID
+				m.step("Task " + t.ID + "'s check already passed on these files.")
+				continue
+			}
+		}
 		passed, output, err := m.checkTask(ctx, plan, t, "final")
 		if err != nil {
 			return report.String(), err

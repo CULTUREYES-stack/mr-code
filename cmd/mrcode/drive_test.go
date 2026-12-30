@@ -812,14 +812,14 @@ func TestMrCodeRunsTheCheckWhenTheModelSaysDone(t *testing.T) {
 	}
 	board, _ := m.evaluateSpec(context.Background(), m.readSpec())
 	// Two runs on different files (before and after b.txt), none on the same
-	// files twice, then the final proof.
+	// files twice, the final proof's included.
 	checks := 0
 	for _, line := range said {
 		if strings.HasPrefix(line, "Checking task 1") {
 			checks++
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || board.Pending || board.Proven != 1 || checks != 3 {
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || board.Pending || board.Proven != 1 || checks != 2 {
 		t.Fatalf("checks=%d board=%s said=%q", checks, board.Summary(), said)
 	}
 }

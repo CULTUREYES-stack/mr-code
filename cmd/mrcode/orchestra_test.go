@@ -44,16 +44,13 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.modelCatalog = []openai.Model{{ID: "coder"}}
+	m.modelCatalog, m.coderModel = []openai.Model{{ID: "coder"}}, "coder"
 	m.specialists = map[string]string{"debugging": "specialist"}
 	var assignments int
 	approve := m.project.ApproveCommand
 	m.project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
 		if action == "Assign model" {
 			assignments++
-			if !strings.Contains(detail, "Role: Coder\nModel: coder") {
-				t.Fatalf("approval did not name the on-demand assignment: %s", detail)
-			}
 		}
 		return approve(ctx, action, detail)
 	}
@@ -139,8 +136,8 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		t.Fatalf("the user did not see the handoffs and verification in order: %s", got)
 	}
 	status, step := m.finishPlan(context.Background(), job, &turn, &err)
-	if assignments != 1 || m.coderModel != "" {
-		t.Fatalf("on-demand Coder should be approved once without changing the project defaults; approvals=%d, saved Coder=%q", assignments, m.coderModel)
+	if assignments != 0 || m.coderModel != "coder" {
+		t.Fatalf("the owner's own Coder was asked for again or changed: approvals=%d, Coder=%q", assignments, m.coderModel)
 	}
 	if err != nil || checks != 2 || requests != len(steps) || step != "close" || status != "1/1 proven · closed" {
 		t.Fatalf("unexpected outcome: %s, %s, %d requests, %d checks, %v", status, step, requests, checks, err)
@@ -1017,5 +1014,63 @@ func TestAFinishedTaskMainFoundWrongOpensAgain(t *testing.T) {
 	board, err := m.evaluateSpec(t.Context(), plan)
 	if err != nil || board.Built != 0 || board.Reopened || !slices.Contains(board.Ready, "1") {
 		t.Fatalf("built %d, ready %v, held alone %t: %v", board.Built, board.Ready, board.Reopened, err)
+	}
+}
+
+// Working alone is one path: Main writes, checks and goes on. No step hands
+// over, and what just passed on the same files is not run again at the end.
+func TestMainAloneHandsNothingOver(t *testing.T) {
+	m, _ := workerModel(t, builtBlueprint)
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.modelName = "main"
+	ran := map[string]int{}
+	m.passing = func(text string) {
+		if strings.HasPrefix(text, "Checking task") {
+			ran[text]++
+		}
+	}
+	step := 0
+	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		for _, tool := range request.Tools {
+			if coderOnly[tool.Name] || tool.Name == "consult_specialist" {
+				t.Errorf("step %d still offers %s", step, tool.Name)
+			}
+		}
+		if said := requestText(request); strings.Contains(said, "delegate_") || strings.Contains(said, "its own Coder") || strings.Contains(said, "consult_specialist") {
+			t.Errorf("step %d still speaks of handing over:\n%s", step, said)
+		}
+		step++
+		switch step {
+		case 1:
+			return toolStep("write_file", `{"path":"a.txt","content":"first task"}`)
+		case 2:
+			return toolStep("run_command", `{"command":"git grep --no-index -q first a.txt"}`)
+		case 3:
+			return toolStep("write_file", `{"path":"b.txt","content":"second task"}`)
+		case 4:
+			return toolStep("run_command", `{"command":"git hash-object b.txt"}`)
+		}
+		return sayStep("Both files are written.")
+	})}
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.drivePlan(&work, j.Spec)
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(context.Background(), m.readSpec())
+	if err != nil || board.Pending || step != 5 {
+		t.Fatalf("not proven in one go, %d steps: %v %s", step, err, board.Summary())
+	}
+	// Task 1 is looked at once more after task 2 changed the files; task 2's own
+	// run counts.
+	if first, second := ran[checkingLine("1", builtFirst)], ran[checkingLine("2", builtSecond)]; first != 1 || second != 0 {
+		t.Errorf("checked again by the program: %v", ran)
 	}
 }
