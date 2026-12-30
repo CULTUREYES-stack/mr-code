@@ -22,11 +22,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// startWork runs a work turn on the project's open plan. It is the one way in:
-// the owner approving the plan card, typing /work, or asking in plain words
-// and Mr. Code starting the work all come here. The turn runs until the whole
-// plan is proven or the owner is needed; the owner can keep typing, and what
-// they send reaches Mr. Code at its next step.
+// startWork runs a work turn on the open plan, from the plan card, /work or the
+// model's start_work. It runs until the plan is proven or the owner is needed;
+// what they type meanwhile reaches the next step.
 func (m *model) startWork(text string) tea.Cmd {
 	if !m.blueprintLocked {
 		m.addBlock("notice", "Work", "No plan is approved yet. Say what you want.")
@@ -40,8 +38,15 @@ func (m *model) startWork(text string) tea.Cmd {
 		m.status = "Mr. Code is already working · Esc stops"
 		return nil
 	}
-	if !m.draftWaits() && m.planOutdated() {
+	if !m.ownWaits() && m.planOutdated() {
 		m.addBlock("notice", "The plan comes first", "The design changed, so the plan is revised first and waits for your yes. To keep the plan as it is, type /plan cancel.")
+		if text != "" && !strings.HasPrefix(text, agent.NotePrefix) {
+			// Main reads the owner's words, and in his instructions that the plan
+			// is revised first.
+			m.busy = true
+			m.status = "Waiting for model · Esc cancels"
+			return m.runTurn(text, "plan")
+		}
 		return m.goOn(followDesign)
 	}
 	if text == "" {
@@ -89,11 +94,17 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        "start_work",
-			Description: "Start or go on with the approved plan, when the owner asks for it in any words. A plan that waits: this opens its card.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+			Description: "Start or go on with the approved plan, when the owner asks for it in any words. What waits for their yes: this opens its card.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"open_plan":{"type":"boolean","description":"true when the owner asks for the work on the plan that is open already, also while something for the next one waits"}}}`),
 		},
-		Run: func(ctx context.Context, _ json.RawMessage) (agent.ToolResult, error) {
-			if card, waiting := m.waitingDraft(); waiting {
+		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+			var args struct {
+				OpenPlan bool `json:"open_plan"`
+			}
+			_ = json.Unmarshal(raw, &args)
+			// A plain yes is to the card. A study holds the open plan's work only
+			// until the owner asks for that work.
+			if card, waiting := m.waitingDraft(); waiting && !(card.Kind == "study" && args.OpenPlan) {
 				review()
 				then := "the work then starts"
 				if card.Kind != "" {
@@ -126,7 +137,7 @@ func (m *model) startWorkTool(ready, review func()) agent.Tool {
 const asReadField = `"as_read":{"type":"boolean","description":"In place of the text: the one last sent, unchanged"}`
 
 // answerField is Main's word back to the advisors.
-const answerField = `"answer":{"type":"string","description":"After the advisors spoke, when they need one more round: your answer to what they asked, and what you ask them. Left out: you close the talk"}`
+const answerField = `"answer":{"type":"string","description":"Only for one more round, on a point that changes the work and that you cannot settle: your answer to what they asked, and what you ask them. Left out: you close the talk"}`
 
 // changesField corrects a piece in place, so one wrong line is one line sent.
 const changesField = `"changes":{"type":"array","description":"In place of the text: only what differs from the one last sent or approved. Follow each change to every line it touches, before and after it, and correct those in the same call","items":{"type":"object","properties":{"old":{"type":"string","description":"The words that stand there now, exactly, enough of them to be found once"},"new":{"type":"string","description":"What stands there instead"}},"required":["old","new"]}}`
@@ -184,7 +195,16 @@ func (m *model) pieceSent(kind, whole string, asRead bool, changes wordChanges) 
 			if change.New != "" && strings.Count(whole, change.New) == 1 && (!strings.Contains(whole, change.Old) || strings.Contains(change.New, change.Old)) {
 				continue
 			}
-			if n := strings.Count(whole, change.Old); change.Old == "" || n != 1 {
+			n := strings.Count(whole, change.Old)
+			// Spaces at the end of a line are not seen, so the words may come
+			// back without them.
+			if passage := tools.LooseEnds(change.Old); n == 0 && passage != nil {
+				places := passage.FindAllString(whole, -1)
+				if n = len(places); n == 1 {
+					change.Old = places[0]
+				}
+			}
+			if change.Old == "" || n != 1 {
 				return "", fmt.Errorf("nothing was changed. These words stand there %d times, not once: %q. Copy them as they stand, with enough around them", n, clipRunes(change.Old, 200))
 			}
 			whole = strings.Replace(whole, change.Old, change.New, 1)
@@ -278,9 +298,14 @@ func (m *model) lastPiece(kind, open string) string {
 		return sent
 	}
 	if kind != "plan" {
-		return cmp.Or(m.beginText(kind+".draft.md"), m.beginText(kind+".md"), m.beginText(kind+".before.md"))
+		text := cmp.Or(m.beginText(kind+".draft.md"), m.beginText(kind+".md"))
+		if text == "" && kind == "design" {
+			text = m.beginText(replacedDesign)
+		}
+		return text
 	}
-	if draft, err := os.ReadFile(m.draftPath()); err == nil && len(draft) > 0 {
+	path, _ := m.ownDraft()
+	if draft, err := os.ReadFile(path); err == nil && len(draft) > 0 {
 		return string(draft)
 	}
 	text, _, _, _ := m.openPlan()
@@ -310,6 +335,12 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err := json.Unmarshal(raw, &args); err != nil {
 				return agent.ToolResult{Content: "Send the plan as {\"plan\": \"...\", \"unknown\": [], \"can_undo\": true, \"undo\": \"...\"}.", IsError: true}, nil
 			}
+			// Something new goes into the open plan; a whole one would replace it.
+			_, open, _, _ := m.openPlan()
+			into := m.newWay() != "" && m.beginText(chosenFile) != ""
+			if into && strings.TrimSpace(args.Plan) != "" {
+				return agent.ToolResult{Content: "The plan was not saved: a plan is open and this goes into it. Send changes: only the lines that differ or are new.", IsError: true}, nil
+			}
 			var err error
 			if args.Plan, err = m.pieceSent("plan", args.Plan, args.AsRead, args.Changes); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
@@ -329,14 +360,14 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return unsaved("this conversation has no saved session yet.")
 			}
 			plan := spec.Parse(body)
-			unstudied := m.beginStage() != ""
+			unstudied := m.stageOf(body, plan) != ""
 			judged := m.judgeChange(ctx, planAreas(plan), args.saidOfChange)
 			straightWhy := strings.TrimSpace(args.Straight)
 			way, err := m.wayToPlan(ctx, straightWhy, plan, body, judged, false)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			if _, waiting := m.waitingBegin(); way != "" && (waiting || unstudied && straightWhy == "" || way == notChosen) {
+			if way != "" && (m.beginWaits() || unstudied && straightWhy == "" || strings.HasPrefix(way, notChosen)) {
 				// What comes before the plan: its own words wait for it.
 				return unsaved(way + ".")
 			}
@@ -347,18 +378,39 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				return unsaved("its approved data could not be read: " + err.Error())
 			}
 			_, old, _, revising := m.openPlan()
-			var faults []string
-			if formErr != nil {
+			var faults, notes []string
+			if formErr != nil && onlyNoted(formErr) {
+				notes = strings.Split(strings.TrimPrefix(formErr.Error(), "\n- "), "\n- ")
+			} else if formErr != nil {
 				faults = append(faults, strings.TrimPrefix(formErr.Error(), "\n- "))
 			}
 			if revising && strings.TrimSpace(args.Why) == "" {
 				faults = append(faults, "the owner has an open plan, so say in \"why\", in at most two plain lines, why it changes and what is different for them. Their card opens with it")
 			}
+			if into {
+				for _, was := range open.Tasks {
+					now, stays := plan.Task(was.ID)
+					if stays && (len(was.Touches) == 0 || slices.ContainsFunc(was.Touches, func(file string) bool { return slices.Contains(now.Touches, file) })) {
+						continue // corrected, not another task under its number
+					}
+					if run, ran, err := m.lastCheck(open.ID, was.ID); err != nil {
+						return agent.ToolResult{}, err
+					} else if was.Done || ran && run.Status == "passed" {
+						faults = append(faults, "task "+was.ID+" is built and stays in the plan: new work is a task of its own")
+					}
+				}
+			}
 			gap := m.planGap(body)
 			if way != "" && strings.Contains(way, gap) {
 				gap = ""
 			}
-			if why := allFaults(append(faults, way, fixFault(body, plan), m.observedFault(body, plan, judged), dataWhy, usersFault(spec.ReadBlueprint(body), judged), gap)...); why != "" {
+			beyond, unseen := "", []string(nil)
+			if revising && m.newWay() == fixPlanKind {
+				beyond, unseen = fixFault(body, plan, old)
+			} else if spec.ReadBlueprint(body).IsFix() {
+				beyond, unseen = fixFault(body, plan, spec.Spec{})
+			}
+			if why := allFaults(append(faults, way, beyond, dataWhy, gap)...); why != "" {
 				return unsaved(why + "." + onlyThat("plan"))
 			}
 			if way, err = m.wayToPlan(ctx, straightWhy, plan, body, judged, true); err != nil {
@@ -366,6 +418,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			} else if way != "" {
 				return unsaved(way + ".")
 			}
+			notes = append(append(notes, unseen...), m.observedFault(body, plan, judged), usersFault(spec.ReadBlueprint(body), judged), m.restsOnNothing(body))
 			// Advisors read each plan before the owner does, so one whose tasks
 			// changed since the owner saw it is read again.
 			if seen, waiting := m.waitingPlan(); waiting && !reflect.DeepEqual(spec.Parse(string(seen.blueprint)).Tasks, spec.Parse(body).Tasks) && !m.advised("plan-changed") {
@@ -373,6 +426,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 				m.markAdvised("plan-changed")
 			}
 			if result, waits := m.advisorsFirst(ctx, "plan", body, args.Answer, "- Clear: you close it. propose_plan without \"answer\", as_read or with changes. Advice you leave out goes under \"Not in this plan\", with why."); waits {
+				result.Content += m.notesFor("plan", notes...)
 				return result, nil
 			}
 			// The card says it when nobody studied this; an owner who already
@@ -389,7 +443,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			if err := m.showJudged(ctx, body, old.ID, judged, data); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
-			if err := writeState(m.whyPath(), []byte(strings.TrimSpace(args.Why)), false); err != nil {
+			if err := writeState(m.beginPath("why"), []byte(strings.TrimSpace(args.Why)), false); err != nil {
 				return agent.ToolResult{Content: "The plan was not saved: " + err.Error(), IsError: true}, nil
 			}
 			// Last, so a plan said to be not saved has no card.
@@ -398,7 +452,7 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			m.forgetAdvised("plan-changed")
 			proposed(tasks)
-			hints := m.planHints(spec.Parse(body), body)
+			hints := m.planHints(spec.Parse(body), body) + m.notesFor("plan", notes...)
 			if revising {
 				return agent.ToolResult{Content: fmt.Sprintf("Revised plan saved with %s (%s). Its card opens for the owner, with your reason.\nSay what changed in two or three plain sentences; in the work, begin with NEEDS_OWNER:", tasksWord(tasks), cmp.Or(m.planChanges(old, spec.Parse(body)), "no task changes")) + planDetails(old, spec.Parse(body)) + m.unnamedDecisions() + hints, AwaitOwner: hints == ""}, nil
 			}
@@ -412,10 +466,16 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 func (m *model) keepDraft(body string) error {
 	path := m.sessionPath + ".draft.md"
 	if _, open, _, ok := m.openPlan(); ok {
-		if before := m.draftPath(); before != path && before != "" {
+		before, work := m.ownDraft()
+		work = m.working || work && fileReadable(before)
+		if before != path && before != "" {
 			_ = os.Remove(before) // The newer revision takes its place.
 		}
-		if err := writeState(m.beginPath("revision"), []byte(open.ID+"\n"+filepath.Base(path)), false); err != nil {
+		marker := open.ID + "\n" + filepath.Base(path)
+		if work {
+			marker += "\n" + workDraft
+		}
+		if err := writeState(m.beginPath("revision"), []byte(marker), false); err != nil {
 			return err
 		}
 	}
@@ -433,7 +493,7 @@ func (m *model) showJudged(ctx context.Context, body, oldPlan string, judged cha
 	if err != nil {
 		return err
 	}
-	return errors.Join(writeState(m.sizePath(), []byte(m.sizeText(judged)+dataLines), false), writeState(m.planChangePath(), change, false))
+	return errors.Join(m.notePlanFrom(), writeState(m.beginPath(judgedFor), []byte(filepath.Base(m.sessionPath)), false), writeState(m.beginPath(planSize), []byte(m.sizeText(judged)+dataLines), false), writeState(m.beginPath("change.json"), change, false))
 }
 
 // planFileMsg is a plan the owner wrote by hand, judged for its card.
@@ -464,7 +524,7 @@ func tasksWord(n int) string {
 
 func provenLine(n int) string {
 	if n == 1 {
-		return "The check passed again on the final files."
+		return "The check passed on the final files."
 	}
 	return fmt.Sprintf("All %d checks passed together on the same files.", n)
 }

@@ -58,6 +58,7 @@ var stepNames = map[string]string{
 	"propose_design":      "☰ Map and design drawn",
 	"propose_plan":        "☰ Plan drafted",
 	"start_work":          "▶ Start the work",
+	"set_aside":           "☰ Something to set aside",
 	"open_project":        "↪ Open the project",
 	"search_conversation": "⌕ Search the conversation",
 	"read_imported_chat":  "⌕ Read an imported chat",
@@ -66,7 +67,7 @@ var stepNames = map[string]string{
 	"ask_secret":          "⚿ A key from you",
 	"save_key":            "⚿ Keep a key in .env",
 	"find_team_models":    "⌕ Look for team models",
-	"keep_note":           "✎ Kept for the end",
+	"keep_note":           "✎ Kept a note",
 	causeTool:             "⚑ Found where the fault is",
 	tryTool:               "⚒ Try to break it",
 	"save_general_rule":   "✎ Rule for every project",
@@ -74,6 +75,8 @@ var stepNames = map[string]string{
 	"stop_shell":          "■ Stop a shell in the background",
 	"mcp_servers":         "⚙ Servers and plugins",
 	"find_server_tools":   "⌕ Tools of the servers",
+	"check_task":          "✓ Check a task",
+	reportToMain:          "✓ Report to Main",
 	"tell_coder":          "✎ Told the Coder",
 	"wait_lane":           "◷ Wait for the work in the background",
 	"pause_lane":          "‖ Pause the work in the background",
@@ -173,6 +176,13 @@ func stepTitle(name string, raw json.RawMessage) string {
 		var s struct{ Name, Search string }
 		_ = json.Unmarshal(raw, &s)
 		return "✦ Skill " + firstLineOf(cmp.Or(s.Name, s.Search))
+	}
+	if name == "run_command" {
+		if commands := commandsFromArgs(raw); len(commands) > 1 {
+			return stepIcons[name] + " " + cmp.Or(firstLineOf(a.Description), fmt.Sprintf("Run %d commands", len(commands)))
+		} else if len(commands) == 1 {
+			a.Command = commands[0]
+		}
 	}
 	if plain, ok := stepNames[name]; ok && a.Command == "" && a.Path == "" && a.Query == "" {
 		return plain

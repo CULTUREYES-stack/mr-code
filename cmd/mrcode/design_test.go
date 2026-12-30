@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,6 +117,9 @@ func TestThePlansShapeNamesTheDesignsLines(t *testing.T) {
 	}
 	if err := writeState(m.beginPath("design.md"), []byte(serviceDesign), false); err != nil {
 		t.Fatal(err)
+	}
+	if names, _ := designLines("- **S1 — The day** opens first\n- **D2** one table"); !slices.Equal(names, []string{"S1", "D2"}) {
+		t.Fatalf("a titled line is not read: %v", names)
 	}
 	names, _ := designLines(serviceDesign)
 	for _, name := range names {
@@ -245,13 +249,10 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 	// Nothing accepted is missing at the lock, whatever road the text took.
 	whole := string(card.blueprint)
 	for want, broken := range map[string]string{
-		"no condition for K1":      regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
-		"words a line":             strings.Replace(whole, "keeps it.", "may keep it.", 1),
-		"'proof:' and the task":    strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
-		"K9 is not in an approved": strings.Replace(whole, "- **K1**", "- **K9** nobody approved this because: x proof: 1\n  - **K1**", 1),
-		"rests on D9":              strings.Replace(whole, "because: you asked for it", "because: D9", 1),
-		"task 4, which K1 names":   strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
-		"because:' and the fact":   strings.Replace(whole, "because: you asked for it.", "", 1),
+		"no condition for K1":                regexp.MustCompile(`(?m)^.*\*\*K1\*\*.*\n`).ReplaceAllString(whole, ""),
+		"words a line":                       strings.Replace(whole, "keeps it.", "may keep it.", 1),
+		"K9 is not in an approved":           strings.Replace(whole, "- **K1**", "- **K9** nobody approved this because: x proof: 1\n  - **K1**", 1),
+		"of the approved design differently": strings.Replace(whole, "proof: 1 (a user", "(a user", 1),
 	} {
 		if broken == whole {
 			t.Fatalf("%s: nothing was taken away", want)
@@ -261,6 +262,19 @@ func TestThePlanTestsWhatTheDesignPromised(t *testing.T) {
 		}
 		if _, _, _, open := m.openPlan(); open {
 			t.Fatal("it was locked")
+		}
+	}
+	// What is only its form was Main's to weigh: the owner's yes is taken.
+	for form, broken := range map[string]string{
+		"rests on D9":            strings.Replace(whole, "because: you asked for it", "because: D9", 1),
+		"task 4, which K1 names": strings.Replace(whole, "proof: 1 (a user", "proof: 4 (a user", 1),
+		"because:' and the fact": strings.Replace(whole, "because: you asked for it.", "", 1),
+	} {
+		if broken == whole {
+			t.Fatalf("%s: nothing was taken away", form)
+		}
+		if fault := m.lockFault(broken, ""); fault != "" {
+			t.Fatalf("the yes was refused for form: %q", fault)
 		}
 	}
 	// On the card the owner is told, and Mr. Code mends it.
@@ -288,7 +302,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	m.width, m.height = 110, 60
 	m.project.ApproveCommand = approveAll
 	m.setProjectKind("service", "owner", "")
-	for name, text := range map[string]string{"study.md": sampleStudy, "design.md": serviceDesign} {
+	for name, text := range map[string]string{"study.before.md": sampleStudy, "design.md": serviceDesign} {
 		if err := writeState(m.beginPath(name), []byte(text), false); err != nil {
 			t.Fatal(err)
 		}
@@ -365,6 +379,12 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	if _, err := again.RunTurn(context.Background(), nil, "go on"); !errors.Is(err, errRevisedPlan) {
 		t.Fatalf("the drive went on: %v", err)
 	}
+	// Main revises the plan himself: nobody is asked to say continue.
+	after.working, after.busy = true, false
+	if _, cmd := after.Update(turnDoneMsg{err: errRevisedPlan}); cmd == nil || !after.busy || after.working {
+		t.Fatalf("the work stopped and waits to be told to go on: busy %t", after.busy)
+	}
+	after.busy = false
 	if _, err := os.Stat(filepath.Join(root, "locale.json")); err == nil {
 		t.Fatal("something was built")
 	}
@@ -372,7 +392,7 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 		text := carry(fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: more\n  check: git hash-object locale.json\n  as a user: sign up\n"), names...)
 		return callTool(t, after.proposePlanTool(func(int) {}), map[string]any{"plan": text, "why": "The design changed.", "unknown": []string{}, "can_undo": true, "undo": "edit it back"})
 	}
-	if got := revise("K1", "F1"); !got.IsError || !strings.Contains(got.Content, "F1 in an approved design: there is none") {
+	if got := revise("K1", "F1"); !got.IsError || !strings.Contains(got.Content, "no condition for F2") {
 		t.Fatalf("the plan for the old design passed: %+v", got)
 	}
 	if got := revise("K1", "F2"); got.IsError {
@@ -384,10 +404,8 @@ func TestAWrongDecisionOpensTheDesign(t *testing.T) {
 	if after.planOutdated() || after.revisedPlanWaits() || after.beginText("design.md") != strings.TrimSpace(serviceDesign) {
 		t.Fatalf("cancelling did not bring back the design of the open plan:\n%s", after.beginText("design.md"))
 	}
-	for name, text := range map[string]string{after.beginPath("design.draft.md"): redone, after.sessionPath + ".draft.md": string(draft)} {
-		if err := writeState(name, []byte(text), false); err != nil {
-			t.Fatal(err)
-		}
+	if err := errors.Join(after.keepDraft(string(draft)), writeState(after.beginPath("design.draft.md"), []byte(redone), false)); err != nil {
+		t.Fatal(err)
 	}
 	begin, _ := after.waitingBegin()
 	after.specCard, after.draftReady = &begin, true
@@ -415,8 +433,6 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// Left by an earlier plan; it is not this plan's.
-		put("design.before.md", "- **K9** another plan's")
 		if first != "" {
 			put("study.md", sampleStudy)
 			put("design.md", first)
@@ -440,6 +456,11 @@ func TestTheDesignOfAnOpenPlanIsNeverLost(t *testing.T) {
 		if !m.planOutdated() {
 			t.Fatal("the plan is not held")
 		}
+		m.client, _ = openai.New(openai.Config{BaseURL: "http://127.0.0.1", Model: "test-model"})
+		if m.startWork("also keep the old export"); !m.busy || m.working {
+			t.Fatal("the owner's words did not go to Main")
+		}
+		m.busy = false
 		m.cancelStart()
 		if m.planOutdated() || m.beginText("design.md") != strings.TrimSpace(first) {
 			t.Fatalf("the plan goes on with another design: %q", m.beginText("design.md"))

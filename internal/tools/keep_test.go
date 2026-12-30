@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
@@ -169,7 +171,7 @@ func TestAFloodOfIgnoredFilesLeavesTheOthersKept(t *testing.T) {
 
 // The servers file is the owner's: a command in the sandbox does not write it.
 func TestACommandDoesNotWriteTheServersFile(t *testing.T) {
-	if sandboxHere("") == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	_, run, read := keepProject(t, map[string]string{".mcp.json": "{}"})
@@ -204,6 +206,38 @@ func TestACommandRunsInTheCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "made.txt")); err == nil {
 		t.Error("the command wrote in the project")
+	}
+}
+
+// A trial is boxed around its copy alone, even in a trusted project: the
+// project is out of reach, whatever path the command builds.
+func TestATrialIsBoxedAroundItsCopy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProject(root, func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Trusted = func() bool { return true }
+	dir, done, err := p.Copy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if boxed, writable := p.sandboxFolders(context.WithValue(context.WithValue(context.Background(), copyKey{}, dir), trialKey{}, dir), nil); boxed != dir || len(writable) != 0 {
+		t.Fatalf("a trial's box is built around %s %v, want the copy alone (%s)", boxed, writable, dir)
+	}
+	if sandboxAvailableForTest() == SandboxNone {
+		t.Skip("no sandbox on this system")
+	}
+	result, err := p.TryInCopy(context.Background(), dir, "echo ok > made.txt", false, 30*time.Second)
+	if err != nil || strings.Contains(result.Content, "not sandboxed") {
+		t.Fatalf("a trusted project's trial ran outside the sandbox: %v %s", err, result.Content)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); err != nil {
+		t.Errorf("the copy stayed writable: %s", result.Content)
 	}
 }
 
@@ -319,7 +353,7 @@ func TestAKeyFileUndoCannotHoldStays(t *testing.T) {
 
 // A trial runs again with the network it had: closed.
 func TestATrialKeepsTheNetworkShut(t *testing.T) {
-	if sandboxHere("") == SandboxNone || runtime.GOOS == "windows" {
+	if sandboxAvailableForTest() == SandboxNone || runtime.GOOS == "windows" {
 		t.Skip("no sandbox here")
 	}
 	app := httptest.NewServer(http.NotFoundHandler())
@@ -358,5 +392,73 @@ func TestATrialNamesTheCopy(t *testing.T) {
 		if got := p.inCopy(command, "COPY"); got != want {
 			t.Errorf("%s\n got %s\nwant %s", command, got, want)
 		}
+	}
+}
+
+// A file another Coder writes while the files are being kept is new, never
+// one that could not be kept.
+func TestAFileWrittenBesideIsNotLeftOut(t *testing.T) {
+	p, _, _ := keepProject(t, map[string]string{"a.txt": "one", ".env": "KEY=x"})
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+				_ = os.WriteFile(filepath.Join(p.Root, fmt.Sprintf("new-%d.txt", i)), []byte("x"), 0o600)
+			}
+		}
+	}()
+	for range 8 {
+		if p.KeepFiles(t.Context()) == "" {
+			t.Error("nothing was kept")
+		}
+	}
+	close(stop)
+	<-done
+	lists, _ := filepath.Glob(filepath.Join(p.plainDir(), "*.left"))
+	if len(lists) == 0 {
+		t.Fatal("the private file is named nowhere")
+	}
+	for _, list := range lists {
+		if data, _ := os.ReadFile(list); strings.Contains(string(data), "new-") || !strings.Contains(string(data), ".env") {
+			t.Fatalf("%s", data)
+		}
+	}
+}
+
+// Several commands go in one step: a failure stops none, each is approved on
+// its own, and the report says which broke. The owner's no stops the rest.
+func TestSeveralCommandsRunInOneStep(t *testing.T) {
+	p, _, read := keepProject(t, map[string]string{"a.txt": "one"})
+	asked := 0
+	p.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
+		asked++
+		return !strings.Contains(detail, "never"), nil
+	}
+	got, err := p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo first","exit 3","echo last > b.txt"]}`))
+	if err != nil || !got.IsError || asked != 3 || !strings.HasPrefix(got.Content, "1 of 3 broke: 2.") || !strings.Contains(got.Content, "first") || strings.TrimSpace(read("b.txt")) != "last" {
+		t.Fatalf("%v, asked %d: %s", err, asked, got.Content)
+	}
+	if run := got.Execution; run == nil || run.Status != "failed" || run.ExitCode == nil || *run.ExitCode != 3 {
+		t.Fatalf("%+v", run)
+	}
+	got, _ = p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo never","echo after > c.txt"]}`))
+	if !got.IsError || read("c.txt") != "" || !strings.HasPrefix(got.Content, OwnerDenied) || !strings.Contains(got.Content, "Not run after that: 2 to 2.") {
+		t.Fatal(got.Content)
+	}
+	if got, err = p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo alone"]}`)); err != nil || got.Execution.Command != "echo alone" {
+		t.Fatalf("%v %+v", err, got.Execution)
+	}
+	got, err = p.runCommand(t.Context(), json.RawMessage(`{"background":true,"commands":["sleep 5","sleep 5"]}`))
+	p.StopShell(1)
+	p.StopShell(2)
+	if err != nil || got.Execution.Status != "running" || got.Execution.ExitCode != nil || !strings.HasPrefix(got.Content, "0 of 2 passed. Still running, no result yet: 1, 2.") {
+		t.Fatalf("%v %s", err, got.Content)
+	}
+	if got, err = p.runCommand(t.Context(), json.RawMessage(`{"command":"echo one","commands":["echo two"]}`)); err != nil || got.IsError || !strings.HasPrefix(got.Content, "All 2 passed.") {
+		t.Fatalf("%v %s", err, got.Content)
 	}
 }

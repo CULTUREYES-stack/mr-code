@@ -65,7 +65,7 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
 	current := regexp.MustCompile(`Current task (\d):`)
 	coderTask := regexp.MustCompile(`Task (\d): Make the`)
-	handoffs := map[string]int{}
+	handoffs, handed := map[string]int{}, map[string]bool{}
 	coderSteps := map[string]int{}
 	var resumed string
 	call := func(name, args string) provider.Event {
@@ -117,6 +117,11 @@ func TestEachTaskGetsWhatItNeedsAndNoMore(t *testing.T) {
 			} else if !told {
 				t.Errorf("Main on task %s lost the owner's answer", task)
 			}
+			if handed[task] {
+				handed[task] = false
+				return &scriptStream{events: []provider.Event{call("check_task", `{"task_id":"`+task+`"}`)}}, nil
+			}
+			handed[task] = true
 			handoffs[task]++
 			event = call("delegate_task", `{"task_id":"`+task+`","model_id":"","instructions":"main-mark-`+task+` go, try `+fmt.Sprint(handoffs[task])+`"}`)
 			return &scriptStream{events: []provider.Event{event}}, nil
@@ -306,7 +311,7 @@ func TestTheProgramSendsThePlanWholeOrStops(t *testing.T) {
 			if err := errors.Join(setSetting("context_tokens", 2000), saveSettings()); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { contextTokensUnknown = 128000 })
+			t.Cleanup(func() { contextTokensMost = 0 })
 		}
 		scope := "one file"
 		if small {

@@ -18,11 +18,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// The home folder is where Mr. Code is started, never a project. Started
-// there, Mr. Code holds a conversation only: no plan, job, proof or saved
-// output. The model finds the project the owner means and opens it, and the
-// conversation moves into that project's own storage and carries on there, the
-// way each project keeps its own sessions in every agent the owner knows.
+// The home folder is never a project: it holds a conversation only, with no
+// plan, job or proof. When the model opens a project, the conversation moves
+// into that project's storage.
 
 // homeRoot reports whether root is only a launch place: the owner's home
 // folder, a folder that holds it, or the top of the disk.

@@ -158,25 +158,25 @@ func TestTheAllotmentIsKeptWithThePlan(t *testing.T) {
 	said := map[string]string{}
 	for _, change := range []changeSize{{Size: smallChange, Changes: true}, {Size: largeChange, Lasting: true}} {
 		m, _ := workerModel(t, workerBlueprint)
-		m.seen, m.modelName = ownRecords(t), "main"
+		m.seen, m.modelName, m.coderModel = ownRecords(t), "main", "coder"
 		m.modelCatalog = []openai.Model{{ID: "main", Reasoning: levelsOf([]string{"low", "high"}, "medium")}}
 		data, _ := json.Marshal(change)
-		if err := writeState(m.planChangePath(), data, false); err != nil {
-			t.Fatal(err)
-		}
 		if err := m.closePlan("test"); err != nil {
 			t.Fatal(err)
 		}
-		record, err := m.lockPlan([]byte(workerBlueprint))
+		if err := writeState(m.beginPath("change.json"), data, false); err != nil {
+			t.Fatal(err)
+		}
+		record, err := m.lockPlan([]byte(workerBlueprint), "")
 		if err != nil || len(record.Allotted) != 2 || record.Change == nil || record.Change.Lasting != change.Lasting {
 			t.Fatalf("%+v %v", record, err)
 		}
 		said[change.Size] = strings.Join(record.Allotted, "\n")
 	}
-	if !strings.Contains(said[smallChange], "main at low, because the change is small") || !strings.Contains(said[smallChange], "up to 3 at once") {
+	if !strings.Contains(said[smallChange], "main at low, the others at their own level, because the change is small") || !strings.Contains(said[smallChange], "up to 3 at once") {
 		t.Error(said[smallChange])
 	}
-	if !strings.Contains(said[largeChange], "main at high, because it cannot be undone") || !strings.Contains(said[largeChange], "one at a time, because this change cannot be undone") {
+	if !strings.Contains(said[largeChange], "main at high, the others at their own level, because it cannot be undone") || !strings.Contains(said[largeChange], "one at a time, because this change cannot be undone") {
 		t.Error(said[largeChange])
 	}
 }
@@ -328,21 +328,26 @@ func TestAnUnchangedChangeKeepsTheInstructions(t *testing.T) {
 	}
 }
 
-// What the card says of the team is what Main is told, line for line, also
-// when Main's own model builds.
+// What the card says of the team is what Main is told, line for line. Alone,
+// there is no Coder to speak of, and tasks go one after the other.
 func TestTheCardSaysWhatMainIsTold(t *testing.T) {
 	ownSettings(t)
 	for _, coder := range []string{"coder", ""} {
 		m, _ := workerModel(t, workerBlueprint)
 		m.seen, m.modelName, m.coderModel = ownRecords(t), "main", coder
 		m.modelCatalog = []openai.Model{{ID: "main", ContextLength: 9000}, {ID: "coder", ContextLength: 900}}
-		m.seen.change("Coder", m.baseURL, m.builder().id, func(r *modelRecord) { r.Answers, r.Steps = 9, "xxxxx" })
+		m.seen.change("Coder", m.baseURL, "coder", func(r *modelRecord) { r.Answers, r.Steps = 9, "xxxxx" })
 		card, told := strings.Join(m.allotted(changeSize{Size: newWork}), "\n"), m.teamMethod()
-		if !strings.Contains(card, "one small step at a time") || !strings.Contains(told, "one small step at a time") || !strings.Contains(card, "one at a time, because the Coder lost steps") || m.besideNowMost().most != 1 {
-			t.Errorf("coder %q: card %s\ntold %s", coder, card, told)
+		if m.besideNowMost().most != 1 || !strings.Contains(card, "one at a time") {
+			t.Errorf("coder %q: card %s", coder, card)
 		}
-		if smaller := coder != ""; strings.Contains(card, "only the files and lines") != smaller || strings.Contains(told, "only the files and lines") != smaller {
-			t.Errorf("coder %q: card %s\ntold %s", coder, card, told)
+		for _, way := range []string{"one small step at a time", "only the files and lines"} {
+			if with := coder != ""; strings.Contains(card, way) != with || strings.Contains(told, way) != with {
+				t.Errorf("coder %q, %q: card %s\ntold %s", coder, way, card, told)
+			}
+		}
+		if coder == "" && strings.Contains(card+told, "Coder") {
+			t.Errorf("alone, a Coder is spoken of: %s\n%s", card, told)
 		}
 	}
 }
@@ -397,11 +402,21 @@ func TestAnUnwatchedRunFollowsTheApprovedChange(t *testing.T) {
 		defer server.Close()
 		studied(t, root)
 		out := runProgram(t, root, server.URL+target.Path, nil, "run", "--trusted", "change it")
+		// The question which plan waits for the owner, who picks the full plan in the window.
+		if out.code != 4 || m.chooseQuestionWaiting() == nil {
+			t.Fatalf("the question which plan did not wait: %+v", out)
+		}
+		if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(m.beginPath(chooseQuestionFile))
+		out = runProgram(t, root, server.URL+target.Path, nil, "-c", "run", "--trusted", "continue")
 		drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 		if out.code != 4 || len(drafts) != 1 {
 			t.Fatalf("no plan was proposed: %+v", out)
 		}
 		plan, _ := os.ReadFile(drafts[0])
+		m.sessionPath = strings.TrimSuffix(drafts[0], ".draft.md") // the chat it waits in
 		m.messages = []provider.Message{{Role: "user", Content: "Make it."}, {Role: "assistant", Content: "Here is the plan."}}
 		if err := m.approveSpec(plan); err != nil {
 			t.Fatal(err)

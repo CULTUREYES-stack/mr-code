@@ -332,11 +332,11 @@ func usersFault(b spec.Blueprint, judged changeSize) string {
 			return ""
 		}
 	}
-	if slices.ContainsFunc(slices.Concat(b.NotInPlan, b.Findings, b.Located), names) {
+	if slices.ContainsFunc(slices.Concat(b.NotInPlan, b.Findings, b.Located, b.Stays), names) {
 		return ""
 	}
 	if b.IsFix() {
-		return "Located does not say what those who use this keep getting (" + someOf(judged.Uses) + ")"
+		return "Stays as it is does not say what those who use this keep getting (" + someOf(judged.Uses) + ")"
 	}
 	return "no condition says what those who use this keep getting (" + someOf(judged.Uses) + "). Add one, such as \"- **C1** WHEN <they use it> THEN <what they get today> because: `" + judged.Uses[0] + "` uses it proof: 1\", or say why not under \"Not in this plan\""
 }
@@ -355,8 +355,6 @@ func planAreas(plan spec.Spec) []string {
 }
 
 // sizePath keeps the judgement of what waits for the owner, for its card.
-func (m *model) sizePath() string { return m.beginPath("size") }
-
 // kindFirst reminds that part of the study follows from the project's kind.
 func kindFirst(kind string) string {
 	if kind != "" {
@@ -387,7 +385,7 @@ func (m *model) judgeChangeTool() agent.Tool {
 				return agent.ToolResult{Content: "No project is open. Open the folder the work will be made in with open_project first.", IsError: true}, nil
 			}
 			judged := m.judgeChange(ctx, args.Files, args.saidOfChange)
-			if err := errors.Join(m.keepJudged(judged), m.awaitOwner(args.Files)); err != nil {
+			if err := m.keepJudged(judged); err != nil {
 				return agent.ToolResult{Content: "Not saved: " + err.Error(), IsError: true}, nil
 			}
 			near := ""

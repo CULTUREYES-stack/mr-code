@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,25 +192,25 @@ func TestRemovingAServerTakesItsSignIn(t *testing.T) {
 		if err := saveSharedMCP(name, mcpProfile{URL: address}); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(mcpLoginDir(address), 0700); err != nil {
+		if err := os.MkdirAll(mcpAccountDir(address, mainAccount), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, name := range []string{"a", "b"} {
-		if err := removeSharedMCP(name); err != nil {
+		if err := removeSharedMCP(name, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := os.Stat(mcpLoginDir("https://a.test/mcp")); err == nil {
+	if _, err := os.Stat(mcpAccountDir("https://a.test/mcp", mainAccount)); err == nil {
 		t.Error("the removed server's sign-in is still here")
 	}
-	if _, err := os.Stat(mcpLoginDir("https://both.test/mcp")); err != nil {
+	if _, err := os.Stat(mcpAccountDir("https://both.test/mcp", mainAccount)); err != nil {
 		t.Error("a sign-in another server uses is gone")
 	}
-	if err := removeSharedMCP("c"); err != nil {
+	if err := removeSharedMCP("c", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(mcpLoginDir("https://both.test/mcp")); err == nil {
+	if _, err := os.Stat(mcpAccountDir("https://both.test/mcp", mainAccount)); err == nil {
 		t.Error("the sign-in outlived the last server that used it")
 	}
 }
@@ -253,7 +254,7 @@ func TestAStrangersAnswerDoesNotEndASignIn(t *testing.T) {
 		}()
 	}
 	m := testModel()
-	got, err := m.browserSignIn(t.Context(), "notes", port, "https://sign.example/in?state=ours")
+	got, err := m.browserSignIn(t.Context(), "notes", port, &url.URL{Scheme: "https", Host: "sign.example", Path: "/in", RawQuery: "state=ours"})
 	if err != nil || got.Code != "mine" {
 		t.Fatalf("%+v %v", got, err)
 	}

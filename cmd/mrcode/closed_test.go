@@ -74,7 +74,7 @@ func TestMainsListStaysTheSame(t *testing.T) {
 	if why := turn("", "propose_plan").Closed["write_file"].Why; !strings.Contains(why, "Guided mode") {
 		t.Error(why)
 	}
-	if why := m.whyClosed("git", true); !strings.Contains(why, "The Coder runs it through run_command") {
+	if why := m.whyClosed("git", true); !strings.Contains(why, "is the Coder's during the work") {
 		t.Error(why)
 	}
 	if work := turn("", "read_file"); work.Closed != nil {

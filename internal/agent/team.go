@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,6 +24,13 @@ type Team struct {
 	Validate     func(string) error // check on an advisor's answer
 	Judges       []*Agent
 	OnJudgeEvent func(JudgeEvent)
+	// Earlier is what an advisor still has of its last reading, Keep what it
+	// has after this one. nil: each reading starts new.
+	Earlier func(model string) []provider.Message
+	Keep    func(model string, messages []provider.Message)
+	// Enclose is what goes with the question to one advisor, before it. It
+	// does not count as opening a file.
+	Enclose func(ctx context.Context, model string) string
 }
 
 // Consult asks every advisor the same question at once and returns every
@@ -51,7 +59,10 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 			continue
 		}
 		wg.Go(func() {
-			reader, opened := *judge, false
+			reader, opened, asked := *judge, false, question
+			if t.Enclose != nil {
+				asked = t.Enclose(ctx, judge.Model) + question
+			}
 			reader.OnToolResult = func(call provider.ToolCall, result ToolResult, err error) {
 				if err == nil && result.ReadFile && !result.IsError {
 					opened = true
@@ -60,7 +71,14 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 					judge.OnToolResult(call, result, err)
 				}
 			}
-			turn, err := reader.RunTurn(ctx, messages, question)
+			before := messages
+			if t.Earlier != nil {
+				before = append(slices.Clone(messages), t.Earlier(judge.Model)...)
+			}
+			turn, err := reader.RunTurn(ctx, before, asked)
+			if t.Keep != nil && err == nil && !turn.Paused {
+				t.Keep(judge.Model, turn.Messages)
+			}
 			event := JudgeEvent{Model: judge.Model}
 			text := strings.TrimSpace(turn.AssistantText)
 			switch {
@@ -93,13 +111,15 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 	}
 	wg.Wait()
 	var findings []string
-	var reading Reading
+	reading := Reading{By: map[string]string{}}
 	for _, event := range outcomes {
 		switch event.Kind {
 		case "say":
-			findings = append(findings, event.Model+": "+event.Text)
+			reading.By[event.Model] = event.Model + ": " + event.Text
+			findings = append(findings, reading.By[event.Model])
 		case "ok":
-			findings = append(findings, event.Model+": no issue to add.")
+			reading.By[event.Model] = event.Model + ": no issue to add."
+			findings = append(findings, reading.By[event.Model])
 		default:
 			findings = append(findings, event.Model+" could not answer: "+event.Text)
 			why, _, _ := strings.Cut(event.Text, "\n")
@@ -113,6 +133,7 @@ func (t *Team) Consult(ctx context.Context, messages []provider.Message, questio
 // Reading is what the advisors made of a question. One that paused, said
 // nothing or failed has not read it, whatever text came back.
 type Reading struct {
+	By     map[string]string // what each one who read it said
 	Said   string
 	Read   int
 	Unread []string // who could not, and why

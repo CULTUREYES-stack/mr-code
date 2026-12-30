@@ -44,7 +44,7 @@ func (b *pages) gone() bool { return b.run != nil && b.run.gone() }
 
 func (p *Project) browserTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
-	return tool("browser", "Open any website and use it as a person does. You get a picture, its words, and what can be clicked.\n- Your own window keeps its sign-ins between projects.\n- A sign-in, a payment or a \"are you human\" check: the owner does it there. Never type a password.\n- whose=owner: the owner's own Chrome, when they ask or their sign-in is needed.\n- The app being built: look_at_app. Only reading a page: web_fetch.", map[string]any{
+	return tool("browser", "Open any website and use it as a person does. You get a picture, its words, and what can be clicked.\n- Your own window keeps its sign-ins between projects. Beside another Mr. Code window it is a second browser, with sign-ins of its own.\n- A sign-in, a payment or a \"are you human\" check: the owner does it there. Never type a password.\n- whose=owner: the owner's own Chrome, when they ask or their sign-in is needed.\n- The app being built: look_at_app. Only reading a page: web_fetch.", map[string]any{
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
 			"address": words("The page to open (https://...). Empty goes on with the open page"),
@@ -414,33 +414,43 @@ func (p *Project) reachPages(ctx context.Context, owner bool) (*pages, string, e
 	if p.browserFolder != "" {
 		args = append(args, "--use-mock-keychain")
 	}
-	profile := p.browserProfile()
-	if err := os.MkdirAll(profile, 0o700); err != nil {
-		return nil, "", err
-	}
 	if p.hidden() {
 		args = append(args, "--headless=new", "--mute-audio")
 	}
-	started, err := startBrowser(ctx, browser, profile, args...)
-	if err != nil {
-		return nil, "", err
-	}
-	// A second Mr. Code window finds the profile in use: the browser hands
-	// over to the first one and ends.
-	first := &tab{ctx: ctx, wire: started.wire}
-	if _, err := pagesOf(first); err != nil {
-		started.kill()
+	var ended error
+	for n := 1; n <= browserWindows; n++ {
+		// A browser started on a profile in use hands over to the one that has
+		// it and ends: the next Mr. Code window takes a profile of its own.
+		profile := p.browserProfile()
+		if n > 1 {
+			profile += fmt.Sprintf("-%d", n)
+		}
+		if err := os.MkdirAll(profile, 0o700); err != nil {
+			return nil, "", err
+		}
+		started, err := startBrowser(ctx, browser, profile, args...)
+		if err == nil {
+			if _, err = pagesOf(&tab{ctx: ctx, wire: started.wire}); err == nil {
+				p.myPages = &pages{wire: started.wire, run: started}
+				return p.myPages, "", nil
+			}
+			started.kill()
+		}
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
 		}
-		return nil, "The browser ended as it started (" + err.Error() + "). Most often it is open in another Mr. Code window.\nThe owner closes it there, or you work in their own browser.", nil
+		if ended = err; started == nil && !errors.Is(err, errBrowserGone) {
+			return nil, "", err
+		}
 	}
-	p.myPages = &pages{wire: started.wire, run: started}
-	return p.myPages, "", nil
+	return nil, "The browser ended as it started (" + ended.Error() + ").\nThe owner closes it in another Mr. Code window, or you work in their own browser.", nil
 }
 
-// browserProfile is his browser's one profile for every project: the owner
-// signs in once.
+// browserWindows is how many Mr. Code windows can each have a browser open.
+const browserWindows = 5
+
+// browserProfile is his browser's profile for every project: the owner signs
+// in once. Only a window opened beside another takes the next one.
 func (p *Project) browserProfile() string {
 	if p.browserFolder != "" {
 		return filepath.Join(p.browserFolder, "profile")

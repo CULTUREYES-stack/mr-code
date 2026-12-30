@@ -221,7 +221,26 @@ func sharedMCP() map[string]mcpProfile {
 	return out
 }
 
+// listedMCP is one server of the owner's list, also one switched off in it.
+func listedMCP(name string) (mcpProfile, bool) {
+	mcpFileLock.Lock()
+	defer mcpFileLock.Unlock()
+	_, servers, _ := readMCPFile()
+	var entry mcpConfigEntry
+	if json.Unmarshal(servers[name], &entry) != nil {
+		return mcpProfile{}, false
+	}
+	return entry.profile()
+}
+
 func saveSharedMCP(name string, profile mcpProfile) error {
+	// A new address leaves no sign-in to the old one behind.
+	if old, ok := listedMCP(name); ok && strings.TrimRight(old.URL, "/") != strings.TrimRight(profile.URL, "/") {
+		address, _ := signInAddress(name, old)
+		if err := forgetUnused(address, name, mcpCopies(name, "")); err != nil {
+			return errors.New("the sign-in to its old address could not be taken off this computer: " + err.Error())
+		}
+	}
 	entry := fileEntry(profile)
 	return changeMCPFile(name, &entry)
 }
@@ -479,13 +498,16 @@ func (m *model) importSkillsMenu() {
 	}
 	bring := func(picked []otherSkill) func(m *model) tea.Cmd {
 		return func(m *model) tea.Cmd {
-			var done, failed []string
+			var done, failed, careful []string
 			for _, s := range picked {
 				if err := m.bringSkill(s); err != nil {
 					failed = append(failed, s.name+": "+err.Error())
 					continue
 				}
 				done = append(done, s.name)
+				if first := checkSkill(s.dir).first(); first != "" {
+					careful = append(careful, s.name+": "+first)
+				}
 			}
 			body := ""
 			if len(done) > 0 {
@@ -493,6 +515,7 @@ func (m *model) importSkillsMenu() {
 				if len(done) <= 12 {
 					body += "\n- " + strings.Join(done, "\n- ")
 				}
+				body += carefulText(len(done), careful, "")
 			}
 			if len(failed) > 0 {
 				body = strings.TrimSpace(body + "\nNot brought in:\n- " + strings.Join(failed, "\n- "))

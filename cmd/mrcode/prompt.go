@@ -19,7 +19,6 @@ import (
 
 func (m *model) queueEnter(text string) tea.Cmd {
 	if m.busy {
-		m.input.Reset()
 		// A message typed during a turn reaches the model at its next step,
 		// as in other coding agents. Commands wait for the turn to end.
 		// A message with an image waits its turn: a step takes only words.
@@ -32,7 +31,6 @@ func (m *model) queueEnter(text string) tea.Cmd {
 		m.queued = append(m.queued, text)
 		return nil
 	}
-	m.ownerAnswers()
 	return m.sendMessage(text)
 }
 
@@ -51,7 +49,6 @@ func (m *model) sendQueued() tea.Cmd {
 				continue
 			}
 		}
-		m.ownerAnswers()
 		if cmd := m.sendMessage(next); cmd != nil {
 			return cmd
 		}

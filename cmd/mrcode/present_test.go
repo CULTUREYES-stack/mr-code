@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -74,6 +76,7 @@ func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
 			built = true
 			return call("write_file", map[string]string{"path": "a.txt", "content": "corrected\n"}), nil
 		}
+		heard := "" // two messages can come in one step
 		for _, moment := range []string{"the check", "the final proof", "the last look"} {
 			if strings.Contains(said, "during "+moment) && !answered[moment] {
 				if !m.checkLaneActive() {
@@ -87,8 +90,11 @@ func TestMainAnswersWhileMrCodesOwnChecksRun(t *testing.T) {
 				if moment == "the last look" {
 					close(looked)
 				}
-				return &scriptStream{events: says("Answer about " + moment)}, nil
+				heard += "Answer about " + moment + ". "
 			}
+		}
+		if heard != "" {
+			return &scriptStream{events: says(heard)}, nil
 		}
 		if strings.Contains(said, "Every check passed, together") {
 			if !tried {
@@ -207,9 +213,29 @@ func TestMainHearsWhenManyStepsChangeNothing(t *testing.T) {
 		t.Fatalf("commands that change nothing: told %d times", len(steer))
 	}
 	<-steer
+	// The first count after an edit is a count too.
+	if step("write_file", "run_command", "run_command", "run_command", "run_command"); len(steer) != 1 {
+		t.Fatalf("four commands that change nothing after an edit: told %d times", len(steer))
+	}
+	<-steer
 	idleSteps = 0
 	if step("read_file", "read_file", "read_file"); len(steer) != 0 {
 		t.Fatal("told although the owner turned it off")
+	}
+}
+
+// A check's long output keeps its first error and its end, and the rest is in a
+// file: a cut one is never all that is left of it.
+func TestALongCheckOutputKeepsItsStart(t *testing.T) {
+	m, _ := workerModel(t, "")
+	output := "first error\n" + strings.Repeat("noise\n", 12<<10) + "last line"
+	said := m.shorten(output, m.checkRoom(1))
+	path := regexp.MustCompile(`output-\w+\.txt`).FindString(said)
+	if len(said) > 17<<10 || !strings.HasPrefix(said, "first error") || !strings.HasSuffix(said, "last line") || path == "" {
+		t.Fatalf("%d bytes: %.80q", len(said), said)
+	}
+	if whole, err := os.ReadFile(filepath.Join(m.stateDir, "artifacts", path)); err != nil || len(whole) < len(output) {
+		t.Fatalf("the file holds %d of %d bytes: %v", len(whole), len(output), err)
 	}
 }
 
@@ -219,5 +245,47 @@ func TestTheBoardInHandIsShort(t *testing.T) {
 	b := taskBoard{Rows: []taskRow{row}, Details: rowLine(row) + "\nStill open: R2\n"}
 	if got := b.brief(); got != "▸ 1 Orders page · open\nStill open: R2\n" {
 		t.Fatalf("%q", got)
+	}
+	// Finished tasks are one line, and what they were repaired of is not said again.
+	mended := "Task 2 · the fault was in the code: It read too late.\n"
+	built := taskRow{ID: "2", Name: "Login", State: "built", Passed: true, Check: "npm test", Mended: []string{mended}}
+	also := taskRow{ID: "3", Name: "Search", State: "built", Passed: true}
+	open := "Task 1 · the fault was in the check: It never fails.\n"
+	b = taskBoard{Rows: []taskRow{row, built, also}, Details: rowLine(row) + "\n" + rowLine(built) + "\n" + rowLine(also) + "\n" + mended + open}
+	if got := b.brief(); got != "✓ Finished: 2, 3\n▸ 1 Orders page · open\n"+open {
+		t.Fatalf("%q", got)
+	}
+	if !strings.Contains(b.Details, mended) {
+		t.Fatal("/proof lost it")
+	}
+}
+
+// What a Coder left running ends with its task; another's goes on.
+func TestACodersShellsEndWithItsReport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	m, _ := workerModel(t, workerBlueprint)
+	m.project.ApproveCommand = approveAll
+	defer m.project.CloseShells()
+	for _, who := range []string{"1", "2"} {
+		if _, err := m.project.RunCommand(tools.Background(tools.FromCoder(t.Context(), who)), "sleep 41"+who, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if said := m.endShellsOf("1"); !strings.Contains(said, "sleep 411") || strings.Contains(said, "sleep 412") {
+		t.Fatalf("said %q", said)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		running := map[string]bool{}
+		for _, v := range m.project.Shells() {
+			running[v.Task] = v.Running
+		}
+		if !running["1"] && running["2"] {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("still running: %v", running)
+		}
 	}
 }

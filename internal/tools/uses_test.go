@@ -619,7 +619,7 @@ func TestAFileReadTooSlowlyIsReadAgain(t *testing.T) {
 		}
 		return all["a.go"]
 	}
-	slowestTree = time.Nanosecond
+	slowestTree = -1 // over before it starts, however coarse the clock
 	if !read().Cut {
 		t.Fatal("it had time")
 	}

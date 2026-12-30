@@ -80,6 +80,9 @@ func (m *model) mcpEntriesOf(needs bool) ([]mcpEntry, error) {
 		if server, ok := m.mcpClients[entry.name]; ok {
 			entry.connected, entry.tools, entry.group = true, len(server.tools), groupConnected
 			entry.detail = "connected · " + tasksWordAs(entry.tools, "tool")
+			if server.account != "" && server.account != mainAccount {
+				entry.detail += " · account " + server.account
+			}
 		}
 		if entry.here {
 			entry.detail += " · only where you connected it"
@@ -228,6 +231,9 @@ func (m *model) mcpServerMenu(entry mcpEntry) {
 			items = append(items, menuItem{label: "Use a token instead…", detail: "the name of an environment variable that holds it", pick: typeCommand("/mcp auth " + name + " ")})
 		}
 	}
+	if _, account, signs := m.mcpSignsIn(name); signs {
+		items = append(items, menuItem{label: "Account: " + account, detail: "use another one in this project, or sign out", pick: runChoice("/mcp account " + name)})
+	}
 	if entry.saved || entry.connected {
 		choice := menuItem{label: "Start it only where I connect it", detail: "now it starts in every project", pick: runChoice("/mcp here " + name)}
 		if entry.here {
@@ -292,8 +298,13 @@ func (m *model) skillsMenu() {
 			mark, label = "connected", "on for this session · "+label
 		}
 		all = append(all, menuItem{label: name, detail: label, group: skillGroup(name, location, groups), state: mark, pick: func(m *model) tea.Cmd {
+			check := location.check()
 			m.openMenu(name, []menuItem{
 				{label: "Turn it on for this session", detail: "otherwise the model loads it itself when a task calls for it", pick: runChoice("/skills use " + name)},
+				{label: "Skill check: " + check.rating(), detail: "what its files hold", pick: func(m *model) tea.Cmd {
+					m.addBlock("notice", name, check.String())
+					return nil
+				}},
 				{label: "Read it", detail: strings.TrimPrefix(clipRunes(skillAbout(location), 160)+" · "+source, " · "), pick: runChoice("/skills show " + name)},
 			})
 			return nil

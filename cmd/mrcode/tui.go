@@ -399,7 +399,7 @@ func (a *approvalMsg) title() string {
 	case "run command":
 		return "Run a command"
 	case "assign model":
-		return "Assign a model"
+		return "Main asks for another model"
 	case "web":
 		return "Use the web"
 	case "read folder":

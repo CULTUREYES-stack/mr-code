@@ -9,10 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// demoModel is a screen filled with a realistic job, so the owner can look at the
-// interface without connecting a model, spending a token, or reading a
-// description of it. Nothing here is pushed, fetched or written: it is the real
-// renderer, given real content.
+// demoModel is a screen filled with a sample job, to look at the interface
+// without a model. Nothing is pushed, fetched or written.
 func demoModel() model {
 	m := model{
 		root:          "~/projects/checkout",

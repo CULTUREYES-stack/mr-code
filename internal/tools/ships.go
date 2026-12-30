@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -312,6 +313,12 @@ func (p *Project) openTexts(ctx context.Context, private, ships []string, doubtf
 		return nil
 	})
 	return func(text string) bool {
+		// A private list names public files too; such a name is no secret.
+		if rel := path.Clean(strings.Trim(text, " \"'`,;")); filepath.IsLocal(rel) && !NamedBy(private, rel) {
+			if info, err := os.Stat(filepath.Join(p.Root, filepath.FromSlash(rel))); err == nil && info.Mode().IsRegular() {
+				return true
+			}
+		}
 		return slices.ContainsFunc(texts, func(data []byte) bool { return bytes.Contains(data, []byte(text)) })
 	}
 }

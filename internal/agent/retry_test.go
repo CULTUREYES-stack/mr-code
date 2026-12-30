@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +112,84 @@ func TestConversationIsSummarizedNotDropped(t *testing.T) {
 	for _, m := range sent {
 		if strings.HasPrefix(m.Content, "request 0 ") {
 			t.Fatal("a summarized message was still sent")
+		}
+	}
+}
+
+// The provider's own count decides when a conversation is full, for the model
+// that answered: text it counts light is not summarized early.
+func TestTheProvidersCountSaysWhenItIsFull(t *testing.T) {
+	var history []provider.Message
+	for i := 0; i < 40; i++ {
+		history = append(history, provider.Message{Role: "user", Content: fmt.Sprintf("request %d %s", i, strings.Repeat("x", 1000))},
+			provider.Message{Role: "assistant", Content: fmt.Sprintf("answer %d %s", i, strings.Repeat("y", 1000))})
+	}
+	size := requestBytes(history)
+	for model, want := range map[string]bool{"counted-light": false, "counted-heavy": true} {
+		weight := map[bool]int{false: 5, true: 2}[want]
+		// As if just asked something shorter: the provider counted it.
+		first := &eventProvider{responses: [][]provider.Event{{{TextDelta: "done", Usage: &provider.Usage{PromptTokens: size / 2 / weight}}}}}
+		a := &Agent{Provider: first, Model: model, Tools: &ToolRegistry{}, ContextBytes: size}
+		if _, err := a.RunTurn(context.Background(), history[40:], "short"); err != nil {
+			t.Fatal(err)
+		}
+		covered := 0
+		a.Provider, a.OnSummary = &eventProvider{responses: [][]provider.Event{{{TextDelta: "done"}}}}, func(n int) { covered = n }
+		if _, err := a.RunTurn(context.Background(), history, "next"); err != nil || (covered > 0) != want {
+			t.Errorf("%s: summarized %d, %v", model, covered, err)
+		}
+	}
+}
+
+// backedProvider answers by turns as the model asked for and as a backup.
+type backedProvider struct {
+	*eventProvider
+	serving []string
+	rooms   map[string]int
+	step    int
+}
+
+func (p *backedProvider) now() string { return p.serving[min(p.step, len(p.serving)-1)] }
+func (p *backedProvider) Room(model string, own int) (string, int) {
+	if who := p.now(); who != model {
+		return who, p.rooms[who]
+	}
+	return model, own
+}
+func (p *backedProvider) Stream(ctx context.Context, r provider.Request) (provider.Stream, error) {
+	defer func() { p.step++ }()
+	return p.eventProvider.Stream(ctx, r)
+}
+
+// Each step goes by the size and the count of the model that answers it: a
+// learned size is not stretched, a backup's does not stay with the first one.
+func TestEachModelKeepsItsOwnSize(t *testing.T) {
+	Weigh("own-size", 5)
+	Weigh("its-backup", 2)
+	LearnRoom("learned-size", 60000)
+	Weigh("learned-size", 5)
+	t.Cleanup(func() { LearnRoom("learned-size", 0) })
+	call := []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "c", Name: "none", Arguments: json.RawMessage("{}")}}}}
+	done := []provider.Event{{TextDelta: "done"}}
+	for _, c := range []struct {
+		model    string
+		declared int
+		serving  []string
+		want     []int
+	}{
+		{"own-size", 90000, []string{"own-size", "its-backup", "own-size"}, []int{150000, 32000, 150000}},
+		{"no-size", 0, []string{"no-size", "its-backup", "no-size"}, []int{0, 32000, 0}},
+		{"learned-size", 60000, []string{"learned-size"}, []int{60000, 60000, 60000}},
+	} {
+		p := &backedProvider{eventProvider: &eventProvider{responses: [][]provider.Event{call, call, done}}, serving: c.serving, rooms: map[string]int{"its-backup": 48000}}
+		a := &Agent{Provider: p, Model: c.model, Tools: &ToolRegistry{}, ContextBytes: c.declared}
+		var got []int
+		a.SpendOK = func() error { got = append(got, a.ContextBytes); return nil }
+		if _, err := a.RunTurn(context.Background(), nil, "go"); err != nil {
+			t.Fatal(c.model, err)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: rooms %v, want %v", c.model, got, c.want)
 		}
 	}
 }

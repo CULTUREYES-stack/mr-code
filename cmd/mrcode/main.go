@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,8 +43,9 @@ type transcriptBlock struct {
 	actor                   string
 	groupOpen, foldedInFull bool
 	open                    bool
-	// folds marks a message that shows only its first lines until opened.
-	folds bool
+	// folds marks a message that shows only its first lines until opened;
+	// toMain one that was said to Main, which shows as one line.
+	folds, toMain bool
 	// detail is what the step actually did, shown when it is opened: the exact
 	// command, its exit code and the files it touched.
 	detail         string
@@ -100,6 +102,8 @@ type approvalMsg struct {
 	reply  chan string
 	// secret is the name of a key the owner types unseen; it goes only to reply.
 	secret string
+	// then goes on with the answer to a question no turn waits for.
+	then func(m *model, answer string) tea.Cmd
 	// options are the answers a question offers; the owner picks one or types
 	// their own.
 	options []string
@@ -197,15 +201,22 @@ type orchestraProofMsg struct {
 	turn  time.Time
 }
 
-// commandFromArgs reads the command out of a run_command call.
-func commandFromArgs(raw json.RawMessage) (string, bool) {
+// commandsFromArgs reads the commands out of a run_command call.
+func commandsFromArgs(raw json.RawMessage) []string {
 	var a struct {
-		Command string `json:"command"`
+		Command  string
+		Commands []string
 	}
-	if json.Unmarshal(raw, &a) != nil || strings.TrimSpace(a.Command) == "" {
-		return "", false
+	if json.Unmarshal(raw, &a) != nil {
+		return nil
 	}
-	return a.Command, true
+	return slices.DeleteFunc(append([]string{a.Command}, a.Commands...), func(c string) bool { return strings.TrimSpace(c) == "" })
+}
+
+// commandFromArgs is those commands as one text, a line for each.
+func commandFromArgs(raw json.RawMessage) (string, bool) {
+	commands := commandsFromArgs(raw)
+	return strings.Join(commands, "\n"), len(commands) > 0
 }
 
 // exitNote names how the step ended in the words the owner needs.
@@ -220,6 +231,7 @@ func exitNote(output string) string {
 }
 
 func displayToolResult(text string) string {
+	text, _, _ = strings.Cut(text, "End your reply now") // said to the model alone
 	text = strings.TrimSpace(text)
 	for _, prefix := range []string{"ERROR:", "Tool error:"} {
 		if strings.HasPrefix(text, prefix) {
@@ -281,7 +293,7 @@ var slashCommands = []slashCommand{
 	{"undo", "See the latest step that changed files and undo it"},
 	{"redo", "See the latest undone step and redo it"},
 	{"rewind", "Rewind the chat, undo the last step, or clear the undo history"},
-	{"doctor", "Diagnose your environment"},
+	{"doctor", "What needs mending here and how, then the facts"},
 	{"instructions", "See your instruction files, clean them up or remove one"},
 	{"proof", "Show recorded command outcomes for this workspace"},
 	{"plan", "Draft a plan with acceptance checks before building"},
@@ -296,7 +308,7 @@ var slashCommands = []slashCommand{
 	{"discuss", "Discuss or investigate without editing the project"},
 	{"mode", "Choose Guided or Developer mode"},
 	{"review", "Ask the model to review the diff with read-only tools"},
-	{"security-review", "Review the changes for security holes only: keys, injection, sign-in, exposed data"},
+	{"security-review", "Review the changes for security holes only, or the whole project: /security-review all"},
 	{"hooks", "This project's hooks: each moment, whether it is set, and how to add one"},
 	{"fresh", "Start a fresh context with a note: yours, or the one Mr. Code asked with"},
 	{"handoff", "Export a portable session with its blueprint and command evidence"},
@@ -310,7 +322,7 @@ var slashCommands = []slashCommand{
 	{"schedule", "Run a task at set times, also while Mr. Code is closed: /schedule add daily 02:00 continue"},
 	{"plugins", "Add plugin marketplaces and install plugins: skills and MCP servers"},
 	{"btw", "Talk beside the work, which goes on; send it to the work if you want"},
-	{"goal", "Set a goal the team judges until it is met"},
+	{"goal", "Plan toward a goal, or work on the open plan toward it, until its checks pass"},
 	{"tui", "Toggle fullscreen or scrollback mode"},
 	{"alerts", "Choose how Mr. Code tells you that work finished or needs you"},
 	{"mouse", "Mouse on or off: scrolling, clicking rows, selecting text"},
@@ -365,6 +377,10 @@ type model struct {
 	newChat string
 	// openWaits: the owner chose the folder, so the next word is theirs.
 	openWaits bool
+	// openGoesOn: the chat moves with a request still to do, which goes on there.
+	openGoesOn bool
+	// goOnDue: a resumed chat has an open plan, and the owner is asked about it.
+	goOnDue bool
 	// openContinue: the owner means earlier work there; its latest
 	// conversation goes on.
 	openContinue bool
@@ -374,7 +390,8 @@ type model struct {
 	startSaid string
 	// workAfterTurn is set by start_work: the work turn starts when this
 	// turn ends, unless the owner stopped it.
-	workAfterTurn bool
+	workAfterTurn  bool
+	asideAfterTurn agreedAside
 	// reviewAfterTurn is set by start_work while a drafted plan waits: its
 	// card opens when this turn ends.
 	reviewAfterTurn bool
@@ -427,6 +444,9 @@ type model struct {
 	sessionPlan              string
 	client                   *openai.Client
 	apiStatus, updateVersion string
+	// updateTold is the newer version this chat was told about; updatePutOff
+	// the one the owner put off.
+	updateTold, updatePutOff string
 	updateInstalled          bool
 	// updateReady names the version installed while this one runs.
 	updateReady string
@@ -558,6 +578,9 @@ type model struct {
 	coderModel  string
 	// coderHistory is what each Coder did in earlier handoffs of one task.
 	coderHistory map[string][]provider.Message
+	// advisorTalks is what each advisor read and said, by chat, then by its
+	// role and model.
+	advisorTalks map[string]map[string]advisorTalk
 	// keptWords are instructions Main gave for a task before the work ran, by
 	// plan and task, until they are handed over.
 	keptWords map[string]string
@@ -620,6 +643,7 @@ type model struct {
 	ownChecks int32
 	// heardAt is when the model last sent anything (Unix nanoseconds).
 	heardAt    int64
+	streamBy   string // whose words the open block holds
 	modelRetry string
 	// retryNow ends the wait before the next try, on Ctrl+R.
 	retryNow chan struct{}
@@ -639,11 +663,10 @@ type model struct {
 	commandsUsed map[string]int
 	vimPending   string
 	// footerBranch is the git branch the footer shows, when chosen.
-	footerBranch   string
-	orchestraRole  string
-	orchestraModel string
-	// checkStarted is when the task's locked check began, while it runs.
-	checkStarted    time.Time
+	footerBranch    string
+	orchestraRole   string
+	atWork          []memberAtWork // who was asked and has not answered yet
+	orchestraModel  string
 	turnStopped     bool
 	blocks          []transcriptBlock
 	commandMatches  []slashCommand
@@ -842,7 +865,7 @@ func relay(in <-chan tea.Msg) <-chan tea.Msg {
 			case msg := <-in:
 				if n := len(waiting); n > 0 {
 					before, _ := waiting[n-1].(streamMsg)
-					if piece, _ := msg.(streamMsg); piece.kind == before.kind {
+					if piece, _ := msg.(streamMsg); piece.kind == before.kind && piece.call.Role == before.call.Role && piece.call.ID == before.call.ID {
 						switch piece.kind {
 						case "text", "thinking":
 							piece.text = before.text + piece.text
@@ -974,6 +997,9 @@ func (m *model) welcome() string {
 		}
 	}
 	title := brandBlue.Render("C") + brandViolet.Render("✓") + " " + accentBold.Render("Mr. Code") + dimStyle.Render(" "+version)
+	if news := m.updateNews(); news != "" {
+		title += "\n" + warningStyle.Render(news)
+	}
 	body := title + "\n\n" + strings.Join(lines, "\n")
 	width := 0
 	for _, line := range strings.Split(body, "\n") {
@@ -1016,6 +1042,7 @@ func (m *model) Init() tea.Cmd {
 		m.continueOpened = false
 		m.addBlock("notice", "Project opened", m.root)
 		opened := agent.NotePrefix + "The project folder " + m.root + " is now open, with its own tools and storage. Continue with the owner's request from here"
+		m.goOnDue = false // the owner's request moved here: it goes on
 		if m.sessionPlan != "" && m.blueprintLocked {
 			// A chat on the open plan goes on inside the work: Coder, file gate, proof.
 			resume = m.startWork(opened + ", through the work on the approved plan, from the proof board.")
@@ -1025,12 +1052,67 @@ func (m *model) Init() tea.Cmd {
 			resume = m.runTurn(opened + ".")
 		}
 	}
+	if q := m.chooseQuestionWaiting(); q != nil && m.inEditor() {
+		// An editor takes questions only within a turn: the answer is written.
+		m.addBlock("notice", "Which plan waits for your answer", q.Question+"\n- "+strings.Join(q.Options, "\n- ")+"\nWrite the one you want.")
+	} else if q != nil {
+		m.goOnDue = false
+		resume = tea.Batch(resume, m.askChooseQuestion(q))
+	} else if ask := m.askToGoOn(); ask != nil {
+		resume = ask
+	}
 	var phone tea.Cmd
 	if m.rejoinPhone {
 		m.rejoinPhone = false
 		phone = m.handleRemote("/remote-control")
 	}
-	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote(), phone)
+	return tea.Batch(textarea.Blink, waitApproval(m.approvalQueue), m.waitStream(), check, update, m.started(), resume, m.reconnectMCP(), m.startHook(), m.lookAtWindows(), m.usageNote(), phone, tea.Batch(m.askPlaces()...))
+}
+
+// goOnYes is the answer that lets the open plan's work go on.
+const goOnYes = "Continue"
+
+// askToGoOn asks, after the brief of a resumed chat, whether the work on its
+// open plan goes on. Nothing runs until the owner says so.
+func (m *model) askToGoOn() tea.Cmd {
+	due := m.goOnDue
+	m.goOnDue = false
+	if !due || m.inEditor() || m.client == nil || m.modelName == "" || m.busy || m.working {
+		return nil
+	}
+	if q := m.chooseQuestionWaiting(); q != nil {
+		// Which plan is the one question: going on is among its answers.
+		return m.askChooseQuestion(q)
+	}
+	return m.putQuestion("Continue the work on the approved plan where it stopped?", []string{goOnYes, "Not now"}, func(m *model, answer string) tea.Cmd {
+		switch answer {
+		case goOnYes:
+			return m.startWork("continue")
+		case "", "Not now":
+			m.status = "Ready"
+			return nil
+		}
+		return m.sayWords(answer)
+	})
+}
+
+// putQuestion asks the owner something outside a turn; then goes on with what
+// they said, wherever they answered.
+func (m *model) putQuestion(question string, options []string, then func(*model, string) tea.Cmd) tea.Cmd {
+	ask := approvalMsg{ctx: context.Background(), prompt: question, reply: make(chan string, 1), options: options, then: then}
+	return func() tea.Msg {
+		m.approvalQueue <- ask
+		return nil
+	}
+}
+
+// goOnAfter goes on after a question's answer: the turn that asked reads it, or
+// what was to follow begins.
+func (m *model) goOnAfter(a *approvalMsg, answer string) tea.Cmd {
+	if a.then == nil {
+		return waitApproval(m.approvalQueue)
+	}
+	return tea.Batch(waitApproval(m.approvalQueue), a.then(m, answer))
 }
 
 func (m *model) checkConnection(config openai.Config, switchProvider bool) tea.Cmd {
@@ -1079,11 +1161,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.phaseStarted = time.Now()
 		}
 		m.lastPhase = phase
+		m.tellUpdate()
 		if m.busy && m.turnStarted != previousTurn {
 			m.turnStopped = false
 			m.modelRetry = ""
-			m.orchestraRole, m.orchestraModel = "", ""
-			m.checkStarted = time.Time{}
+			m.orchestraRole, m.orchestraModel, m.atWork = "", "", nil
 		}
 	}()
 	defer func() {
@@ -1143,6 +1225,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.mcpFailed = make(map[string]string)
 		}
 		if msg.err != nil {
+			msg.err = errors.New(m.project.Hide(msg.err.Error()))
 			m.mcpFailed[msg.name] = msg.err.Error()
 			if msg.quiet && !msg.guest {
 				return m, nil
@@ -1190,6 +1273,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.mcpNotice("MCP servers", fmt.Sprintf("%s connected · %d tools", msg.name, len(msg.connection.tools)))
 		}
 		return m, nil
+	case memberUsage:
+		main, cached := m.lastPromptTokens, m.lastCachedPromptTokens
+		next, cmd := m.Update(msg.Usage)
+		m.lastPromptTokens, m.lastCachedPromptTokens = main, cached
+		return next, cmd
 	case provider.Usage:
 		m.promptTokens += msg.PromptTokens
 		m.outputTokens += msg.CompletionTokens
@@ -1210,10 +1298,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.updateInstalled {
 			return m, nil
 		}
-		if msg.err == nil {
+		if m.updatePutOff == "" {
+			later, _ := readSetting("", "update-later")
+			m.updatePutOff = string(later)
+		}
+		if msg.err == nil && (msg.requested || msg.tag != m.updatePutOff) {
 			m.updateVersion = msg.tag
 		}
 		if msg.requested {
+			m.updateTold = m.updateNews() // told here, so tellUpdate does not repeat it
 			body := "Mr. Code " + version + " is up to date."
 			switch {
 			case msg.err != nil:
@@ -1223,11 +1316,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.addBlock("notice", "Update", body)
 		}
-		// Nothing new yet: an open window looks again later.
-		if !msg.requested && msg.tag == "" && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
+		// An open window looks again later, also after it found one.
+		if !msg.requested && !msg.once && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
 			return m, updateLater()
 		}
-		// Found at start, it waits in the footer: the chat stays clean.
 		return m, nil
 	case updateInstalledMsg:
 		m.updateInstalling = false
@@ -1240,6 +1332,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		} else {
 			m.updateInstalled, m.updateReady = true, m.updateVersion
 			m.updateVersion = ""
+			m.updateTold = m.updateNews() // told here, so tellUpdate does not repeat it
 			body := "/restart opens the new version, on this same chat."
 			if strings.TrimSpace(msg.output) != "" {
 				body = strings.TrimSpace(msg.output) + "\n\n" + body
@@ -1337,6 +1430,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, tea.Batch(cmd, m.enterPicker(2))
 		}
 		return m, cmd
+	case factsMsg:
+		m.useFacts(msg)
+		return m, nil
 	case registryMsg:
 		return m, m.registryResult(msg)
 	case serverSaidMsg:
@@ -1405,7 +1501,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// A new speaker starts a new block.
 		m.streamBlock = 0
 		switch event := &msg.event; {
-		case event.Kind == "start" && strings.Contains(event.Text, askedLine):
+		case event.Kind == "start" && !strings.HasPrefix(event.Role, "Coder"):
 			event.Text = "" // the question is between him and them; the header says who works
 		case event.Kind == "error" && !strings.HasPrefix(event.Role, "Coder"):
 			logEvent("advisors", event.Model+" could not answer: "+event.Text, nil)
@@ -1416,24 +1512,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			if msg.event.Model != "" {
 				title += " · " + msg.event.Model
 			}
-			if text := msg.event.Text; text != "" {
-				m.addBlock("notice", title, text)
-				m.foldAdvice(msg.event.Kind)
+			if msg.event.Text != "" {
+				m.addBlock("notice", title, saidToMain(msg.event))
+				m.foldAdvice(msg.event)
 			}
 			// Back to Main, which has no label of its own when it works alone.
-			m.orchestraRole, m.orchestraModel = "", ""
-			m.lastPromptTokens = 0
-			m.status = "Waiting for model · Esc cancels"
-			if msg.event.Kind == "start" {
-				m.orchestraRole, _, _ = strings.Cut(msg.event.Role, " · ")
-				m.orchestraModel = msg.event.Model
-			}
-			m.checkStarted = time.Time{}
-			if msg.event.Kind == "verify" {
-				m.status = "Running the check · Esc cancels"
-				m.checkStarted = time.Now()
-			}
-			m.phaseStarted = time.Now()
+			m.memberEvent(msg.event)
 			return m, m.waitStream()
 		}
 		prefix := "■"
@@ -1441,8 +1525,8 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			prefix = "●"
 		}
 		if msg.event.Text != "" {
-			m.addBlock("notice", fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind), msg.event.Text)
-			m.foldAdvice(msg.event.Kind)
+			m.addBlock("notice", fmt.Sprintf("%s %s (%s)", prefix, msg.event.Model, msg.event.Kind), saidToMain(msg.event))
+			m.foldAdvice(msg.event)
 		}
 		switch msg.event.Kind {
 		case "start":
@@ -1731,6 +1815,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 		if m.openAfterTurn != "" {
 			path, cont := m.openAfterTurn, m.openContinue
+			m.openGoesOn = true
 			m.openAfterTurn, m.openContinue = "", false
 			// The tool already told the model the project is open, so the move
 			// happens unless the owner stopped the turn.
@@ -1816,6 +1901,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			// owns the project.
 			m.sessionPlan, m.blueprintLocked = "", false
 		}
+		follows := false
 		if msg.err == nil && msg.turn.NeedsOwner {
 			// A spending pause opens the limit list, in talk as in work.
 			m.spendMenu()
@@ -1828,7 +1914,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "Your judgment", "Every check passed. "+m.board.Summary())
 			case msg.turn.NeedsOwner:
-				m.addBlock("notice", "Waiting for you", "Your decision, in the message above.")
+				m.addBlock("notice", "Waiting for you", "Mr. Code stopped at the message above. Answer it, or /work goes on.")
 			default:
 				m.addBlock("notice", "Stopped", m.board.Summary()+" · /work goes on")
 			}
@@ -1836,14 +1922,15 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			card, waiting := m.waitingBegin()
 			_, planWaits := m.waitingPlan()
 			switch {
-			case waiting:
+			case waiting && card.Kind == "design":
 				m.addBlock("notice", "Waiting for you", "The "+card.Kind+" changes: its card says what and why. What is built stays.")
 			case !planWaits && m.planOutdated():
-				m.addBlock("notice", "Stopped", "The design changed and the plan does not follow it yet · say continue, and the plan is revised")
+				follows = len(m.queued) == 0 // what the owner wrote meanwhile goes first, and carries the same note
+				m.addBlock("notice", "The plan comes first", "The design changed, so Mr. Code revises the plan now. It waits for your yes; what is built stays.")
 			case msg.board.SpecID != "" && !msg.board.Pending:
 				m.addBlock("notice", "One more step before it is finished", "The last look found something to fix. The plan card says what. To leave it as it is, type /close.")
 			default:
-				m.addBlock("notice", "Waiting for you", "The plan is revised. Your yes in its card goes on with the work.")
+				m.addBlock("notice", "Waiting for you", "The change to the plan is on its card. Yes goes on with it; to go on with the plan as it was, set it aside there.")
 			}
 		} else if m.working && errors.Is(msg.err, errNotLookedAt) {
 			_, why, _ := strings.Cut(friendlyError(msg.err), ": ")
@@ -1876,9 +1963,20 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 				m.specSelfOpened = time.Now()
 				m.addBlock("notice", "Your plan waits", "Nothing is built before you approve it. Here it is: approve it, or write what to change.")
 			}
-		} else if msg.err == nil && !worked && !msg.shell && !m.planReviewOpen() && !m.workAfterTurn && len(msg.turn.Messages) > 0 && strings.TrimSpace(msg.turn.AssistantText) == "" {
+		} else if msg.err == nil && !worked && !msg.shell && !m.planReviewOpen() && !m.workAfterTurn && m.asideAfterTurn.what == "" && len(msg.turn.Messages) > 0 && strings.TrimSpace(msg.turn.AssistantText) == "" {
 			// A turn never ends in silence.
 			m.addBlock("notice", "Mr. Code", "This step ended without a reply. Nothing is running now: say continue, or write what you want next.")
+		}
+		if agreed := m.asideAfterTurn; agreed.what != "" {
+			m.asideAfterTurn = agreedAside{}
+			if msg.err == nil {
+				note := m.runAside(agreed)
+				if len(m.queued) == 0 {
+					if cmd := m.goOnFrom(note); cmd != nil {
+						return m, tea.Batch(next, cmd)
+					}
+				}
+			}
 		}
 		switch {
 		case errors.Is(msg.err, context.Canceled):
@@ -1908,6 +2006,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 					}
 					return m, tea.Batch(next, cmd)
 				}
+			}
+		}
+		if follows && !m.planReviewOpen() {
+			if cmd := m.goOn(followDesign); cmd != nil {
+				return m, tea.Batch(next, cmd)
 			}
 		}
 		if (msg.err == nil || sendNow) && !m.planReviewOpen() {
@@ -2220,11 +2323,12 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 						// Left without answering: the words are not lost.
 						m.input.SetValue(strings.TrimSpace(m.input.Value() + "\n" + words))
 					}
-					m.pending.reply <- answer
+					asked := m.pending
+					asked.reply <- answer
 					m.pending = nil
 					m.questionInput.Reset()
 					m.status = "Continuing"
-					return m, waitApproval(m.approvalQueue)
+					return m, m.goOnAfter(asked, answer)
 				default:
 					var cmd tea.Cmd
 					m.questionInput, cmd = m.questionInput.Update(msg)
@@ -2515,6 +2619,19 @@ func (m *model) handleEvent(e uiEvent) {
 			m.blocks[n-1].toolState, m.blocks[n-1].ended = "Done", time.Now()
 		}
 	}
+	beside := m.beside(e)
+	if beside {
+		switch e.kind {
+		case "recovery":
+			if strings.Contains(e.text, "did not take the image") {
+				m.addBlock("notice", "Picture not read", e.text)
+			}
+			logEvent("asked again", e.text, nil)
+			return
+		case "response", "retry", "step":
+			return
+		}
+	}
 	switch e.kind {
 	case "read":
 		m.messageRead()
@@ -2557,9 +2674,10 @@ func (m *model) handleEvent(e uiEvent) {
 	case "summary":
 		m.streamBlock = 0
 		// The servers note may be in what was summarized: it is given again.
+		discussing := strings.Contains(m.serversSaid, inDiscussion)
 		m.serversSaid = ""
 		if m.busy && !m.reviewing && m.steer != nil {
-			if note := m.serversNote(false, !m.headless); note != "" {
+			if note := m.serversNote(discussing, !m.headless); note != "" {
 				select {
 				case m.steer <- note:
 				default:
@@ -2595,10 +2713,16 @@ func (m *model) handleEvent(e uiEvent) {
 				m.readingBuffer = ""
 			}
 		}
+		if m.streamBy != e.call.Role {
+			m.streamBlock, m.streamBy = 0, e.call.Role
+		}
 		if m.streamBlock == 0 {
 			title := "Mr. Code"
 			if m.coderModel != "" || m.orchestraRole != "" {
-				role, model := m.activeOrchestraRole()
+				role, model := "Main", m.modelName
+				if e.call.Role != "" { // only a Coder's words come live
+					role, model = e.call.Role, e.call.Model
+				}
 				title = role + " · " + ansi.Strip(model)
 			}
 			if m.reviewing {
@@ -2625,14 +2749,20 @@ func (m *model) handleEvent(e uiEvent) {
 			toolTitle = m.shortPaths(stepTitle(e.call.Name, e.call.Arguments))
 		}
 		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
-		if m.coderModel != "" || m.orchestraRole != "" {
-			role, model := m.activeOrchestraRole()
+		if m.coderModel != "" || len(m.judgeModels) > 0 || m.orchestraRole != "" || e.call.Role != "" {
+			m.stepBy(e.call)
+			role, model := cmp.Or(m.orchestraRole, "Main"), cmp.Or(m.orchestraModel, m.modelName)
+			if e.call.Role == ownName { // no model runs Mr. Code's checks
+				role, model = e.call.Role, "no model"
+			}
 			block.title = role + " · " + toolTitle
 			block.actor = role + " · " + ansi.Strip(model) + "\nFolder " + ansi.Strip(m.root)
 		}
 		m.blocks = append(m.blocks, block)
 		m.apiStatus = "Connected"
-		m.status = "Running " + m.mcpDisplay(e.call.Name)
+		if !beside {
+			m.status = "Running " + m.mcpDisplay(e.call.Name)
+		}
 	case "output", "result":
 		i := len(m.blocks) - 1
 		for i >= 0 {
@@ -2676,7 +2806,9 @@ func (m *model) handleEvent(e uiEvent) {
 			if e.call.Name == "fresh_start" && !e.failed && json.Unmarshal(e.call.Arguments, &fresh) == nil {
 				m.addBlock("notice", "Fresh context requested", "Mr. Code wants to start fresh with this note:\n"+strings.TrimSpace(fresh.Note)+"\n\n/fresh goes ahead with it, /fresh <note> with yours. The current session stays on disk.")
 			}
-			m.status = "Waiting for model · Esc cancels"
+			if !beside {
+				m.status = "Waiting for model · Esc cancels"
+			}
 		}
 	}
 	m.refreshTranscript()

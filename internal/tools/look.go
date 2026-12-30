@@ -59,15 +59,16 @@ func (s lookStep) String() string {
 // uses it, and brings back what a person would see.
 func (p *Project) lookTool() agent.Tool {
 	words := func(text string) map[string]any { return map[string]any{"type": "string", "description": text} }
-	return tool("look_at_app", "Open the app being built, use it, and see it: a picture, its words, its errors.\n- A private browser: only this computer's addresses and the project's pages.\n- "+WebsiteBrowser+"\n- start: the command that runs the app. It stops after the look.\n- Each look begins fresh: put every step before the picture in steps.\n- A phone app: its web version at phone size. Say that a real phone was not seen.", map[string]any{
+	return tool("look_at_app", "Open the app being built, use it, and see it: a picture, its words, its errors.\n- A private browser: only this computer's addresses and the project's pages.\n- "+WebsiteBrowser+"\n- start: the command that runs the app. It stops after the look.\n- show: opens it in the owner's browser too, to see the finished work. The app runs by itself: start it with run_command in the background first.\n- One walk for the whole app: go through all its screens in steps, with a picture step at each. Each look begins fresh; the last screen is always pictured.\n- A phone app: its web version at phone size. Say that a real phone was not seen.", map[string]any{
 		"type": "object", "required": []string{"address"}, "additionalProperties": false,
 		"properties": map[string]any{
 			"address": words("The app's address on this computer (http://localhost:5173/settings), or the path of an HTML file in the project"),
 			"start":   words("The command that starts the app, when it is not running yet"),
+			"show":    map[string]any{"type": "boolean", "description": "Open it for the owner as well"},
 			"size":    map[string]any{"type": "string", "enum": []string{"computer", "phone"}},
-			"steps": map[string]any{"type": "array", "description": "What to do in the app, in order, before the picture", "items": map[string]any{
+			"steps": map[string]any{"type": "array", "description": "What to do in the app, in order", "items": map[string]any{
 				"type": "object", "required": []string{"do"}, "additionalProperties": false, "properties": map[string]any{
-					"do":   map[string]any{"type": "string", "enum": []string{"click", "type", "press", "scroll", "hover", "drag", "wait"}},
+					"do":   map[string]any{"type": "string", "enum": []string{"click", "type", "press", "scroll", "hover", "drag", "wait", "picture"}},
 					"to":   words(dragTo),
 					"on":   words("For click, type, hover and drag: the words on the button, link or field, or a CSS selector. For scroll: what to bring into view; empty goes one screen down"),
 					"text": words("What to type; the key to press (Enter, Tab, Escape); or the seconds to wait"),
@@ -78,6 +79,7 @@ func (p *Project) lookTool() agent.Tool {
 func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Address, Start, Size string
+		Show                 bool
 		Steps                []lookStep
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
@@ -92,6 +94,9 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	if p.ApproveCommand == nil {
 		return agent.ToolResult{}, errors.New("looking at the app needs the owner's approval")
 	}
+	if a.Show && strings.TrimSpace(a.Start) != "" {
+		return refuse("Not opened: start stops the app after the look, so the owner would find nothing there. Start it with run_command in the background, then show it without start.")
+	}
 	browser := findBrowser()
 	if browser == "" {
 		return refuse("Not seen: there is no Chrome, Chromium, Edge or Brave on this computer, and Mr. Code looks through one of them. Tell the owner that nobody has seen the app on a screen.")
@@ -100,7 +105,7 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	if host, _, _ := strings.Cut(strings.SplitN(a.Address, "/", 2)[0], ":"); !strings.Contains(a.Address, "://") && onThisComputer(host) {
 		a.Address = "http://" + a.Address
 	}
-	address, where := a.Address, ""
+	address, where, shown := a.Address, "", a.Address
 	if target, err := url.Parse(a.Address); err == nil && (target.Scheme == "http" || target.Scheme == "https") {
 		if !onThisComputer(target.Hostname()) || target.User != nil {
 			return refuse("Not opened: this looks only at an app on this computer, such as http://localhost:3000. Use web_fetch to read a page on the internet. " + WebsiteBrowser)
@@ -124,7 +129,11 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 			return agent.ToolResult{}, err
 		}
 		rel = filepath.ToSlash(rel)
-		address, where = served+(&url.URL{Path: "/" + rel}).EscapedPath(), OwnPages+" · "+rel
+		address, where, shown = served+(&url.URL{Path: "/" + rel}).EscapedPath(), OwnPages+" · "+rel, file
+		// The system runs some files when they are opened: only a page is shown.
+		if ext := strings.ToLower(filepath.Ext(file)); a.Show && ext != ".html" && ext != ".htm" {
+			return refuse("Not opened: show takes an address on this computer or an HTML file.")
+		}
 	}
 	detail := where
 	if a.Size == "phone" {
@@ -133,9 +142,17 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	for _, step := range a.Steps {
 		detail += "\n- " + step.String()
 	}
-	ok, err := p.ApproveCommand(ctx, LookAction, detail)
+	// Shown to the owner, it opens in their own browser: that is what they answer.
+	action, showing := LookAction, a.Show && p.ShowOwner != nil && !p.hidden()
+	if showing {
+		action, detail = OwnerBrowserAction, detail+"\nIt opens in your own browser too"
+	}
+	ok, err := p.ApproveCommand(ctx, action, detail)
 	if err != nil {
 		return agent.ToolResult{}, err
+	}
+	if !ok && showing {
+		return refuse("Not opened: the owner does not want it in their browser. Look without show, and give them the address: " + shown)
 	}
 	if !ok {
 		return refuse("The owner said no to opening the app. Nobody has seen it on a screen.")
@@ -166,7 +183,16 @@ func (p *Project) look(ctx context.Context, raw json.RawMessage) (agent.ToolResu
 	if !answers(ctx, address) {
 		return refuse("Nothing answers at " + a.Address + ". Give start with the command that runs the app.")
 	}
-	return p.see(ctx, browser, address, a.Size == "phone", a.Steps)
+	seen, err := p.see(ctx, browser, address, a.Size == "phone", a.Steps)
+	if a.Show && err == nil && !seen.IsError {
+		if !showing {
+			seen.Content += "\nNot opened for the owner: there is no screen here. Give them the address: " + shown
+		} else {
+			p.ShowOwner(shown)
+			seen.Content += "\nOpened in the owner's browser: " + shown
+		}
+	}
+	return seen, err
 }
 
 func onThisComputer(host string) bool {

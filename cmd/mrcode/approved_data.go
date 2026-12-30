@@ -68,7 +68,7 @@ func (m *model) copyData(ctx context.Context, kept *approvedData) {
 // dropDataCopies removes the copies no record needs any more.
 func (m *model) dropDataCopies() {
 	needed := map[string]bool{}
-	records := []string{m.waitingDataPath()}
+	records := []string{m.beginPath("approved-data")}
 	if _, plan, _, open := m.openPlan(); open {
 		records = append(records, m.approvedDataPath(plan.ID))
 	}
@@ -100,8 +100,6 @@ func (m *model) approvedDataPath(planID string) string {
 }
 
 // waitingDataPath is the data as the plan's card shows it, until the answer.
-func (m *model) waitingDataPath() string { return m.beginPath("approved-data") }
-
 func readApprovedData(path string) (approvedData, bool) {
 	var kept approvedData
 	data, err := os.ReadFile(path)
@@ -203,14 +201,15 @@ const dataLine = ": \"- Approved data: `files, folders or patterns`\", or — wh
 // showData records the data for the plan's card and says what the card shows.
 func (m *model) showData(ctx context.Context, body, oldPlan string, known map[string]tools.Input) (string, error) {
 	defer m.dropDataCopies()
+	shown := m.beginPath("approved-data")
 	names := spec.ReadBlueprint(body).Data
 	if len(names) == 0 || m.project == nil {
-		if err := os.Remove(m.waitingDataPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(shown); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 		return "", nil
 	}
-	kept, err := m.recordData(ctx, m.waitingDataPath(), names, known)
+	kept, err := m.recordData(ctx, shown, names, known)
 	if err != nil {
 		return "", err
 	}
@@ -227,9 +226,9 @@ func (m *model) showData(ctx context.Context, body, oldPlan string, known map[st
 func (m *model) approveData(plan spec.Spec, body string) error {
 	names := spec.ReadBlueprint(body).Data
 	path := m.approvedDataPath(plan.ID)
-	shown, found := readApprovedData(m.waitingDataPath())
+	shown, found := readApprovedData(m.beginPath("approved-data"))
 	defer func() {
-		_ = os.Remove(m.waitingDataPath())
+		_ = os.Remove(m.beginPath("approved-data"))
 		m.dropDataCopies()
 	}()
 	switch {

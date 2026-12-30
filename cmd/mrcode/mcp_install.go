@@ -281,11 +281,9 @@ func keepMCPKeys(name string, keys map[string]string) error {
 	return err
 }
 
-// adoptMCP makes a server found in another agent's settings Mr. Code's own:
-// his list keeps its address or program and setting names, the credential
-// store keeps its keys, and nothing ties it to that agent's file any more.
-// A plugin's server stays with its plugin, and a project's own with the
-// project.
+// adoptMCP copies a server from another agent's settings into Mr. Code's list,
+// its keys into the credential store. A plugin's or a project's server stays
+// where it is.
 func (m *model) adoptMCP(name string, profile mcpProfile, discovered map[string]discoveredMCP) (mcpProfile, error) {
 	if profile.Source == "" || !m.launch && inside(m.root, profile.Source) {
 		return profile, nil
@@ -297,8 +295,7 @@ func (m *model) adoptMCP(name string, profile mcpProfile, discovered map[string]
 	}
 	own, keys := splitKeys(profile)
 	if err := keepMCPKeys(name, keys); err != nil {
-		// It starts as before, read from where it was found, until the
-		// store can keep its key.
+		// It is read from where it was found until the store keeps its key.
 		m.mcpNotice("MCP servers", name+" is still read from "+profile.Source+": this computer's credential store did not keep its key ("+err.Error()+").")
 		return profile, nil
 	}
@@ -597,7 +594,7 @@ func isMCPAdd(text string) bool {
 
 // mcpSubcommands are the words /mcp takes; anything else after it that
 // holds an address or a settings block is a server to add.
-var mcpSubcommands = []string{"add", "auth", "browse", "connect", "disable", "disconnect", "enable", "everywhere", "here", "list", "presets", "prompt", "prompts", "read", "remove", "resources", "search", "show", "stdio", "trust"}
+var mcpSubcommands = []string{"account", "add", "auth", "browse", "connect", "disable", "disconnect", "enable", "everywhere", "here", "list", "presets", "prompt", "prompts", "read", "remove", "resources", "search", "show", "signout", "stdio", "trust"}
 
 // bareAdd is /mcp followed straight by what a server's page gives: its
 // address, a name and its address, its settings block, or an install line.
@@ -712,38 +709,94 @@ func hideInstallSecrets(text string) string {
 	return text
 }
 
-// removeSharedMCP takes a server out of the owner's list, with its kept keys,
-// and each project's copy, so it starts nowhere; one defined in a project's
-// own config stays that project's.
-func removeSharedMCP(name string) error {
-	if !mcpAlias.MatchString(name) {
-		return errors.New("no server named " + name)
+// settingsDirs is where each project, and the home folder, keeps its settings.
+func settingsDirs() []string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return nil
 	}
-	was := sharedMCP()[name]
-	err := changeMCPFile(name, nil)
-	config, _ := os.UserConfigDir()
 	boxes, _ := filepath.Glob(filepath.Join(config, "mrcode", "projects", "*"))
-	for _, box := range append(boxes, filepath.Join(config, "mrcode", "launch")) {
-		copyPath := filepath.Join(box, "mcps", name+".json")
-		data, readErr := os.ReadFile(copyPath)
-		if readErr != nil {
+	return append(boxes, filepath.Join(config, "mrcode", "launch"))
+}
+
+// mcpCopies are the projects' copies of a server in the owner's list. One
+// defined in a project's own config is that project's, so only here counts.
+func mcpCopies(name, here string) []string {
+	var copies []string
+	for _, box := range settingsDirs() {
+		path := filepath.Join(box, "mcps", name+".json")
+		data, err := os.ReadFile(path)
+		if err != nil {
 			continue
 		}
 		var copied mcpProfile
 		folder, _ := os.ReadFile(filepath.Join(box, "folder"))
-		if json.Unmarshal(data, &copied) == nil && copied.Source != "" && len(folder) > 0 && inside(string(folder), copied.Source) {
+		if path != here && json.Unmarshal(data, &copied) == nil && copied.Source != "" && len(folder) > 0 && inside(string(folder), copied.Source) {
 			continue
 		}
-		if removeErr := os.Remove(copyPath); removeErr == nil && errors.Is(err, os.ErrNotExist) {
-			err = nil
+		copies = append(copies, path)
+	}
+	return copies
+}
+
+// forgetUnused takes the sign-ins to an address off this computer, unless a
+// server that stays signs in there too.
+func forgetUnused(address, leaving string, copies []string) error {
+	if address == "" {
+		return nil
+	}
+	there := func(name string, p mcpProfile) bool {
+		at, signs := signInAddress(name, p)
+		return signs && serviceKey(at, mainAccount) == serviceKey(address, mainAccount)
+	}
+	shared := sharedMCP()
+	for name, profile := range shared {
+		if name != leaving && there(name, profile) {
+			return nil
 		}
 	}
-	// Its sign-in goes with it, unless another server in the list uses it.
-	shares := slices.ContainsFunc(slices.Collect(maps.Values(sharedMCP())), func(other mcpProfile) bool { return sameServer(other, was) })
-	if login := mcpLoginDir(was.URL); err == nil && was.URL != "" && login != "" && !shares {
-		if _, statErr := os.Stat(login); statErr == nil {
-			_, _ = keepSecret(login, "Mr. Code MCP sign-in", []byte("{}"))
-			_ = os.RemoveAll(login)
+	for _, box := range settingsDirs() {
+		files, _ := filepath.Glob(filepath.Join(box, "mcps", "*.json"))
+		for _, file := range files {
+			name := strings.TrimSuffix(filepath.Base(file), ".json")
+			if listed, ok := shared[name]; slices.Contains(copies, file) || ok && name != leaving && listed.Source == "" {
+				continue // it goes, or the owner's list says where it is now
+			}
+			var profile mcpProfile
+			if data, err := os.ReadFile(file); err == nil && json.Unmarshal(data, &profile) == nil && there(name, profile) {
+				return nil
+			}
+		}
+	}
+	return forgetService(address)
+}
+
+// removeSharedMCP takes a server out of the owner's list, with its kept keys
+// and sign-ins, and each project's copy, so it starts nowhere. here is the
+// copy of the project it is removed in, if any.
+func removeSharedMCP(name, here string) error {
+	if !mcpAlias.MatchString(name) {
+		return errors.New("no server named " + name)
+	}
+	copies := mcpCopies(name, here)
+	was, _ := listedMCP(name)
+	profiles := []mcpProfile{was}
+	for _, path := range copies {
+		var copied mcpProfile
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &copied) == nil {
+			profiles = append(profiles, copied)
+		}
+	}
+	for _, profile := range profiles {
+		address, _ := signInAddress(name, profile)
+		if err := forgetUnused(address, name, copies); err != nil {
+			return errors.New(name + " stays in your list: its sign-in could not be taken off this computer. " + err.Error())
+		}
+	}
+	err := changeMCPFile(name, nil)
+	for _, path := range copies {
+		if removeErr := os.Remove(path); removeErr == nil && errors.Is(err, os.ErrNotExist) {
+			err = nil
 		}
 	}
 	if keptMCPKeys(name) != nil {
@@ -786,7 +839,7 @@ func mcpCLI(args []string, ask func(prompt string) (string, error)) (string, err
 		if len(args) != 2 {
 			return "", errors.New("mrcode mcp remove <name>")
 		}
-		if err := removeSharedMCP(args[1]); err != nil {
+		if err := removeSharedMCP(args[1], ""); err != nil {
 			return "", err
 		}
 		return args[1] + " removed from Mr. Code's list.", nil
@@ -902,11 +955,11 @@ func (m *model) askMissingKeys(name string, profile *mcpProfile) error {
 	return nil
 }
 
-// serversNote tells the model every server it has: those connected, with
-// their tools, those that did not connect and why, and those it can connect
-// itself, by where they come from; and the plugins installed. It is given
-// when it changes. In a discussion the servers are not used; where the turn
-// has no mcp_servers, the owner sets them up.
+const inDiscussion = "a discussion does not use them"
+
+// serversNote names the servers for the model: connected with their tools, not
+// connected and why, ready to connect, and the installed plugins. It is given
+// when it changes. Without mcp_servers in the turn, the owner sets them up.
 func (m *model) serversNote(discussing, setUp bool) string {
 	var lines []string
 	for _, name := range slices.Sorted(maps.Keys(m.mcpClients)) {
@@ -961,13 +1014,15 @@ func (m *model) serversNote(discussing, setUp bool) string {
 		}
 		names[label] = append(names[label], entry.name)
 	}
-	room := 8 << 10
+	// A long list is only counted: every request carries this note.
+	room := 400
+	named := map[bool]string{true: "mcp_servers list names them", false: "the owner sees them in /mcp"}[setUp && !discussing]
 	for _, label := range order {
 		list := names[label]
 		slices.Sort(list)
 		line := fmt.Sprintf("Not connected · %s (%d): %s", label, len(list), strings.Join(list, ", "))
 		if len(line) > room {
-			line = fmt.Sprintf("Not connected · %s: %d more; mcp_servers list names them", label, len(list))
+			line = fmt.Sprintf("Not connected · %s: %d; %s", label, len(list), named)
 		}
 		room -= len(line)
 		lines = append(lines, line)
@@ -984,8 +1039,8 @@ func (m *model) serversNote(discussing, setUp bool) string {
 		slices.Sort(plugins)
 		plugins = slices.Compact(plugins)
 		line := fmt.Sprintf("Plugins installed (%d): %s", len(plugins), strings.Join(plugins, ", "))
-		if len(line) > 6<<10 {
-			line = fmt.Sprintf("Plugins installed: %d; mcp_servers list names them", len(plugins))
+		if len(line) > 400 {
+			line = fmt.Sprintf("Plugins installed: %d; %s", len(plugins), named)
 		}
 		lines = append(lines, line)
 	}
@@ -996,7 +1051,7 @@ func (m *model) serversNote(discussing, setUp bool) string {
 	case !owners:
 		note = agent.NotePrefix + "No MCP server is connected now."
 	case discussing:
-		note = agent.NotePrefix + "Your MCP servers and plugins, as of now (a discussion does not use them):\n" + strings.Join(lines, "\n")
+		note = agent.NotePrefix + "Your MCP servers and plugins, as of now (" + inDiscussion + "):\n" + strings.Join(lines, "\n")
 	case !setUp:
 		note = agent.NotePrefix + "Your MCP servers and plugins, as of now:\n" + strings.Join(lines, "\n") + "\n- " + m.useServers() + "\n- Setting one up: the owner, with /mcp."
 	default:

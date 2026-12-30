@@ -28,6 +28,7 @@ const installGuide = "https://github.com/CULTUREYES-stack/mr-code#install-or-upd
 type updateMsg struct {
 	tag       string
 	requested bool
+	once      bool // asked for beside the window's own clock
 	err       error
 }
 type updateInstalledMsg struct {
@@ -38,6 +39,33 @@ type updateInstalledMsg struct {
 // updateEvery: a window that stays open checks again this often, so it learns
 // of a new release without a restart.
 const updateEvery = 3 * time.Hour
+
+// updateNews says there is a newer version and how to get it, or "".
+func (m *model) updateNews() string {
+	switch {
+	case m.updateInstalled && m.updateReady != "":
+		return "Mr. Code " + strings.TrimPrefix(m.updateReady, "v") + " is ready · /restart opens it on this chat"
+	case m.updateVersion != "":
+		return "New version " + strings.TrimPrefix(m.updateVersion, "v") + " is out · /update installs it while you work"
+	}
+	return ""
+}
+
+// tellUpdate says it once for each version and each session: in the chat, or on
+// the start screen of an empty one. A turn is never written into; it waits for
+// the end.
+func (m *model) tellUpdate() {
+	news := m.updateNews()
+	if news == "" || m.updateTold == news || m.busy || m.working {
+		return
+	}
+	m.updateTold = news
+	if len(m.blocks) == 0 {
+		m.refreshTranscript()
+		return
+	}
+	m.addBlock("notice", "Update", news)
+}
 
 func updateLater() tea.Cmd {
 	return tea.Tick(updateEvery, func(time.Time) tea.Msg { return checkUpdate(false) })

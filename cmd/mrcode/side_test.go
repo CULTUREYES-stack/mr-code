@@ -199,6 +199,13 @@ func TestTheModelIsToldWhenAShellEnds(t *testing.T) {
 	if cmd := m.shellEnded(ended); cmd == nil || !m.busy || len(m.shellNotes) != 0 || len(m.steer) != 1 {
 		t.Fatalf("no turn of its own: busy=%t notes=%d steer=%d", m.busy, len(m.shellNotes), len(m.steer))
 	}
+	// One the owner stopped starts no turn: Main reads it with their next words.
+	stopped := ended
+	stopped.Asked = true
+	m.busy = false
+	if cmd := m.shellEnded(stopped); cmd != nil || m.busy || len(m.shellNotes) != 1 {
+		t.Fatalf("stopping a shell started a turn: busy=%t notes=%d", m.busy, len(m.shellNotes))
+	}
 	// One started in another chat waits for that chat, and this one is only
 	// shown it.
 	m.busy, m.sessionPath = false, "/chats/b.json"

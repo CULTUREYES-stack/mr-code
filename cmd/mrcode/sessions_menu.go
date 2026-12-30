@@ -26,7 +26,7 @@ func (m *model) resumeMenu(sessions []savedSession) {
 			if err := m.resume(chat.id); err != nil {
 				m.addBlock("notice", "Resume", err.Error())
 			}
-			return m.refreshLimits()
+			return tea.Batch(m.refreshLimits(), m.askToGoOn())
 		}
 		if row.pick = open; m.openHere(m.stateDir, chat) {
 			row.detail += " · this chat"
@@ -144,7 +144,7 @@ func (m *model) otherChat(p knownProject, chat savedSession, in string) menuItem
 				if err != nil {
 					m.addBlock("notice", "Resume", err.Error())
 				}
-				return m.refreshLimits()
+				return tea.Batch(m.refreshLimits(), m.askToGoOn())
 			}})
 		}
 		m.openMenu(row.label, append(items, m.removeRow(p.box, chat, func(m *model) { m.otherChatsAgain(p) })))

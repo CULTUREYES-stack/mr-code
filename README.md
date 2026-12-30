@@ -23,7 +23,7 @@
   <a href="https://github.com/CULTUREYES-stack/mr-code/stargazers"><img src="https://img.shields.io/github/stars/CULTUREYES-stack/mr-code?style=flat-square&logo=github&label=Stars" alt="GitHub stars" /></a>
   <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/v/release/CULTUREYES-stack/mr-code?style=flat-square&label=Release" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue?style=flat-square" alt="PolyForm Noncommercial 1.0.0" /></a>
-  <a href="https://github.com/CULTUREYES-stack/mr-code/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CULTUREYES-stack/mr-code/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://github.com/CULTUREYES-stack/mr-code/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/CULTUREYES-stack/mr-code/release.yml?style=flat-square&label=CI" alt="CI" /></a>
   <a href="https://github.com/CULTUREYES-stack/mr-code/releases"><img src="https://img.shields.io/github/downloads/CULTUREYES-stack/mr-code/total?style=flat-square&label=Downloads" alt="Downloads" /></a>
   <a href="#install-or-update"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-informational?style=flat-square" alt="macOS, Linux and Windows" /></a>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/CULTUREYES-stack/mr-code?style=flat-square&logo=go&label=Go" alt="Go version" /></a>
@@ -82,13 +82,13 @@ https://github.com/user-attachments/assets/f0cb9d50-f2db-4de6-9d32-4f6a18ed498a
 
 | Step | What happens |
 |---|---|
-| **Study** | You talk first, in the chat: Mr. Code says back what he understood, looks into it and asks. The study then sums up what you settled. He reads the folder and finds out what this kind of project and this change need: who uses it, how it is today, what already exists. He can try things in a copy. You approve the study; it ends with what he recommends. |
+| **Study** | You talk first, in the chat: Mr. Code says back what he understood, looks into it and asks. The study then sums up what you settled. He reads the folder and finds out what this kind of project and this change need: who uses it, how it is today, what already exists. He can try things in a copy. You approve the study; it ends with what he recommends and is kept as a document of its own, apart from any plan. |
 | **Choose** | Apart from the study, he proposes the plan it needs and you decide: a full plan (the steps below), a fix (what was found, where it is, only those lines), or open, going on together with no plan. |
 | **Map and design** | Shaped by what is made: every screen, its words and the look, or what goes in, what comes out and what happens when something fails. Always what must stay true, and the **live test as a user**. You approve the design. |
 | **Plan** | Requirements with numbered conditions (WHEN … THEN), each with the fact behind it and the task that proves it, the design, what is not in the plan, and tasks with files, scope and a check. Your advisors read it first. |
 | **Lock** | You approve the plan in its card. It is saved and locked in the project's `MRCODE.md`, with a log of each step, and sent to every model on every turn, always whole. |
-| **Build and prove** | The Coder makes the edits; Mr. Code runs each task's check itself. A failing check opens the task again; a passing one proves it, and finished tasks connected to it are tested again. |
-| **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. |
+| **Build and prove** | The Coder makes the edits and reports to Main, who reads them. Once they are right, the task's check runs once; at the end Mr. Code checks the whole project. |
+| **Final proof** | Every task's check runs together on the same files. Only then is the plan proven and closed, with the closing report and the one next step. The next build gets a blueprint of its own. |
 
 Ask a small thing and it is done right away, with no plan. Anything else is studied, and then you choose its plan: full, a fix, or open. Anything that changes what you get waits for your yes. Your advisors' notes come back as tasks to mend, never as a note.
 
@@ -112,7 +112,7 @@ $installer = Invoke-RestMethod 'https://raw.githubusercontent.com/CULTUREYES-sta
 & ([ScriptBlock]::Create($installer))
 ```
 
-> **On Windows, commands are not locked inside the project folder.** Read each command before you say yes, or run them in Docker with [`--sandbox-image`](docs/usage.md#where-commands-run).
+> **On Windows, a command changes only the project and its caches, and cannot read your keys.** The approval says when the network is open. To show a command nothing but the project, run it in Docker with [`--sandbox-image`](docs/usage.md#where-commands-run).
 
 Mr. Code is installed in `.local/bin` in your home folder. If `mrcode` is not found, add that folder to your PATH and open a new terminal. [More about installing](docs/usage.md#install-options)
 
@@ -150,7 +150,7 @@ Mr. Code is free to use for noncommercial work. Model providers bill you separat
 <summary><strong>More built in</strong></summary>
 
 - **See what changed and what ran.** Read the diff and the real results of each check, and undo the file changes of a step. Undo needs git; dependency and build folders and very large files are not kept.
-- **Every step protects the ones before it.** When a task passes, Mr. Code tests the finished tasks connected to it again. If one broke, it opens again right away.
+- **The whole is checked at the end.** Every task's check runs again on the finished files. If one broke, it opens again.
 - **Review changes to tests.** Mr. Code flags signs of weaker tests, including changed assertions and new skips. Below Trusted, you decide whether to accept them under your permission settings.
 - **Passing every test is not the end.** If you add advisors, they read the whole finished work against what you asked for, and anything that differs from your plan comes back as a task to mend before it is called finished.
 - **One record for each project.** `MRCODE.md` holds your rules on top and, below them, his record: the approved plan, notes and a dated log of each step. Rules for every project stay in your own `INSTRUCTIONS.md`. The two never mix.

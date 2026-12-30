@@ -312,7 +312,7 @@ func TestAStoppedCommandLeavesNothingRunning(t *testing.T) {
 // At the owner's trusted level a command runs as their own do, outside the
 // sandbox; below it the sandbox holds.
 func TestTrustedCommandsRunOutsideTheSandbox(t *testing.T) {
-	if runtime.GOOS == "windows" || sandboxHere("") == SandboxNone {
+	if runtime.GOOS == "windows" || sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	var asked []string
@@ -606,5 +606,49 @@ func TestShowingOutputNeverHoldsTheCommand(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	if shown != 1 || shows.Load() != shown {
 		t.Fatalf("shown %d times, then %d", shown, shows.Load())
+	}
+}
+
+// A command that ended well has passed, also when a program it started holds
+// its output open; that one is named. Linux's sandbox ends it with the command.
+func TestACommandThatLeavesAProgramRunningPassed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a Unix shell")
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & echo ready"}`)); got.Execution == nil || got.Execution.Status != "passed" || !strings.Contains(got.Content, "ready") || strings.Contains(got.Content, leftRunning) == (runtime.GOOS == "linux" && strings.Contains(got.Content, "sandboxed:")) {
+		t.Fatalf("%+v", got)
+	}
+	if got, _ := p.runCommand(t.Context(), json.RawMessage(`{"command":"sleep 2 & exit 3"}`)); got.Execution == nil || got.Execution.Status != "failed" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A background command that goes quiet is told of once, and runs on.
+func TestAQuietShellIsToldOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	defer func(look, unit time.Duration, n int) { checkLook, stuckUnit, Limits.StuckMinutes = look, unit, n }(checkLook, stuckUnit, Limits.StuckMinutes)
+	checkLook, stuckUnit, Limits.StuckMinutes = 100*time.Millisecond, 500*time.Millisecond, 1
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, ended := make(chan ShellView, 9), make(chan ShellView, 1)
+	p.OnShellQuiet = func(v ShellView) { told <- v }
+	p.OnShellEnd = func(v ShellView) { ended <- v }
+	if _, err := p.RunCommand(Background(FromCoder(context.Background(), "1")), "sleep 3", 0); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if len(told) != 1 {
+		t.Fatalf("told %d times", len(told))
+	}
+	if v := <-told; !v.Running || v.Task != "1" {
+		t.Fatalf("%+v", v)
 	}
 }

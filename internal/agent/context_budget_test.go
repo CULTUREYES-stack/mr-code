@@ -188,7 +188,7 @@ func TestLessIsSentDownToAFloor(t *testing.T) {
 	budget, tries := 100<<10, 0
 	for retry := true; retry; tries++ {
 		before := budget
-		if budget, retry = a.handleContextLimit(budget, 0, "context_limit", nil); retry && (budget >= before || budget < 8192) {
+		if budget, retry = a.handleContextLimit("m", budget, 0, "context_limit", nil); retry && (budget >= before || budget < 8192) {
 			t.Fatalf("%d after %d", budget, before)
 		}
 	}

@@ -195,9 +195,11 @@ func TestTheSameProofForASmallAndALargeModel(t *testing.T) {
 			{"main", call("a", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected."}`)},
 			{"coder", call("b", "write_file", `{"path":"a.txt","content":"nearly\n"}`)},
 			{"coder", provider.Event{TextDelta: "READY: written."}},
+			{"main", call("k1", "check_task", `{"task_id":"1"}`)},
 			{"main", call("c", "delegate_task", `{"task_id":"1","model_id":"","instructions":"The check failed. Write corrected."}`)},
 			{"coder", call("d", "write_file", `{"path":"a.txt","content":"corrected\n"}`)},
 			{"coder", provider.Event{TextDelta: "READY: written."}},
+			{"main", call("k2", "check_task", `{"task_id":"1"}`)},
 			{"main", provider.Event{TextDelta: "Done."}},
 		}
 		asked := 0

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,14 +13,10 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
-// A plan has its own identity, kept beside its text: an id fixed when the
-// owner approves it, its name, and the project it belongs to. The text can
-// grow later (an approved addition) without losing the proof recorded against
-// the plan, and a plan can never be taken for another project's plan.
-//
-// One project has at most one open plan. Approving a new one files the open
-// plan with its proof; finishing or unlocking a plan files it the same way.
-// rewritePlan and openForTask also write the locked plan.
+// A plan's identity is kept beside its text: an id fixed at approval, its name
+// and its project, so an approved addition keeps the recorded proof. A project
+// has at most one open plan; approving, finishing or unlocking files it with
+// its proof. rewritePlan and openForTask also write the locked plan.
 
 type planRecord struct {
 	ID       string `json:"id"`
@@ -32,6 +29,10 @@ type planRecord struct {
 	// Change is the judgement itself, and Allotted how it is worked on.
 	Change   *changeSize `json:"change,omitempty"`
 	Allotted []string    `json:"allotted,omitempty"`
+	// Study is the document it came from, and Settled that the start was cleared
+	// of it when the plan was approved.
+	Study   string `json:"study,omitempty"`
+	Settled bool   `json:"settled,omitempty"`
 	// Closed and Reason are set when the plan is filed.
 	Closed string `json:"closed,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -67,10 +68,13 @@ func (m *model) openPlan() (text string, plan spec.Spec, record planRecord, ok b
 	return text, plan, record, true
 }
 
+// replacedReason closes a plan for its own revision: the start stays.
+const replacedReason = "replaced by a newly approved plan"
+
 // lockPlan makes the reviewed text the project's open plan. An open plan with
 // different text is filed first, with its proof, so approving never fails
-// because something was there before.
-func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
+// because something was there before. study is where its own study is, if it had one.
+func (m *model) lockPlan(blueprint []byte, study string) (planRecord, error) {
 	if m.launch {
 		return planRecord{}, errors.New("No project is open yet. Say which project folder this plan is for, and Mr. Code opens it first; the plan is then made and kept inside that project.")
 	}
@@ -78,16 +82,18 @@ func (m *model) lockPlan(blueprint []byte) (planRecord, error) {
 	if err := plan.Validate(); err != nil {
 		return planRecord{}, err
 	}
-	if text, _, current, ok := m.openPlan(); ok {
+	text, _, current, open := m.openPlan()
+	study = cmp.Or(study, current.Study)
+	if open {
 		if text == string(blueprint) {
 			return current, nil
 		}
-		if err := m.closePlan("replaced by a newly approved plan"); err != nil {
+		if err := m.closePlan(replacedReason); err != nil {
 			return planRecord{}, err
 		}
 	}
-	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339)}
-	record.Size, record.SizeFacts, _ = strings.Cut(m.beginText("size"), "\n")
+	record := planRecord{ID: plan.ID, Name: planName(string(blueprint), plan), Project: m.root, Approved: time.Now().UTC().Format(time.RFC3339), Study: study, Settled: true}
+	record.Size, record.SizeFacts, _ = strings.Cut(m.planSizeText(), "\n")
 	if change, found := m.plannedChange(); found {
 		record.Change, record.Allotted = &change, m.allotted(change)
 	}
@@ -141,20 +147,25 @@ func (m *model) closePlanFiles(reason string) error {
 	}
 	if reason == "proven" {
 		m.learnedMoves(plan.ID, spec.Spec{})
+		m.learnJob(plan)
 	}
 	// The study and design belong to the work, and outlive a revised plan.
-	if !strings.HasPrefix(reason, "replaced") {
-		m.clearBegin()
-		// Its name tells a later plan for the same product from new work.
-		_ = writeState(m.beginPath("plan.before"), []byte(record.Name), false)
-		// Failed checks and the owner's answers were for this work only.
-		_ = os.RemoveAll(filepath.Join(m.stateDir, "failed"))
-		m.forgetTold()
+	if reason != replacedReason {
+		revision, _ := m.ownDraft()
+		if revision != "" {
+			revision = filepath.Base(revision)
+		}
+		if err := writeState(m.beginPath(closingFile), []byte(filepath.Base(dir)+"\n"+revision+"\n"+record.Name), false); err != nil {
+			return err
+		}
 	}
 	for _, path := range []string{m.blueprintPath(), m.planPath(), filepath.Join(m.stateDir, "jobs", plan.ID, "scope-pending")} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if err := m.finishClosing(); err != nil {
+		return err
 	}
 	m.dropDataCopies()
 	m.writeRecord(fmt.Sprintf("Plan closed: %s (%s)", record.Name, reason), "")

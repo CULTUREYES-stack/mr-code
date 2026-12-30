@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,12 @@ type backupModel struct {
 	Protocol       string      `json:",omitempty"`
 	Context        int         `json:",omitempty"`
 	In, Out, Each  json.Number `json:",omitempty"`
+	// Reread is the price of what the provider remembers from the request before.
+	Reread json.Number `json:",omitempty"`
+	// Above are the prices of long requests.
+	Above []openai.PriceAbove `json:",omitempty"`
+	// Yuan is a price that is not in dollars, as shown.
+	Yuan string `json:",omitempty"`
 	// Supports and Inputs are what its provider's list says the model takes.
 	Supports, Inputs []string `json:",omitempty"`
 	MaxOutput        int      `json:",omitempty"`
@@ -105,7 +112,7 @@ func (m *model) useBackups() {
 	list := make([]provider.Backup, len(all))
 	for i, entry := range all {
 		list[i] = provider.Backup{Place: entry.BaseURL, Model: entry.Model, Room: roomFor(entry.Context), Open: func() (provider.Provider, error) {
-			return openai.New(openai.Config{BaseURL: entry.BaseURL, APIKey: keyFor(keys, stateDir, entry.BaseURL), Model: entry.Model, Protocol: entry.Protocol})
+			return entry.open(entry.Model, keyFor(keys, stateDir, entry.BaseURL))
 		}}
 	}
 	m.backups.Set(list)
@@ -166,7 +173,10 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 		return
 	}
 	reason := "its provider does not accept it"
+	var out *provider.Out
 	switch text := why.Error(); {
+	case errors.As(why, &out):
+		reason = "it " + out.Why
 	case !strings.Contains(text, "HTTP "):
 		reason = "it could not be reached: " + strings.TrimSpace(text)
 	case strings.Contains(text, "HTTP 402"):
@@ -180,6 +190,10 @@ func (m *model) backupRefused(model provider.Backup, why error) {
 }
 
 func ranOut(why error, until time.Time) string {
+	var out *provider.Out
+	if errors.As(why, &out) {
+		return out.Why
+	}
 	if strings.Contains(why.Error(), "HTTP 402") {
 		return "has no credit left"
 	}
@@ -294,7 +308,7 @@ func groupedDigits(n int) string {
 }
 
 func (b backupModel) detail() string {
-	return hostOf(b.BaseURL) + " · " + priceOf(b.In, b.Out, b.Each)
+	return hostOf(b.BaseURL) + " · " + cmp.Or(b.Yuan, priceOf(b.In, b.Out, b.Each))
 }
 
 func (m *model) handleBackup(parts []string) (*model, tea.Cmd) {
@@ -387,7 +401,7 @@ func (m *model) addBackup(place, protocol string, entry openai.Model) {
 		m.backupMenu("")
 		return
 	}
-	m.saveBackups(append(append([]backupModel(nil), m.backupList...), backupModel{BaseURL: place, Protocol: protocol, Model: entry.ID, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request}))
+	m.saveBackups(append(append([]backupModel(nil), m.backupList...), placedModel(entry.ID, place, protocol, entry)))
 	m.backupMenu("")
 }
 

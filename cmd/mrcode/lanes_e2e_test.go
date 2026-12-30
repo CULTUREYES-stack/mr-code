@@ -181,7 +181,11 @@ func TestLaneStopThatPartAndChangeTheColorFirst(t *testing.T) {
 		case 3:
 			return toolStep("delegate_task", `{"task_id":"2","model_id":"","instructions":"Write blue in color.txt."}`)
 		case 4:
+			return toolStep("check_task", `{"task_id":"2"}`)
+		case 5:
 			return toolStep("delegate_task", `{"task_id":"1","model_id":"","instructions":"Now write corrected in a.txt."}`)
+		case 6:
+			return toolStep("check_task", `{"task_id":"1"}`)
 		}
 		return sayStep("The color is done first, then the content.")
 	}, func(step int) (provider.Stream, error) {
@@ -199,7 +203,7 @@ func TestLaneStopThatPartAndChangeTheColorFirst(t *testing.T) {
 	if !strings.Contains(color, "READY: it is written.") || strings.Contains(color, "Tool error") {
 		t.Fatalf("the color was not done first:\n%s", color)
 	}
-	if board := color[strings.LastIndex(color, "Recorded proof:")+1:]; !strings.Contains(board, "1/2 built · next: 1 Fix content") {
+	if board := asked[4][strings.LastIndex(asked[4], "Recorded proof:")+1:]; !strings.Contains(board, "1/2 built · next: 1 Fix content") {
 		t.Fatalf("with the color done, the stopped task must still be open:\n%s", board)
 	}
 }
@@ -259,6 +263,8 @@ func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
 			return toolStep("resume_lane", lane)
 		case 4:
 			return toolStep("wait_lane", lane)
+		case 5:
+			return toolStep("check_task", `{"task_id":"1"}`)
 		}
 		return sayStep("Built.")
 	})}
@@ -289,7 +295,7 @@ func TestLaneWaitShowsTheBuiltTask(t *testing.T) {
 	if held != 2 {
 		t.Errorf("pausing and resuming worked %d times of 2", held)
 	}
-	if mainSteps != 5 || shown != 1 {
+	if mainSteps != 6 || shown != 1 {
 		t.Fatalf("after %d of Main's steps the screen shows %d built, want 1", mainSteps, shown)
 	}
 }

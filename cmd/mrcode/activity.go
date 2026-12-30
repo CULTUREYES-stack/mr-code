@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -58,9 +61,17 @@ func (m *model) activitySummary(start, end int) string {
 	if b := m.blocks[end-1]; b.toolState == "Running" {
 		now = " · now " + b.title + " " + time.Since(b.started).Truncate(time.Second).String()
 	}
+	var who, names []string
 	for _, b := range m.blocks[start:end] {
 		if ownSteps[b.toolName] {
 			continue
+		}
+		by, what := stepSubject(b)
+		if by != "" && !slices.Contains(who, by) {
+			who = append(who, by)
+		}
+		if what != "" && !slices.Contains(names, what) {
+			names = append(names, what)
 		}
 		switch b.toolName {
 		case "thinking":
@@ -105,7 +116,36 @@ func (m *model) activitySummary(start, end int) string {
 	} else if commands+changes+web+other == 0 {
 		label = "Explored project"
 	}
-	return label + " · " + strings.Join(parts, " · ") + now + " · click or Ctrl+O to open"
+	if len(who) > 0 {
+		label = strings.Join(who, ", ") + " · " + label
+	}
+	head, rest := label+" · "+strings.Join(parts, " · "), now+" · click or Ctrl+O to open"
+	// As many names as the line has room for: the counts and the way to open it stay.
+	for shown := min(3, len(names)); shown > 0; shown-- {
+		listed := " · " + strings.Join(names[:shown], ", ")
+		if more := len(names) - shown; more > 0 {
+			listed += fmt.Sprintf(", %d more", more)
+		}
+		if m.width == 0 || ansi.StringWidth(head+listed+rest)+6 <= m.width {
+			return head + listed + rest
+		}
+	}
+	return head + rest
+}
+
+// stepSubject is who took a step and what it read or looked for. A command
+// has no short name of its own and stays a count.
+func stepSubject(b transcriptBlock) (by, what string) {
+	title := b.title
+	if b.actor != "" {
+		by, _, _ = strings.Cut(b.actor, " · ")
+		title = strings.TrimPrefix(title, by+" · ")
+	}
+	if b.toolName == "thinking" || b.toolName == "run_command" {
+		return by, ""
+	}
+	_, what, _ = strings.Cut(title, " ") // its icon
+	return by, ansi.Truncate(strings.TrimPrefix(what, "Read "), 28, "…")
 }
 
 func toolDetail(name string, arguments []byte) string {
@@ -227,11 +267,25 @@ func (m *model) toolOutputOpen(b transcriptBlock) bool {
 	return b.open || (m.activityMode == "full" && !b.foldedInFull)
 }
 
-// foldAdvice folds an advisor's answer, which can be long enough to push the
-// chat off the screen. Only its answer is a "say"; an error stays open.
-func (m *model) foldAdvice(kind string) {
-	if n := len(m.blocks); n > 0 && kind == "say" {
-		m.blocks[n-1].folds, m.blocks[n-1].open = true, false
+// toMain is the line an advisor's answer shows as: it was said to Main, and
+// what the owner hears of it, Main tells them. The whole is there to open.
+const toMain = "Answered Main, who weighs it and decides."
+
+func adviceToMain(event agent.JudgeEvent) bool {
+	return event.Kind == "say" && !strings.HasPrefix(event.Role, "Coder")
+}
+
+func saidToMain(event agent.JudgeEvent) string {
+	if adviceToMain(event) {
+		return toMain + "\n\n" + event.Text
+	}
+	return event.Text
+}
+
+// foldAdvice folds a long message of the team; an error stays open.
+func (m *model) foldAdvice(event agent.JudgeEvent) {
+	if n := len(m.blocks); n > 0 && event.Kind == "say" {
+		m.blocks[n-1].folds, m.blocks[n-1].toMain, m.blocks[n-1].open = true, adviceToMain(event), false
 		m.refreshTranscript()
 	}
 }
@@ -301,7 +355,7 @@ func (m *model) turnPhase() string {
 		return "Cancelling"
 	case m.pending != nil:
 		return "Waiting for you"
-	case atomic.LoadInt32(&m.ownChecks) > 0:
+	case m.checkWaitedFor() != nil:
 		return "Verifying"
 	case strings.HasPrefix(m.status, "Waiting for review"):
 		return "Advisor reviewing"
@@ -324,11 +378,196 @@ func (m *model) turnPhase() string {
 	}
 }
 
+// memberAtWork is one of the team that was asked and has not answered yet.
+type memberAtWork struct{ role, model string }
+
+// memberEvent keeps who is at work: the header goes back to Main only when
+// nobody else is.
+func (m *model) memberEvent(event agent.JudgeEvent) {
+	role, _, _ := strings.Cut(event.Role, " · ")
+	m.orchestraRole, m.orchestraModel = "", ""
+	switch event.Kind {
+	case "verify":
+		return
+	case "start":
+		m.atWork = append(m.atWork, memberAtWork{role, event.Model})
+	default:
+		// Coders side by side end with one word for all of them.
+		ended := func(w memberAtWork) bool { return w.role == role && (role == "Coder" || w.model == event.Model) }
+		m.atWork = slices.DeleteFunc(m.atWork, ended)
+	}
+	if n := len(m.atWork); n > 0 {
+		m.orchestraRole, m.orchestraModel = m.atWork[n-1].role, m.atWork[n-1].model
+	}
+}
+
+// stepBy names the one who takes this step, as the step itself says.
+func (m *model) stepBy(call provider.ToolCall) {
+	role, _, _ := strings.Cut(call.Role, " · ")
+	if role == "Main" || role == ownName {
+		role = ""
+	}
+	m.orchestraRole, m.orchestraModel = role, ""
+	if role != "" {
+		m.orchestraModel = call.Model
+	}
+}
+
+// teamMember is one of the team at work now: an advisor, a Coder, or Mr. Code
+// with a check. The screen reads from it who works, and who is silent.
+type teamMember struct {
+	role, model string
+	lane        *bgLane // nil when Main waits for it where it was asked
+	started     time.Time
+	heard       atomic.Int64 // when it last sent anything (Unix nanoseconds)
+	steps       atomic.Int32 // of its own, running now
+	tokens      atomic.Int64 // of its last request
+}
+
+func (w *teamMember) waitedFor() bool {
+	return w.lane == nil || w.lane.waitedFor() && !w.lane.halted()
+}
+
+// ownName is who takes the program's own steps.
+const ownName = "Mr. Code"
+
+// checkWaitedFor is Mr. Code's own check, while Main waits for it.
+func (m *model) checkWaitedFor() *teamMember {
+	if w := m.waitsFor(); w != nil && w.role == ownName {
+		return w
+	}
+	return nil
+}
+
+// memberWaitedFor is the model Main waits for, never Mr. Code's own check.
+func (m *model) memberWaitedFor() *teamMember {
+	if w := m.waitsFor(); w != nil && w.role != ownName {
+		return w
+	}
+	return nil
+}
+
+// starts puts a member among those at work. The result takes it off again.
+func (m *model) starts(ctx context.Context, role, model string) (w *teamMember, leaves func()) {
+	m.laneInit()
+	set := m.lanes
+	w = &teamMember{role: role, model: model, started: time.Now()}
+	w.lane, _ = ctx.Value(laneKey{}).(*bgLane)
+	w.heard.Store(w.started.UnixNano())
+	set.mu.Lock()
+	set.team = append(set.team, w)
+	set.mu.Unlock()
+	return w, func() {
+		set.mu.Lock()
+		set.team = slices.DeleteFunc(set.team, func(o *teamMember) bool { return o == w })
+		set.mu.Unlock()
+	}
+}
+
+// waitsFor is the one Main waits for now: Mr. Code's check, or of the team the
+// one heard last. nil: Main itself is at work, whoever works beside it.
+func (m *model) waitsFor() (found *teamMember) {
+	for _, w := range m.teamNow() {
+		if !w.waitedFor() {
+			continue
+		}
+		if w.role == ownName {
+			return w
+		}
+		if found == nil || w.heard.Load() > found.heard.Load() {
+			found = w
+		}
+	}
+	return found
+}
+
+func (m *model) teamNow() []*teamMember {
+	if m.lanes == nil {
+		return nil
+	}
+	m.lanes.mu.Lock()
+	defer m.lanes.mu.Unlock()
+	return slices.Clone(m.lanes.team)
+}
+
+// beside reports whether an event is of one that works beside Main, so it
+// changes nothing of what the screen shows of Main.
+func (m *model) beside(e uiEvent) bool {
+	if e.call.Role == "" {
+		return false
+	}
+	known := false
+	for _, w := range m.teamNow() {
+		if w.role == e.call.Role && (w.role == ownName || w.model == e.call.Model) {
+			if w.waitedFor() {
+				return false
+			}
+			known = true
+		}
+	}
+	return known || e.call.Role != ownName
+}
+
 func (m *model) activeOrchestraRole() (string, string) {
-	if m.orchestraRole != "" {
-		return m.orchestraRole, m.orchestraModel
+	if w := m.memberWaitedFor(); w != nil {
+		return w.role, w.model
 	}
 	return "Main", m.modelName
+}
+
+// promptUsed is the size of the last request of the one the screen shows.
+func (m *model) promptUsed() int {
+	if w := m.memberWaitedFor(); w != nil {
+		return int(w.tokens.Load())
+	}
+	return m.lastPromptTokens
+}
+
+// memberUsage is what a member's request used: it counts in the totals, and
+// its size is never taken for Main's.
+type memberUsage struct{ provider.Usage }
+
+// memberScreen puts a member at work, and its name on all the screen is told
+// of it. The result ends that.
+func (m *model) memberScreen(ctx context.Context, child *agent.Agent, role string) func() {
+	w, leaves := m.starts(ctx, role, child.Model)
+	child.OnHeard = func() { w.heard.Store(time.Now().UnixNano()) }
+	call, result := child.OnToolCall, child.OnToolResult
+	child.OnToolCall = func(c provider.ToolCall) {
+		w.steps.Add(1)
+		if call != nil {
+			call(c)
+		}
+	}
+	child.OnToolResult = func(c provider.ToolCall, r agent.ToolResult, err error) {
+		w.steps.Add(-1)
+		w.heard.Store(time.Now().UnixNano()) // its model is asked only now
+		if result != nil {
+			result(c, r, err)
+		}
+	}
+	if m.headless || m.streamQueue == nil {
+		return leaves
+	}
+	who := provider.ToolCall{Role: role, Model: child.Model}
+	if child.OnResponse != nil {
+		child.OnResponse = func() { m.streamQueue <- streamMsg{kind: "response", call: who} }
+	}
+	if child.OnRecovery != nil {
+		child.OnRecovery = func(reason string) { m.streamQueue <- streamMsg{kind: "recovery", text: reason, call: who} }
+	}
+	if child.OnRetry != nil {
+		child.OnRetry = func(reason string, attempt int) {
+			m.streamQueue <- streamMsg{kind: "retry", text: modelRetryMessage(reason, attempt), call: who}
+		}
+	}
+	if child.OnUsage != nil {
+		child.OnUsage = func(u provider.Usage) {
+			w.tokens.Store(int64(u.PromptTokens))
+			m.streamQueue <- memberUsage{u}
+		}
+	}
+	return leaves
 }
 
 func modelRetryMessage(reason string, attempt int) string {

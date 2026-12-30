@@ -131,7 +131,7 @@ func holdFile(path string) (release func(), err error) {
 }
 
 // chatPieces are the files kept beside a chat's own .json, all of them.
-var chatPieces = []string{".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs"}
+var chatPieces = []string{".json.plan", ".json.draft.md", ".json.team", ".name", ".spend", ".costs", ".advisors"}
 
 func (m *model) saveSession(messages []provider.Message, target ...string) error {
 	if m.stateDir == "" {
@@ -271,7 +271,14 @@ func (m *model) markSession(path string, encoded [][]byte) error {
 	if m.sessionPath == "" && m.loopChat == "" {
 		m.loopChat = path
 	}
-	m.sessionPath, m.sessionDigest = path, mark
+	if m.sessionPath == "" {
+		m.savedChatTalks(path)
+	}
+	// Written once: what works beside the turn reads it.
+	if m.sessionPath != path {
+		m.sessionPath = path
+	}
+	m.sessionDigest = mark
 	m.spend.saved(path)
 	return nil
 }
@@ -650,8 +657,7 @@ func (m *model) forgetTold() {
 
 // Only the plan ID travels with a conversation. The project owns the approved bytes and proof.
 func (m *model) restoreSessionPlan() {
-	// The open plan's tasks show at once on every resume.
-	defer m.refreshBoard(context.Background())
+	m.resumeClosing()
 	m.sessionPlan, m.board = "", taskBoard{}
 	m.blueprintLocked = m.readSpec().ID != ""
 	m.specCard, m.draftReady, m.specReview, m.approvalOffset = nil, false, false, 0
@@ -660,6 +666,7 @@ func (m *model) restoreSessionPlan() {
 	m.turnStopped, m.transcriptScrolled, m.lastPromptTokens, m.lastCachedPromptTokens = false, false, 0, 0
 	m.forgetTold()
 	m.resetReading()
+	m.refreshBoard(context.Background()) // the open plan's tasks show at once, on its card too
 	if m.sessionPath == "" {
 		return
 	}
@@ -670,6 +677,68 @@ func (m *model) restoreSessionPlan() {
 	}
 	if card, waiting := m.waitingDraft(); waiting {
 		m.specCard, m.draftReady = &card, true
+	}
+}
+
+// settleOld gives a study 1.7.0 closed its document, and clears the start of a plan it opened: its study and choice still
+// stand there as if they were for something new. A study closed after the plan
+// was approved is for something new, and stays.
+func (m *model) settleOld() error {
+	text := m.beginText("study.md")
+	if text != "" && m.beginText(studyPlace) == "" {
+		if _, _, err := m.keepStudy(text); err != nil {
+			return err
+		}
+	}
+	_, _, record, open := m.openPlan()
+	if !open || record.Settled {
+		return nil
+	}
+	approved, _ := time.Parse(time.RFC3339, record.Approved)
+	later := func(name string) bool {
+		file, err := os.Stat(m.beginPath(name))
+		return err == nil && file.ModTime().After(approved.Add(time.Second)) // it is written in whole seconds
+	}
+	err := m.ownPlanSize()
+	switch {
+	case err != nil:
+	case later("study.md"):
+		err = removeState(m.beginPath(chosenFile), m.beginPath("skipped"))
+	default:
+		if text != "" && record.Study == "" {
+			record.Study = m.beginText(studyPlace)
+		}
+		err = m.settleStart(m.beginText("study.draft.md") != "" || later("judged.json"))
+	}
+	if err != nil {
+		return err
+	}
+	record.Settled = true
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeState(m.planPath(), data, false)
+}
+
+// resumeClosing finishes a close that a stop cut short, unless another window
+// is at it.
+func (m *model) resumeClosing() {
+	_, _, record, open := m.openPlan()
+	undocumented := m.beginText("study.md") != "" && m.beginText(studyPlace) == ""
+	if m.launch || m.beginText(closingFile) == "" && (!open || record.Settled) && !undocumented {
+		return
+	}
+	guard, err := m.lockWork()
+	if err != nil {
+		return
+	}
+	defer guard.Close()
+	if err := m.finishClosing(); err != nil {
+		m.addBlock("notice", "Plan", "The last plan could not be closed whole: "+err.Error())
+	}
+	if err := m.settleOld(); err != nil {
+		m.addBlock("notice", "Plan", "What an earlier version kept for the open plan could not be put in order: "+err.Error())
 	}
 }
 
@@ -697,6 +766,7 @@ func (m *model) nextStep() {
 			where = " · " + m.board.Count()
 		}
 		note("Plan "+record.Name+where, "/work or just ask, and the work continues.")
+		m.goOnDue = !m.draftWaits()
 	}
 }
 
@@ -878,6 +948,9 @@ func (m *model) turnInstructions(ctx context.Context, activeSkills []string, pro
 		"\n- Tests run the real code. None is weakened, skipped, deleted or faked to pass." +
 		"\n- A failing test stays until the code is right or the owner decides." +
 		"\n- What you do not know, you say."
+	note += "\n\nTake it whole" +
+		"\n- Ask in one step for every file, part and search you need: batch_read, and several calls together. Not piece by piece with grep, sed or cat." +
+		"\n- All the lookups, tests and builds you need now go in one step too.\n- After a repair: what was broken first, then the whole once. What was read and has not changed is not read again."
 	note += m.aboutMrCode()
 	if j != nil {
 		note += lockedNote(j.blueprint)

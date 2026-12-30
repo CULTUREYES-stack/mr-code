@@ -29,7 +29,7 @@ func TestNothingIsSavedWithNoProjectOpen(t *testing.T) {
 		t.Fatal("a new project is told what comes next")
 	}
 	m.launch = true
-	for _, tool := range append(m.proposeBeginTools(nil, func(string) {}), m.proposePlanTool(func(int) { t.Error("a plan was saved with no project open") })) {
+	for _, tool := range append(m.proposeBeginTools(false, func(string) {}), m.proposePlanTool(func(int) { t.Error("a plan was saved with no project open") })) {
 		if name := tool.Spec().Name; name != "propose_plan" && name != "set_project_kind" && name != "propose_study" {
 			continue
 		}

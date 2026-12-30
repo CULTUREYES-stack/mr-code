@@ -130,7 +130,7 @@ func TestHistoryRespectsProjectLock(t *testing.T) {
 	confirm := func() { t.Helper(); m.menu.items[0].pick(m) }
 	refused := func(act string, steps int) {
 		t.Helper()
-		if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "other Mr. Code sessions") {
+		if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "another Mr. Code window is working") {
 			t.Fatalf("%s did not refuse: %s", act, said)
 		}
 		if now, _ := m.project.CheckpointUsage(); now != steps {

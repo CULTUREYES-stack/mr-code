@@ -83,7 +83,7 @@ func TestCommandProofChangesWithWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := project.runCommand(context.Background(), json.RawMessage(`{"command":"printf 'checks complete'"}`))
+	result, err := project.runCommand(context.Background(), json.RawMessage(`{"command":"echo 'checks complete'"}`))
 	if err != nil || result.Execution == nil || result.Execution.ExitCode == nil || *result.Execution.ExitCode != 0 || result.Execution.Workspace == "" {
 		t.Fatalf("command lacked evidence: %+v %v", result, err)
 	}
@@ -207,6 +207,38 @@ func TestFileToolShapes(t *testing.T) {
 			if _, err := tool.Call(t.Context(), []byte(`{"path":"main.py","old":"1","new":""}`)); err != nil || readText(t, p, "main.py") != "print()\n" {
 				t.Fatal("explicit deletion", err)
 			}
+		}
+	}
+}
+
+// Spaces at the end of a line cannot be seen in what was read: an edit fits
+// without them, and still only in one place.
+func TestAnEditFitsWithoutUnseenSpaces(t *testing.T) {
+	p := checkpointProject(t, false)
+	putText(t, p, "a.txt", "one\n  \ntwo \nthree\none\nend\n")
+	if _, err := p.edit(t.Context(), []byte(`{"path":"a.txt","old":"one\n\ntwo\nthree","new":"1\n2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, p, "a.txt"); got != "1\n2\none\nend\n" {
+		t.Fatalf("%q", got)
+	}
+	putText(t, p, "a.txt", "x \ny\nx  \ny\n")
+	for _, old := range []string{`x\ny`, `x\n y`, `\n\n`} {
+		if _, err := p.edit(t.Context(), []byte(`{"path":"a.txt","old":"`+old+`","new":"z"}`)); err == nil {
+			t.Fatalf("%q changed the file: %q", old, readText(t, p, "a.txt"))
+		}
+	}
+}
+
+// A passage that does not fit is told where it stops fitting, without the
+// file's own words.
+func TestAnEditThatMissesIsToldWhere(t *testing.T) {
+	p := checkpointProject(t, false)
+	putText(t, p, "a.txt", "a\nb\nx\na\nb\nc\nkept\n")
+	for old, want := range map[string]string{`a\nb\nc\nd`: "first 3 lines fit, then it differs at line 7 of", `q\nr`: "as it is now. Send"} {
+		_, err := p.edit(t.Context(), []byte(`{"path":"a.txt","old":"`+old+`","new":"z"}`))
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "kept") {
+			t.Errorf("%q: %v", old, err)
 		}
 	}
 }

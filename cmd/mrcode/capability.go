@@ -36,6 +36,8 @@ type modelRecord struct {
 	Answers, Calls     int
 	Thought, Largest   int            `json:",omitempty"`
 	Longest            int            `json:",omitempty"` // the longest reply, in tokens
+	Room               int            `json:",omitempty"` // what it held when it said it was full, in bytes
+	TokenBytes         float64        `json:",omitempty"` // bytes a token, by its provider's count
 	AtOnce, Cached     bool           `json:",omitempty"` // several calls in one reply; a price for text sent before
 	Failed             map[string]int `json:",omitempty"` // calls with no answer, by what stopped them
 	ServedBy, Reported map[string]int `json:",omitempty"`
@@ -172,6 +174,22 @@ func (r *modelRecords) usedTools(place, model string) bool {
 	return false
 }
 
+// rememberRooms keeps what a model said it holds, where its provider's list
+// does not say it, from one day to the next.
+func (m *model) rememberRooms() {
+	m.seen.mu.Lock()
+	for _, record := range m.seen.list {
+		agent.Weigh(record.Model, record.TokenBytes)
+		if record.Room > 0 && record.Place == m.placeOf(record.Model) {
+			agent.LearnRoom(record.Model, record.Room)
+		}
+	}
+	m.seen.mu.Unlock()
+	agent.OnLearned = func(model string, bytes int) {
+		m.seen.change("Main", m.placeOf(model), model, func(record *modelRecord) { record.Room = bytes })
+	}
+}
+
 // placeOf is the provider a member is called at.
 func (m *model) placeOf(id string) string {
 	if place, ok := m.teamPlaces[id]; ok {
@@ -208,6 +226,9 @@ func (m *model) heardReply(r agent.ReplyEnd) {
 			return
 		}
 		record.Answers++
+		if r.TokenBytes > 0 {
+			record.TokenBytes = r.TokenBytes
+		}
 		record.Calls += r.Calls
 		if r.Thinking > 0 {
 			record.Thought++
@@ -521,10 +542,10 @@ func (m *model) teamWays() (ways []teamWay) {
 		ways = append(ways, teamWay{"You hold little at once: read the part of a file you need, not the whole.", "Main reads files in parts: it holds little at once."})
 	}
 	coder := m.builder()
-	if coder.struggles() {
+	if m.coderModel != "" && coder.struggles() {
 		ways = append(ways, teamWay{"Hand the Coder one small step at a time, with the exact files and lines, and look at the result before the next.", "The Coder gets one small step at a time: it lost steps or failed checks lately. The checks stay the same."})
 	}
-	if coder.says.Context > 0 && main.says.Context > coder.says.Context {
+	if m.coderModel != "" && coder.says.Context > 0 && main.says.Context > coder.says.Context {
 		ways = append(ways, teamWay{"Give the Coder only the files and lines it needs.", "The Coder gets only the files and lines it needs: it holds less than Main."})
 	}
 	return ways

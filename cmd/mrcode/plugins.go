@@ -1,13 +1,9 @@
 package main
 
-// Plugins come from marketplaces in the format Claude Code uses: a git
-// repository (or a folder) with .claude-plugin/marketplace.json listing
-// plugins, each a folder of skills/ and MCP servers (.mcp.json or the
-// mcpServers of .claude-plugin/plugin.json). A repository with no marketplace
-// file is read as one plugin. git runs with the person's own credentials, so
-// a private repository works the way it does for their other tools.
-// Mr. Code uses a plugin's skills and MCP servers; it says which other parts
-// (commands, agents, hooks) a plugin has that it does not use.
+// Plugins come from marketplaces in Claude Code's format: a git repository or
+// folder with .claude-plugin/marketplace.json, each plugin a folder of skills/
+// and MCP servers. A repository without that file is one plugin. git uses the
+// person's own credentials. Commands, agents and hooks are named, not used.
 
 import (
 	"context"
@@ -562,7 +558,31 @@ func updateMarketplace(ctx context.Context, configDir, name string) (string, err
 	if len(left) > 0 {
 		text += " Not updated:\n" + strings.Join(left, "\n")
 	}
-	return text, nil
+	var careful []string
+	checked := 0
+	for _, p := range loadPlugins(configDir).Installed {
+		if p.Marketplace != name {
+			continue
+		}
+		if check, skills := pluginSkillCheck(p); skills {
+			if checked++; check.first() != "" {
+				careful = append(careful, p.Name+": "+check.first())
+			}
+		}
+	}
+	return text + carefulText(checked, careful, "\nEach skill's own check is in /skills."), nil
+}
+
+// carefulText is the skill check of many at once: the ones to look at, or that
+// all looked fine.
+func carefulText(checked int, careful []string, more string) string {
+	if checked == 0 {
+		return ""
+	}
+	if len(careful) == 0 {
+		return "\n" + skillCheck{}.String()
+	}
+	return "\nSkill check · Be careful with:\n- " + strings.Join(careful, "\n- ") + more
 }
 
 // pluginParts says what a plugin brings: what Mr. Code uses and what it does not.
@@ -703,18 +723,11 @@ func (m *model) dropPluginServers(plugins ...installedPlugin) {
 		if profile.Source == "" || !slices.ContainsFunc(plugins, func(p installedPlugin) bool { return inside(p.Path, profile.Source) }) {
 			continue
 		}
-		if err := removeSharedMCP(name); err != nil {
+		if err := removeSharedMCP(name, ""); err != nil {
 			m.addBlock("notice", "Plugins", name+" stays in your server list: "+err.Error())
 		}
-		if server, ok := m.mcpClients[name]; ok {
-			delete(m.mcpClients, name)
-			for qualified := range server.labels {
-				delete(m.mcpLabels, qualified)
-			}
-			m.shareConnected()
-			if server.session != nil {
-				go server.session.Close()
-			}
+		if closes := m.dropServer(name); closes != nil {
+			go closes()
 		}
 	}
 }
@@ -739,8 +752,38 @@ func (m *model) installCmd(market marketplaceRecord, entry marketEntry) tea.Cmd 
 		if unused := pluginUnused(plugin.Path); unused != "" {
 			text += " " + unused
 		}
+		if check, skills := pluginSkillCheck(plugin); skills {
+			text += "\n" + check.String()
+		}
 		return pluginsMsg{title: "Plugin installed", text: text}
 	}
+}
+
+// knownMarkets are public marketplaces offered from the start. Nothing is
+// fetched from one before the owner picks it.
+var knownMarkets = []struct{ label, source, detail string }{
+	{"Anthropic's official plugins", "anthropics/claude-plugins-official", "plugins from many makers, for coding, data, design and more"},
+	{"Anthropic's office plugins", "anthropics/knowledge-work-plugins", "sales, marketing, finance, legal, support and more"},
+	{"Anthropic's skills", "anthropics/skills", "documents, design and examples"},
+	{"Cloudflare", "cloudflare/skills", "Cloudflare's own"},
+	{"Google Gemini", "google-gemini/gemini-skills", "Google's own, for its models"},
+	{"Hugging Face", "huggingface/skills", "models and data"},
+	{"Microsoft", "microsoft/skills", "Microsoft's own"},
+	{"NVIDIA", "NVIDIA/skills", "NVIDIA's own tools and libraries"},
+	{"Stripe", "stripe/ai", "Stripe's own, for payments"},
+}
+
+// knownMarketsMenu lists those not added yet.
+func (m *model) knownMarketsMenu(state pluginState) (items []menuItem) {
+	for _, known := range knownMarkets {
+		if slices.ContainsFunc(state.Marketplaces, func(mk marketplaceRecord) bool { return strings.EqualFold(mk.Source, known.source) }) {
+			continue
+		}
+		items = append(items, menuItem{label: known.label, detail: known.source + " on GitHub · " + known.detail, pick: func(m *model) tea.Cmd {
+			return m.pluginsCommand([]string{"/plugins", "add", known.source})
+		}})
+	}
+	return items
 }
 
 func (m *model) pluginsMenu() {
@@ -750,6 +793,12 @@ func (m *model) pluginsMenu() {
 	for _, mk := range state.Marketplaces {
 		market := mk
 		items = append(items, menuItem{label: "Marketplace " + market.Name, detail: market.Source + " · browse, install all, update or remove", pick: func(m *model) tea.Cmd { m.marketMenu(market); return nil }})
+	}
+	if known := m.knownMarketsMenu(state); len(known) > 0 {
+		items = append(items, menuItem{label: "Known marketplaces…", detail: fmt.Sprintf("%d from Anthropic, Microsoft, Google, NVIDIA and others, one press each", len(known)), pick: func(m *model) tea.Cmd {
+			m.openMenu("Known marketplaces", known)
+			return nil
+		}})
 	}
 	groups := pluginGroups(state)
 	var installed []menuItem
@@ -883,6 +932,8 @@ type installAllMsg struct {
 	done    int
 	failed  []string
 	unused  []string
+	careful []string
+	checked int // plugins that bring skills
 }
 
 func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
@@ -898,6 +949,11 @@ func installAllCmd(configDir string, msg installAllMsg) tea.Cmd {
 			msg.done++
 			if unused := pluginUnused(plugin.Path); unused != "" {
 				msg.unused = append(msg.unused, plugin.Name+": "+unused)
+			}
+			if check, skills := pluginSkillCheck(plugin); skills {
+				if msg.checked++; check.first() != "" {
+					msg.careful = append(msg.careful, plugin.Name+": "+check.first())
+				}
 			}
 		}
 		msg.next++
@@ -923,6 +979,7 @@ func (m *model) installAllStep(msg installAllMsg) tea.Cmd {
 	if len(msg.unused) > 0 {
 		text += "\n" + strings.Join(msg.unused, "\n")
 	}
+	text += carefulText(msg.checked, msg.careful, "\nEach skill's own check is in /skills.")
 	m.addBlock("notice", "Plugins installed", text)
 	return nil
 }

@@ -41,14 +41,18 @@ type Client struct {
 	caps   map[string]int
 	// refused is what a model on Bedrock turned down, by model and kind.
 	refused map[string]bool
+	// marked are the models whose provider prices keeping what they read.
+	marked map[string]bool
 }
 
-// defaultOutputCap is the output room asked for until the provider names a
-// model's real limit; replies stream, so a large room costs nothing unused.
-// It is the max_output_tokens setting.
-var DefaultOutputCap = standardOutputCap
+// DefaultOutputCap is the room for one reply the owner set, in tokens
+// (max_output_tokens). 0 is none: the model's own.
+var DefaultOutputCap = 0
 
-const standardOutputCap = 64000
+// unnamedCap is more than any model writes. It goes only where the protocol
+// wants a number and the provider has named none: its refusal then names it, or
+// half is asked for, which meets the usual 128,000 and 64,000.
+const unnamedCap = 1_024_000
 
 // effort is how hard the model thinks, as the owner set it with /effort:
 // one of AllEfforts. Empty sends nothing, so the model uses its own.
@@ -91,22 +95,34 @@ func CurrentRoute() string {
 	return by
 }
 
+// outputCap is a model's room for one reply where the protocol asks for one.
 func (c *Client) outputCap(model string) int {
+	if room := c.ownCap(model); room > 0 {
+		return room
+	}
+	return unnamedCap
+}
+
+// ownCap is the room the provider named, or less when the owner set less. 0:
+// neither did, and nothing is sent where the protocol asks for none.
+func (c *Client) ownCap(model string) int {
 	c.capsMu.Lock()
 	defer c.capsMu.Unlock()
-	if cap, ok := c.caps[model]; ok {
-		return cap
+	if room, ok := c.caps[model]; ok && (DefaultOutputCap <= 0 || room < DefaultOutputCap) {
+		return room
 	}
 	return DefaultOutputCap
 }
 
-// ownCap is that room where a provider asks for none: 0, so nothing is sent,
-// unless the owner set one or the model named its own.
-func (c *Client) ownCap(model string) int {
-	if room := c.outputCap(model); room != standardOutputCap {
-		return room
+// keepsChats says a provider asks in its guide for one key a chat, so that
+// each request finds what the one before left in its cache.
+func keepsChats(address string) bool {
+	for _, own := range []string{"https://api.openai.com/", "https://api.moonshot.ai/", "https://api.moonshot.cn/", "https://api.fireworks.ai/", "https://api.x.ai/"} {
+		if strings.HasPrefix(address+"/", own) {
+			return true
+		}
 	}
-	return 0
+	return false
 }
 
 // goneImage stands in a request for a picture that can no longer be read.
@@ -127,7 +143,7 @@ func (c *Client) setOutputCap(model string, cap int) {
 // 32000, which is the maximum allowed number of output tokens", or Bedrock's
 // "The maximum tokens you requested exceeds the model limit of 8192".
 func outputCapFrom(message string) int {
-	if !strings.Contains(message, "max_tokens") && !strings.Contains(message, "max_completion_tokens") && !strings.Contains(message, "max_output_tokens") && !strings.Contains(message, "maximum tokens you requested") {
+	if !aboutOutput(message) {
 		return 0
 	}
 	match := regexp.MustCompile(`>\s*(\d+)`).FindStringSubmatch(message)
@@ -141,6 +157,38 @@ func outputCapFrom(message string) int {
 	return cap
 }
 
+func aboutOutput(message string) bool {
+	return strings.Contains(message, "max_tokens") || strings.Contains(message, "max_completion_tokens") || strings.Contains(message, "max_output_tokens") || strings.Contains(message, "maximum tokens you requested") || inCompletion.MatchString(message)
+}
+
+// What is said when the conversation and the longest reply together pass the
+// model's room: "188240 + 21333 > 200000", or "21333 > 200000 - 188240".
+var (
+	sumOver  = regexp.MustCompile(`(\d+) \+ \d+ > (\d+)`)
+	overRest = regexp.MustCompile(`> (\d+) - (\d+)`)
+	// "maximum context length is 131072 tokens ... (6000 in the messages, 90 in
+	// the completion)"
+	inCompletion = regexp.MustCompile(`(?s)maximum context length is (\d+) tokens.*?\((\d+) in the messages.*?\d+ in the completion\)`)
+)
+
+// roomLeft is what such a refusal leaves for the reply of this one request.
+func roomLeft(message string) (left int, said bool) {
+	number := func(text string) int { n, _ := strconv.Atoi(text); return n }
+	if !aboutOutput(message) {
+		return 0, false
+	}
+	if m := sumOver.FindStringSubmatch(message); m != nil {
+		return number(m[2]) - number(m[1]), true
+	}
+	if m := inCompletion.FindStringSubmatch(message); m != nil {
+		return number(m[1]) - number(m[2]), true
+	}
+	if m := overRest.FindStringSubmatch(message); m != nil {
+		return number(m[1]) - number(m[2]), true
+	}
+	return 0, false
+}
+
 // busyStatus is a refusal that passes: too many requests, a timeout, a
 // server error or an overload.
 func busyStatus(code int) bool {
@@ -149,27 +197,6 @@ func busyStatus(code int) bool {
 		return true
 	}
 	return false
-}
-
-// refusal is a busy answer with the provider's own wait: Retry-After, or the
-// moment its allowance starts again.
-func (c *Client) refusal(wait string, limits func(string) string, err error) *provider.Busy {
-	busy := &provider.Busy{Wait: retryAfter(wait), Err: err}
-	if reset, bad := strconv.ParseFloat(strings.TrimSpace(limits("X-RateLimit-Reset")), 64); bad == nil && reset > 0 && strings.TrimSpace(limits("X-RateLimit-Remaining")) == "0" {
-		if busy.Wait == 0 {
-			switch {
-			case reset > 1e12:
-				busy.Wait = time.Until(time.UnixMilli(int64(reset)))
-			case reset > 1e9:
-				busy.Wait = time.Until(time.Unix(int64(reset), 0))
-			default:
-				busy.Wait = time.Duration(reset * float64(time.Second))
-			}
-			busy.Wait = min(max(0, busy.Wait), 24*time.Hour)
-		}
-		busy.Shared = c.cfg.BaseURL == openRouter
-	}
-	return busy
 }
 
 // retryAfter reads the provider's wait, in seconds or as a date.
@@ -184,6 +211,19 @@ func retryAfter(value string) time.Duration {
 	return 0
 }
 
+// UseAnswerRooms takes each model's longest reply from the provider's list,
+// where the protocol asks for a number with every request.
+func (c *Client) UseAnswerRooms(models []Model) {
+	if c.cfg.Protocol != Messages {
+		return
+	}
+	for _, m := range models {
+		if m.MaxOutput > 0 {
+			c.setOutputCap(m.ID, m.MaxOutput)
+		}
+	}
+}
+
 type Model struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
@@ -192,10 +232,14 @@ type Model struct {
 	// MaxOutput is the longest reply, when the provider's list says it.
 	MaxOutput int `json:"-"`
 	Pricing   struct {
-		Prompt     json.Number `json:"prompt"`
-		Completion json.Number `json:"completion"`
+		Price
 		// Request is a price for each request, whatever its length.
 		Request json.Number `json:"request"`
+		// Above are the dearer prices of longer requests.
+		Above []PriceAbove `json:"-"`
+		// Yuan is the price as shown where it is not in dollars; none of the
+		// others is set then, so it is never counted as dollars.
+		Yuan string `json:"-"`
 	} `json:"pricing"`
 	Architecture struct {
 		InputModalities []string `json:"input_modalities"`
@@ -207,6 +251,21 @@ type Model struct {
 	Type string `json:"type"`
 	// Reasoning is what the provider's list says of the model's effort.
 	Reasoning *Reasoning `json:"reasoning"`
+}
+
+// Price is what one token costs, in dollars. Cached is one the provider still
+// has from the request before.
+type Price struct {
+	Prompt     json.Number `json:"prompt"`
+	Completion json.Number `json:"completion"`
+	Cached     json.Number `json:"input_cache_read"`
+	Written    json.Number `json:"input_cache_write"`
+}
+
+// PriceAbove is the price of a request with more than Over tokens.
+type PriceAbove struct {
+	Price
+	Over int
 }
 
 // Reasoning is a model's own effort levels, as its provider lists them.
@@ -302,9 +361,19 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 			models = append(models, model)
 		}
 	}
+	if Alibaba(c.cfg.BaseURL + "/") {
+		models = c.alibabaFacts(ctx, models)
+	}
+	c.UseAnswerRooms(models)
 	return models, nil
 }
 func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
+	return c.stream(ctx, req, 0, false)
+}
+
+// stream sends one request. room is the reply's when it has less than the
+// model's own; tried says it stands in for one the provider never named.
+func (c *Client) stream(ctx context.Context, req provider.Request, room int, tried bool) (provider.Stream, error) {
 	model := req.Model
 	if model == "" {
 		model = c.cfg.Model
@@ -317,6 +386,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	var body map[string]any
 	if c.cfg.Protocol != "" {
 		body, path = c.nativePayload(model, req)
+		if room > 0 {
+			body["max_tokens"] = room
+		}
 	} else {
 		messages := make([]map[string]any, 0, len(req.Messages))
 		for _, msg := range req.Messages {
@@ -355,6 +427,7 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			}
 			messages = append(messages, wire)
 		}
+		c.keepRead(model, messages)
 		body = map[string]any{"model": model, "messages": messages, "stream": true, "stream_options": map[string]any{"include_usage": true}}
 		if len(req.Tools) > 0 {
 			tools := make([]map[string]any, 0, len(req.Tools))
@@ -371,8 +444,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 		switch c.cfg.BaseURL {
 		case openRouter:
 			body["session_id"] = req.SessionID
-		case "https://api.openai.com/v1":
-			body["prompt_cache_key"] = req.SessionID
+		default:
+			if keepsChats(c.cfg.BaseURL) {
+				body["prompt_cache_key"] = req.SessionID
+			}
 		}
 	}
 	if c.cfg.BaseURL == openRouter && c.cfg.Protocol == "" && strings.HasPrefix(strings.TrimPrefix(model, "~"), "anthropic/") {
@@ -431,19 +506,33 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 			message = strings.ReplaceAll(message, c.cfg.APIKey, "[redacted]")
 		}
 		err := fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
-		if cap := outputCapFrom(message); resp.StatusCode == http.StatusBadRequest && (c.cfg.Protocol == Messages || c.cfg.Protocol == Converse || c.ownCap(model) > 0) && cap > 0 && cap < c.outputCap(model) {
-			// The model's real output limit is in the refusal: send again with it.
-			c.setOutputCap(model, cap)
-			return c.Stream(ctx, req)
+		if native := c.cfg.Protocol == Messages; resp.StatusCode == http.StatusBadRequest && (native || c.cfg.Protocol == Converse || c.ownCap(model) > 0) {
+			sent := c.outputCap(model)
+			if room > 0 {
+				sent = room
+			}
+			left, together := roomLeft(message)
+			own := outputCapFrom(message)
+			switch {
+			case together && native && left > 0 && left < sent:
+				return c.stream(ctx, req, left, false)
+			case together:
+			case own > 0 && own < sent:
+				// The model's real output limit is in the refusal: send again with it.
+				c.setOutputCap(model, own)
+				return c.stream(ctx, req, 0, false)
+			case own == 0 && native && aboutOutput(message) && c.ownCap(model) == 0 && sent >= 2048:
+				return c.stream(ctx, req, sent/2, true) // it refuses without a number
+			}
 		}
 		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusForbidden && c.cfg.Protocol == Converse) &&
 			(c.sendsLess(model, message, body) || c.sendsThinkingLess(model, message, req.Messages)) {
-			return c.Stream(ctx, req)
+			return c.stream(ctx, req, room, tried)
 		}
-		if busyStatus(resp.StatusCode) && !strings.Contains(message, "enforced_spend_limit_reached") {
-			return nil, c.refusal(resp.Header.Get("Retry-After"), resp.Header.Get, err)
-		}
-		return nil, err
+		return nil, c.whyRefused(resp.StatusCode, message, resp.Header.Get, err)
+	}
+	if tried && c.ownCap(model) == 0 {
+		c.setOutputCap(model, room)
 	}
 	return &sseStream{body: resp.Body, reader: bufio.NewReader(resp.Body), ctx: requestCtx, cancel: cancel, apiKey: c.cfg.APIKey, protocol: c.cfg.Protocol, scope: scope, model: model, client: c}, nil
 }
@@ -504,7 +593,11 @@ type chunk struct {
 		Details          struct {
 			CachedTokens     int `json:"cached_tokens"`
 			CacheWriteTokens int `json:"cache_write_tokens"`
+			CacheMade        int `json:"cache_creation_input_tokens"`
 		} `json:"prompt_tokens_details"`
+		// The same where the details are not sent: Moonshot's and DeepSeek's names.
+		Cached   int `json:"cached_tokens"`
+		CacheHit int `json:"prompt_cache_hit_tokens"`
 	} `json:"usage"`
 }
 
@@ -595,25 +688,13 @@ func (s *sseStream) next(ctx context.Context) (provider.Event, error) {
 				message = strings.ReplaceAll(message, s.apiKey, "[redacted]")
 			}
 			code := strings.Trim(string(ch.Error.Code), "\"")
-			status, _ := strconv.Atoi(code)
-			switch {
-			case busyStatus(status):
-				var meta struct {
-					Headers map[string]string `json:"headers"`
-				}
-				_ = json.Unmarshal(ch.Error.Meta, &meta)
-				return provider.Event{}, s.client.refusal("", func(name string) string { return meta.Headers[name] }, fmt.Errorf("provider returned HTTP %s: %s", code, message))
-			case status >= 401 && status <= 404:
-				return provider.Event{}, fmt.Errorf("provider returned HTTP %s: %s", code, message)
-			default:
-				return provider.Event{}, fmt.Errorf("provider reported a stream error: %s %s", code, message)
-			}
+			return provider.Event{}, s.client.streamRefusal(code, message, ch.Error.Meta)
 		}
 		// Some providers repeat the running total with every piece of a reply,
 		// so Next passes on only the last one, once, when the reply ends.
 		if ch.Usage != nil {
 			s.total = &provider.Usage{PromptTokens: ch.Usage.PromptTokens, CompletionTokens: ch.Usage.CompletionTokens, Cost: ch.Usage.Cost,
-				CachedTokens: ch.Usage.Details.CachedTokens, CacheWriteTokens: ch.Usage.Details.CacheWriteTokens}
+				CachedTokens: max(ch.Usage.Details.CachedTokens, ch.Usage.Cached, ch.Usage.CacheHit), CacheWriteTokens: max(ch.Usage.Details.CacheWriteTokens, ch.Usage.Details.CacheMade)}
 		}
 		event := provider.Event{ServedBy: strings.Trim(string(ch.Provider), `"`), Model: ch.Model}
 		if len(ch.Choices) > 0 {

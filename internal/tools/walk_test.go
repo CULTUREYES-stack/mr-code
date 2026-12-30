@@ -66,6 +66,45 @@ func TestFingerprintWithoutGitNamesChangedFiles(t *testing.T) {
 	}
 }
 
+// Without Git the project's .gitignore counts too: what an app writes there
+// while it runs is no change to the project.
+func TestIgnoredFilesWithoutGit(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, body string) {
+		path := filepath.Join(root, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(body), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "data\n*.log\n!keep.log\n")
+	write("main.js", "one\n")
+	write("keep.log", "one\n")
+	write("data/store.json", "{}\n")
+	p, err := NewProject(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := p.Files(t.Context())
+	if got := strings.Join(files, " "); err != nil || got != ".gitignore keep.log main.js" {
+		t.Fatalf("files = %s, %v", got, err)
+	}
+	first := p.Workspace(t.Context())
+	write("data/store.json", "{\"opened\": true}\n")
+	write("run.log", "started\n")
+	if p.Workspace(t.Context()) != first {
+		t.Error("what the app wrote counts as a change")
+	}
+	write("main.js", "two, changed\n")
+	if p.Workspace(t.Context()) == first {
+		t.Error("a change to the app was missed")
+	}
+	// Rules that would hide everything hide nothing.
+	write(".gitignore", "*\n")
+	if files, err := p.Files(t.Context()); err != nil || len(files) == 0 {
+		t.Errorf("no file is left: %v", err)
+	}
+}
+
 // A big folder is summarized by sub-folder, and it says so.
 func TestBigListingSaysWhatItLeftOut(t *testing.T) {
 	root := t.TempDir()

@@ -6,9 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
@@ -230,5 +233,102 @@ func TestModelCommandsReadWhatWasTyped(t *testing.T) {
 		if last := m.blocks[len(m.blocks)-1].body; !strings.Contains(last, "gpt 5 mini") || strings.Contains(last, "other 5") {
 			t.Errorf("%s: %s", command, last)
 		}
+	}
+}
+
+// A member at another provider and a backup model hold what their provider's
+// list says now, not what it said the day they were chosen; the owner's
+// switches stay.
+func TestMembersAndBackupsFollowTheirProvidersList(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	const place = "https://b.test/v1"
+	m := testModel()
+	m.baseURL, m.coderModel = "https://a.test/v1", "coder"
+	m.teamPlaces = map[string]backupModel{"coder": {BaseURL: place, Model: "coder", Context: 8000}}
+	m.backupList = []backupModel{{BaseURL: place, Model: "next", Context: 8000, Off: true}}
+	var priced = openai.Model{}.Pricing
+	priced.Request = "0.01"
+	m.useFacts(factsMsg{place: place, models: []openai.Model{{ID: "coder", ContextLength: 1000000, MaxOutput: 64000}, {ID: "next", ContextLength: 500000, Pricing: priced}}})
+	if got := m.orchestraBudget("coder"); got != roomFor(1000000) {
+		t.Errorf("the Coder has %d bytes", got)
+	}
+	if got := m.backupList[0]; got.Context != 500000 || !got.Off || got.Each != "0.01" {
+		t.Errorf("the backup: %+v", got)
+	}
+}
+
+// What a model said it holds is known the next day, at that provider only.
+func TestARoomIsRemembered(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	t.Cleanup(func() { agent.LearnRoom("quiet", 0); agent.OnLearned = nil })
+	m := testModel()
+	m.modelName, m.baseURL, m.seen = "quiet", "https://a.test/v1", openModelRecords()
+	m.rememberRooms()
+	agent.OnLearned("quiet", 90000)
+	for place, want := range map[string]int{"https://a.test/v1": 90000, "https://b.test/v1": 0} {
+		agent.LearnRoom("quiet", 0)
+		next := testModel()
+		next.modelName, next.baseURL, next.seen = "quiet", place, openModelRecords()
+		next.rememberRooms()
+		if got := next.contextBytes("quiet"); got != want {
+			t.Errorf("%s: %d, want %d", place, got, want)
+		}
+	}
+}
+
+// A member at another provider is asked for its own longest reply, and its
+// connection is kept for the next question.
+func TestAMemberElsewhereAnswersAtFullLength(t *testing.T) {
+	var asked map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&asked)
+	}))
+	defer server.Close()
+	place := backupModel{BaseURL: server.URL, Protocol: openai.Messages, Model: "far", Context: 1000000, MaxOutput: 128000}
+	client, err := place.open("far", "a-test-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := place.open("far", "a-test-value"); again != client {
+		t.Fatal("the connection was made again")
+	}
+	if stream, err := client.Stream(context.Background(), provider.Request{Model: "far", Messages: []provider.Message{{Role: "user", Content: "hi"}}}); err == nil {
+		_ = stream.Close()
+	}
+	if asked["max_tokens"] != float64(128000) {
+		t.Fatalf("asked for %v", asked["max_tokens"])
+	}
+}
+
+// The provider's size counts for every model; the owner's own counts when it
+// is less, and an open window takes one another window saved.
+func TestTheSizeIsTheProvidersUnlessTheOwnerSetsLess(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
+	t.Cleanup(func() { contextTokensMost, settingsRead = 0, time.Time{}; delete(chosen, "context_tokens") })
+	m := teamModel(t)
+	m.contextLimits = map[string]int{"small": 128000, "large": 1000000}
+	small, large := m.contextBytes("small"), m.contextBytes("large")
+	if small != 128000*3 || large != 1000000*3 || m.contextBytes("no size named") != 0 {
+		t.Fatal(small, large, m.contextBytes("no size named"))
+	}
+	if err := os.MkdirAll(filepath.Dir(settingsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath(), []byte(`{"context_tokens": 200000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.takeSettings()
+	if m.contextBytes("large") != 200000*3 || m.contextBytes("small") != small {
+		t.Fatal(m.contextBytes("large"), m.contextBytes("small"))
+	}
+	// Set back to its default in another window, it is no longer in the file.
+	settingsRead = time.Time{}
+	if err := os.WriteFile(settingsPath(), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.handleSettings([]string{"/settings", "tries_per_task", "7"})
+	t.Cleanup(func() { _ = setSetting("tries_per_task", 0); delete(chosen, "tries_per_task") })
+	if saved, _ := os.ReadFile(settingsPath()); m.contextBytes("large") != large || strings.Contains(string(saved), "context_tokens") || !strings.Contains(string(saved), `"tries_per_task": 7`) {
+		t.Fatal(string(saved), m.contextBytes("large"))
 	}
 }

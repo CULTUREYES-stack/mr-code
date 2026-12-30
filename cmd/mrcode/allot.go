@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -61,26 +60,24 @@ func tasksAtOnce(change changeSize, struggling string) atOnce {
 	return most
 }
 
-// builder is who a task is handed to: the Coder, or Main's model as one when
-// none is set.
+// builder is who a task is handed to, when a Coder is set.
 func (m *model) builder() capability {
-	return m.capabilityOf("Coder", cmp.Or(m.coderModel, m.modelName))
+	return m.capabilityOf("Coder", m.coderModel)
 }
 
 // besideNowMost is how many tasks may be built at once in the open plan.
 func (m *model) besideNowMost() atOnce { return m.mostFor(m.workedChange()) }
 
 func (m *model) mostFor(change changeSize) atOnce {
+	if m.coderModel == "" {
+		return atOnce{most: 1} // Main builds, one task after the other
+	}
 	struggling := ""
 	if m.builder().struggles() {
 		struggling = "the Coder"
-	} else if m.coderModel == "" && m.capabilityOf("Main", m.modelName).seen.losesSteps() {
-		struggling = "Main" // who also builds
 	}
 	return tasksAtOnce(change, struggling)
 }
-
-func (m *model) planChangePath() string { return m.beginPath("change.json") }
 
 // plannedChange is the change as judged for the plan now being written.
 func (m *model) plannedChange() (change changeSize, found bool) {

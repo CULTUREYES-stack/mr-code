@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -66,7 +67,9 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 			case p.StateDir != "" && resolvedPath(full) == state, slices.Contains([]string{".git", ".hg", ".svn", ".mrcode"}, d.Name()):
 				return filepath.SkipDir
 			case slices.Contains(linkedDirs, d.Name()) && !ownDirs[slash]:
-				_ = os.Symlink(full, to)
+				if err := linkFolder(full, to); err != nil {
+					return err
+				}
 				return filepath.SkipDir
 			case skippedDir(d.Name()) && !ownDirs[slash]:
 				return filepath.SkipDir
@@ -78,20 +81,31 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 			return os.MkdirAll(to, mode)
 		}
 		if p.Private(slash) {
-			_ = os.Symlink(full, to)
-			return nil
+			return linkFile(full, to)
 		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			if target, err := os.Readlink(full); err == nil {
 				// A whole path into the project leads into the copy instead.
 				if inside, err := filepath.Rel(p.Root, target); err == nil && filepath.IsAbs(target) && filepath.IsLocal(inside) {
 					target = filepath.Join(dir, inside)
 				}
-				_ = os.Symlink(target, to)
+				if info.Mode()&os.ModeIrregular != 0 { // Windows' own link to a folder
+					if strings.HasPrefix(target, dir+string(filepath.Separator)) {
+						// It must be there, or Windows makes a link to a file.
+						if err := os.MkdirAll(target, 0o700); err != nil {
+							return err
+						}
+					}
+					if symlink(target, to) == nil || junction(target, to) == nil {
+						return nil
+					}
+					return linkFolder(full, to)
+				}
+				return symlink(target, to)
 			}
 			return nil
 		}
@@ -105,6 +119,44 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 		return "", nil, err
 	}
 	return dir, done, nil
+}
+
+// symlink can be refused: Windows allows it only in Developer Mode or to an
+// administrator.
+var symlink = os.Symlink
+
+// junction is Windows' own link to a folder, which needs no such right. What
+// is a link inside the folder stays one.
+func junction(full, to string) error {
+	if runtime.GOOS != "windows" {
+		return errors.ErrUnsupported
+	}
+	quoted := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "''") + "'" }
+	return exec.Command(WindowsShell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+		encodedScript("$ErrorActionPreference = 'Stop'; [void](New-Item -ItemType Junction -Path "+quoted(to)+" -Target "+quoted(full)+")")).Run()
+}
+
+// linkFolder gives the copy a folder a build only reads, copied where no link
+// can be made. A copy without it would fail for a reason of its own.
+func linkFolder(full, to string) error {
+	if symlink(full, to) == nil || junction(full, to) == nil {
+		return nil
+	}
+	if err := os.CopyFS(to, os.DirFS(full)); err != nil {
+		return fmt.Errorf("%s can be neither linked nor copied (on Windows, Developer Mode allows links): %w", filepath.Base(full), err)
+	}
+	return nil
+}
+
+// linkFile gives the copy a private file without writing its text again.
+func linkFile(full, to string) error {
+	if symlink(full, to) == nil {
+		return nil
+	}
+	if err := os.Link(full, to); err != nil {
+		return fmt.Errorf("%s cannot be linked (on Windows, Developer Mode allows links): %w", filepath.Base(full), err)
+	}
+	return nil
 }
 
 func copyFile(from, to string, mode os.FileMode) error {
@@ -124,6 +176,7 @@ func copyFile(from, to string, mode os.FileMode) error {
 // RunInCopy runs a command the owner already approved for the project in a
 // copy of it.
 func (p *Project) RunInCopy(ctx context.Context, dir, command string) (agent.ToolResult, error) {
+	command = p.inCopy(command, dir)
 	if p.SandboxImage == "" {
 		command = "cd " + shellQuote(dir) + "\n" + command
 	}
@@ -296,12 +349,15 @@ type copyKey struct{}
 
 func (p *Project) sandboxFolders(ctx context.Context, folders []string) (string, []string) {
 	dir, _ := ctx.Value(copyKey{}).(string)
-	switch {
-	case dir == "":
+	if dir == "" {
 		return p.Root, folders
-	case p.SandboxImage != "":
+	}
+	if _, trial := ctx.Value(trialKey{}).(string); trial || p.SandboxImage != "" {
+		// A trial is boxed around the copy alone: the project stays out of reach.
 		return dir, folders
 	}
+	// A check Mr. Code runs in a copy keeps the project's own folders (linked
+	// packages in it) writable.
 	return p.Root, append(slices.Clone(folders), dir)
 }
 
@@ -345,6 +401,15 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 		}
 		return kept
 	}
+	if _, err := os.Stat(filepath.Join(p.checkpointDir(), "HEAD")); err != nil {
+		if _, _, err := p.snapshot(ctx); err != nil { // the first makes the store
+			return ""
+		}
+	}
+	before, err := p.unheldFiles(ctx)
+	if err != nil {
+		return ""
+	}
 	tree, _, err := p.snapshot(ctx)
 	if err != nil {
 		return ""
@@ -352,12 +417,19 @@ func (p *Project) KeepFiles(ctx context.Context) string {
 	if _, err := p.shadowGit(ctx, nil, "update-ref", startRefs+time.Now().Format("20060102")+"-"+tree, tree); err != nil {
 		return ""
 	}
-	// What the tree could not hold, so PutBack never takes it for absent.
+	// What the tree could not hold, so PutBack never takes it for absent. A
+	// file that was not there before the snapshot was written beside it, by
+	// another Coder: it is new, not left out.
 	unheld, err := p.unheldFiles(ctx)
 	if err != nil {
 		return ""
 	}
-	if len(unheld) > 0 {
+	maps.DeleteFunc(unheld, func(name string, _ bool) bool { return !before[name] })
+	if len(unheld) == 0 {
+		if err := os.Remove(filepath.Join(p.plainDir(), tree+".left")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+	} else {
 		data, err := json.Marshal(slices.Sorted(maps.Keys(unheld)))
 		if err == nil {
 			err = os.MkdirAll(p.plainDir(), 0o700)

@@ -519,6 +519,10 @@ func (e *editorLink) prompt(l acpLine) {
 		}
 		switch ask.Kind {
 		case "question":
+			if name, _, _ := strings.Cut(strings.TrimPrefix(text, "/"), " "); strings.HasPrefix(text, "/") && slices.ContainsFunc(slashCommands, func(c slashCommand) bool { return c.Name == name }) {
+				e.answer(ask.ID, "key:esc", "") // a command, not an answer
+				break
+			}
 			if number >= 1 && number <= len(ask.Options) {
 				text = strings.TrimSpace(ask.Options[number-1].Value + " " + words)
 			}
@@ -656,6 +660,7 @@ func (e *editorLink) opened() {
 		e.out.result(e.opening, map[string]any{"sessionId": e.session})
 	}
 	e.opening, e.open = nil, true
+	e.asked = e.asked || e.load // what waits in a reopened chat is shown at once
 	e.tellCommands()
 }
 
@@ -741,8 +746,9 @@ func (e *editorLink) status(st remoteStatus) {
 			e.show(*e.ask)
 		}
 	}
-	// A card to answer by message ends the turn: the next message answers it.
-	if approving := e.ask != nil && isStep(*e.ask); approving || st.Busy && e.ask == nil {
+	// A card to answer by message ends the turn: the next message answers it. A
+	// plan can wait on its card while a message is answered.
+	if approving := e.ask != nil && isStep(*e.ask); approving || st.Busy && (e.ask == nil || e.ask.Kind == "plan") {
 		return
 	}
 	reason := "end_turn"
@@ -760,7 +766,7 @@ func (e *editorLink) status(st remoteStatus) {
 // asked each time (a deletion, a push, work without a design) is written out,
 // and the owner's own message answers it.
 func isStep(ask remoteAsk) bool {
-	return ask.Kind == "approve" && slices.ContainsFunc(ask.Options, func(o remoteOption) bool { return o.Value == "session" || o.Value == "always" })
+	return ask.Kind == "approve" && !ask.Irreversible && slices.ContainsFunc(ask.Options, func(o remoteOption) bool { return o.Value == "session" || o.Value == "always" })
 }
 
 // permission asks the editor about one step.

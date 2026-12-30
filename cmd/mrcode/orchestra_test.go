@@ -12,10 +12,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 type orchestraScript func(provider.Request) (provider.Stream, error)
@@ -41,16 +44,13 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.modelCatalog = []openai.Model{{ID: "coder"}}
+	m.modelCatalog, m.coderModel = []openai.Model{{ID: "coder"}}, "coder"
 	m.specialists = map[string]string{"debugging": "specialist"}
 	var assignments int
 	approve := m.project.ApproveCommand
 	m.project.ApproveCommand = func(ctx context.Context, action, detail string) (bool, error) {
 		if action == "Assign model" {
 			assignments++
-			if !strings.Contains(detail, "Role: Coder\nModel: coder") {
-				t.Fatalf("approval did not name the on-demand assignment: %s", detail)
-			}
 		}
 		return approve(ctx, action, detail)
 	}
@@ -68,9 +68,12 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		{"coder", "Set the line to corrected.", provider.Event{FinishReason: "stop"}},
 		{"coder", "Your last reply was empty", call("c", "write_file", `{"path":"unapproved.txt","content":"incorrect"}`)},
 		{"coder", "cannot edit unapproved.txt", provider.Event{TextDelta: "READY: Please check the current file."}},
+		// The report reaches Main first; the check runs once, when Main starts it.
+		{"main", "READY: Please check the current file.", call("k", "check_task", `{"task_id":"1"}`)},
 		{"main", "exit status 1", call("d", "delegate_task", `{"task_id":"1","model_id":"coder","instructions":"The content check failed. Update a.txt to the required line."}`)},
 		{"coder", "The content check failed.", call("e", "write_file", `{"path":"a.txt","content":"corrected\n"}`)},
 		{"coder", "Wrote a.txt", provider.Event{TextDelta: "READY: The scoped edit is in place."}},
+		{"main", "READY: The scoped edit is in place.", call("l", "check_task", `{"task_id":"1"}`)},
 		{"main", "Nothing missing: the closing report", provider.Event{TextDelta: "The line is corrected."}},
 	}
 	var requests, checks int
@@ -112,8 +115,8 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		}
 		checks++
 		command, ok := commandFromArgs(call.Arguments)
-		if !ok || command != check || requests != 6 && requests != 9 {
-			t.Fatalf("check ran outside Main's verification after Coder's report: request %d, %q", requests, command)
+		if !ok || command != check || requests != 7 && requests != 11 {
+			t.Fatalf("check ran without Main starting it: request %d, %q", requests, command)
 		}
 	}
 	job, err := m.loadJob()
@@ -133,8 +136,8 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 		t.Fatalf("the user did not see the handoffs and verification in order: %s", got)
 	}
 	status, step := m.finishPlan(context.Background(), job, &turn, &err)
-	if assignments != 1 || m.coderModel != "" {
-		t.Fatalf("on-demand Coder should be approved once without changing the project defaults; approvals=%d, saved Coder=%q", assignments, m.coderModel)
+	if assignments != 0 || m.coderModel != "coder" {
+		t.Fatalf("the owner's own Coder was asked for again or changed: approvals=%d, Coder=%q", assignments, m.coderModel)
 	}
 	if err != nil || checks != 2 || requests != len(steps) || step != "close" || status != "1/1 proven · closed" {
 		t.Fatalf("unexpected outcome: %s, %s, %d requests, %d checks, %v", status, step, requests, checks, err)
@@ -164,6 +167,83 @@ func TestOrchestraMainVerifiesAfterCoderAndKeepsWorkingOnFailure(t *testing.T) {
 	}
 }
 
+// The Coder's report is a step of its own: it ends the handoff and reaches Main
+// also beside other steps, and Main hears when the step before it failed.
+func TestTheCodersReportEndsItsPart(t *testing.T) {
+	step := func(name string, args map[string]string) provider.ToolCall {
+		data, _ := json.Marshal(args)
+		return provider.ToolCall{Name: name, Arguments: data}
+	}
+	look := step("run_command", map[string]string{"command": "git --version"})
+	fails := step("run_command", map[string]string{"command": "git hash-object missing.txt"})
+	done := step(reportToMain, map[string]string{"report": "a.txt is written."})
+	for name, test := range map[string]struct {
+		replies []provider.Event // after the file is written, over and over
+		at      int              // the reply that ends the handoff
+		want    string
+		without string
+	}{
+		"alone":         {[]provider.Event{{ToolCalls: []provider.ToolCall{look}}, {TextDelta: "All satisfied.", ToolCalls: []provider.ToolCall{done}}}, 2, "Coder coder: READY: a.txt is written.", "did not pass"},
+		"beside a step": {[]provider.Event{{ToolCalls: []provider.ToolCall{look, done}}}, 1, "Coder coder: READY: a.txt is written.", "did not pass"},
+		"after a failure": {[]provider.Event{{ToolCalls: []provider.ToolCall{fails, done}}}, 1,
+			"READY: a.txt is written.\nIts last step before the report did not pass: run_command git hash-object missing.txt", ""},
+		"an empty one is asked again": {[]provider.Event{{ToolCalls: []provider.ToolCall{step(reportToMain, map[string]string{"report": " "})}}, {ToolCalls: []provider.ToolCall{done}}}, 2, "READY: a.txt is written.", ""},
+		"cannot go on": {[]provider.Event{{ToolCalls: []provider.ToolCall{step(reportToMain, map[string]string{"report": "Half is written.", "needs_main": "b.txt is not in the task"})}}}, 1,
+			"NEEDS_MAIN: b.txt is not in the task\nHalf is written.", "READY"},
+		"in words": {[]provider.Event{{TextDelta: "READY: in words."}}, 1, "Coder coder: READY: in words.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := workerModel(t, oneNote)
+			m.project.ApproveCommand = approveAll
+			m.headless = true
+			m.modelCatalog, m.coderModel = []openai.Model{{ID: "coder"}}, "coder"
+			registry, err := agent.NewToolRegistry(m.project.Tools()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := errors.New("seen")
+			var mu sync.Mutex
+			coder, handed, heard := 0, false, ""
+			work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if request.Model == "coder" {
+					coder++
+					if coder == 1 {
+						return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "w", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"corrected\n"}`)}}}}}, nil
+					}
+					if coder > 12 {
+						return nil, errors.New("the Coder goes in a circle")
+					}
+					event := test.replies[(coder-2)%len(test.replies)]
+					event.ToolCalls = slices.Clone(event.ToolCalls)
+					for i := range event.ToolCalls {
+						event.ToolCalls[i].ID = fmt.Sprintf("s%d-%d", coder, i)
+					}
+					return &scriptStream{events: []provider.Event{event}}, nil
+				}
+				if !handed {
+					handed = true
+					return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: []byte(`{"task_id":"1","instructions":"Write it."}`)}}}}}, nil
+				}
+				heard = requestText(request)
+				return nil, stop
+			})}
+			j, err := m.loadJob()
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.drivePlan(&work, j.Spec)
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			defer cancel()
+			_, err = m.runOrchestra(ctx, &work, nil, "finish the job", func(agent.JudgeEvent) {})
+			if coder != test.at+1 || !strings.Contains(heard, test.want) || test.without != "" && strings.Contains(heard[strings.LastIndex(heard, "Coder coder:"):], test.without) {
+				t.Fatalf("the Coder was asked %d times, want %d, %v; Main heard: %.1200s", coder, test.at+1, err, heard[max(0, len(heard)-1200):])
+			}
+		})
+	}
+}
+
 // A Coder that fails goes back to Main, which decides the next step; the
 // turn does not end on it.
 func TestCoderFailureGoesBackToMain(t *testing.T) {
@@ -182,6 +262,7 @@ func TestCoderFailureGoesBackToMain(t *testing.T) {
 	main := [][]provider.Event{
 		call("a", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Write corrected to a.txt."}`),
 		call("b", "delegate_task", `{"task_id":"1","model_id":"","instructions":"Try again: write corrected to a.txt."}`),
+		call("k", "check_task", `{"task_id":"1"}`),
 		{{TextDelta: "Task 1 is done."}},
 	}
 	coder := [][]provider.Event{
@@ -221,8 +302,14 @@ func TestCoderFailureGoesBackToMain(t *testing.T) {
 		t.Fatalf("the Coder's failure ended the turn: %v", err)
 	}
 	data, _ := os.ReadFile(filepath.Join(root, "a.txt"))
-	if !mainSawFailure || string(data) != "corrected\n" || !strings.Contains(shown.String(), "READY: written.") {
-		t.Fatalf("failure seen=%v, file=%q, shown=%q", mainSawFailure, data, shown.String())
+	coderSaid := "" // the Coder's words reach the screen under its own name
+	for len(m.streamQueue) > 0 {
+		if msg, ok := (<-m.streamQueue).(streamMsg); ok && msg.kind == "text" && msg.call.Role == "Coder" {
+			coderSaid += msg.text
+		}
+	}
+	if !mainSawFailure || string(data) != "corrected\n" || !strings.Contains(coderSaid, "READY: written.") || strings.Contains(shown.String(), "READY") {
+		t.Fatalf("failure seen=%v, file=%q, the Coder said %q, Main said %q", mainSawFailure, data, coderSaid, shown.String())
 	}
 }
 
@@ -335,7 +422,7 @@ func TestOnlyMainAsksTheOwner(t *testing.T) {
 func TestFinishedWorkIsProvenHoweverTheCoderEnds(t *testing.T) {
 	for name, ending := range map[string][][]provider.Event{
 		"READY at the end": {{{TextDelta: "All tests pass.\n\n**READY:**"}}},
-		"never says READY": {{{TextDelta: "All tests pass."}}, {{TextDelta: "All tests pass."}}},
+		"never says READY": {{{TextDelta: "All tests pass."}}},
 	} {
 		m, root := workerModel(t, "- [ ] **1** Make b\n  touches b.txt\n  scope: create b\n  check: git hash-object b.txt")
 		m.project.ApproveCommand = approveAll
@@ -360,7 +447,7 @@ func TestFinishedWorkIsProvenHoweverTheCoderEnds(t *testing.T) {
 			call("w", "write_file", map[string]string{"path": filepath.Join(root, "b.txt"), "content": "b"}),
 			call("c", "run_command", map[string]string{"command": "cd " + strings.ReplaceAll(root, " ", `\ `) + " && git hash-object b.txt"}),
 		}
-		work := agent.Agent{Provider: &scriptProvider{responses: append(append(responses, ending...), []provider.Event{{TextDelta: "Done."}})}, Model: "main", Tools: registry}
+		work := agent.Agent{Provider: &scriptProvider{responses: append(append(responses, ending...), call("k", "check_task", map[string]string{"task_id": "1"}), []provider.Event{{TextDelta: "Done."}})}, Model: "main", Tools: registry}
 		m.drivePlan(&work, m.readSpec())
 		if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -425,6 +512,11 @@ func TestTheCodersAnswerReachesMainInItsOwnWords(t *testing.T) {
 	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
 		if request.Model == "coder" {
 			coder++
+			for _, name := range []string{"run_command", "git", "look_at_app"} {
+				if !slices.ContainsFunc(request.Tools, func(t provider.ToolSpec) bool { return t.Name == name }) {
+					t.Errorf("the Coder lacks %s, which Main has", name)
+				}
+			}
 			return &scriptStream{events: []provider.Event{{TextDelta: "The port is closed: connection refused."}}}, nil
 		}
 		if heard == "" && coder == 0 {
@@ -441,7 +533,7 @@ func TestTheCodersAnswerReachesMainInItsOwnWords(t *testing.T) {
 	if _, err := m.runOrchestra(context.Background(), &work, nil, "finish", nil); err != nil {
 		t.Fatal(err)
 	}
-	if coder != 2 || !strings.Contains(heard, "connection refused") || !strings.Contains(heard, "check was not run") || strings.Contains(heard, "Paused") {
+	if coder != 1 || !strings.Contains(heard, "connection refused") || !strings.Contains(heard, "changed no file") || strings.Contains(heard, "Paused") {
 		t.Fatalf("coder asked %d times; Main heard %q", coder, heard)
 	}
 }
@@ -558,7 +650,7 @@ func TestTheStudysTalkGoesBothWays(t *testing.T) {
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.project.ApproveCommand = approveAll
 	saved := 0
-	reg, err := agent.NewToolRegistry(append(m.project.Tools(), m.proposeBeginTools(func() bool { return true }, func(string) { saved++ })...)...)
+	reg, err := agent.NewToolRegistry(append(m.project.Tools(), m.proposeBeginTools(true, func(string) { saved++ })...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,20 +734,22 @@ func TestQuestionsDuringTheWorkClose(t *testing.T) {
 	m.steer = steer
 	var asked atomic.Int32
 	turns, refused, last := 0, 0, ""
+	var heard sync.Mutex
 	work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
 		if r.Model == "one" {
-			asked.Add(1)
+			heard.Lock()
 			last = requestText(r)
+			heard.Unlock()
+			asked.Add(1)
 			return &scriptStream{events: []provider.Event{{TextDelta: "This way."}}}, nil
 		}
 		turns++
-		if heard := r.Messages[len(r.Messages)-1]; strings.Contains(heard.Content, "this talk had its 3 rounds") {
+		// An answer may arrive after the refusal, so it is looked for in all of it.
+		if refused == 0 && strings.Contains(requestText(r), "this talk had its 3 rounds") {
 			refused++
-			if refused == 1 {
-				steer <- "Look at the other file."
-			}
+			steer <- "Look at the other file."
 		}
-		if turns > 6 {
+		if turns > 8 {
 			return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: which?"}}}, nil
 		}
 		return toolStep("consult_specialist", fmt.Sprintf(`{"role":"advisors","question":"Question %d?"}`, turns))
@@ -664,7 +758,13 @@ func TestQuestionsDuringTheWorkClose(t *testing.T) {
 	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
 		t.Fatal(err)
 	}
-	if refused == 0 || asked.Load() != 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") || !strings.Contains(last, "The work is at task 1: ") || strings.Contains(last, "the plan's board now") {
+	// The last question is read beside the turn, which may end before it.
+	for end := time.Now().Add(10 * time.Second); asked.Load() < 4 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	heard.Lock()
+	defer heard.Unlock()
+	if refused == 0 || asked.Load() < 4 || !strings.Contains(last, "- Go.") || !strings.Contains(last, "Look at the other file.") || !strings.Contains(last, "The work is at task 1: ") || strings.Contains(last, "the plan's board now") {
 		t.Fatalf("refused %d, asked %d; the last question had:\n%s", refused, asked.Load(), last[max(0, strings.Index(last, "What the owner said")):])
 	}
 }
@@ -702,5 +802,275 @@ func TestTheWordsOfTheWorkStayInTheWork(t *testing.T) {
 		if strings.Contains(heard, "In the work\n") != (plan != "") {
 			t.Errorf("plan %t:\n%s", plan != "", heard)
 		}
+	}
+}
+
+// An advisor does not open the same files again: it hears which changed since.
+// The finished work it always reads anew.
+func TestAnAdvisorKeepsWhatItRead(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	putFile(t, root, "code.txt", "THE CODE AS IT IS")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	m.sessionPath = filepath.Join(m.stateDir, "session-one.json")
+	knew, began, told, opens, opened := false, true, "", false, false
+	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		has := slices.ContainsFunc(r.Messages, func(one provider.Message) bool { return strings.Contains(one.Content, "THE CODE AS IT IS") })
+		if began {
+			knew, began, told = has, false, r.Messages[len(r.Messages)-1].Content
+		}
+		if !has || opens && !opened {
+			opened = true
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "r", Name: "read_file", Arguments: json.RawMessage(`{"path":"code.txt"}`)}}}}}, nil
+		}
+		return sayStep("Fine.")
+	})}
+	for _, step := range []struct {
+		what                 string
+		open, change, closed bool
+		knows                bool
+	}{
+		{what: "study"},
+		{what: ownView, knows: true},
+		{what: "design", knows: true},
+		{what: "plan", knows: true},
+		{what: ownView, knows: true},
+		{what: finishedWork, open: true, knows: true},
+		{what: repairedWork, open: true, change: true, knows: true},
+		{what: "plan", closed: true, knows: true},
+	} {
+		if step.change {
+			putFile(t, root, "other.txt", "new")
+		}
+		if step.closed {
+			m.advisorTalks = nil // the window was closed and opened again
+		}
+		began, opened, opens = true, false, step.open
+		reading := m.consult(context.Background(), main, "Advisor", []string{"one"}, wholeReview(step.what, "BODY", "- words"), "x", step.open, nil, func(string, string, string, string) {})
+		if reading.Read != 1 || knew != step.knows {
+			t.Fatalf("%+v: it came with what it read: %v; %+v", step, knew, reading)
+		}
+		if strings.Contains(told, "Changed since you read them: other.txt.") != step.change {
+			t.Fatalf("%+v: %s", step, told)
+		}
+	}
+}
+
+// What an advisor said stays with it when its test is disputed, when it is
+// asked two things at once and in a copy of the chat; a new chat starts clean.
+func TestAnAdvisorIsTheSameOneEveryTime(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	putFile(t, root, "code.txt", "x")
+	m.messages = []provider.Message{{Role: "user", Content: "hello"}}
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"))
+	var mu sync.Mutex
+	asked := ""
+	both := make(chan struct{})
+	waiting := 0
+	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		mu.Lock()
+		asked = requestText(r)
+		last := r.Messages[len(r.Messages)-1].Content
+		if strings.Contains(last, "AT ONCE") {
+			if waiting++; waiting == 2 {
+				close(both)
+			}
+			mu.Unlock()
+			<-both
+			return sayStep("ANSWER " + last[strings.Index(last, "AT ONCE"):])
+		}
+		mu.Unlock()
+		if r.Messages[len(r.Messages)-1].Role == "user" && strings.Contains(last, "DISPUTED") {
+			return toolStep("read_file", `{"path":"code.txt"}`)
+		}
+		return sayStep("MY OBJECTION.")
+	})}
+	ask := func(question string, open bool) {
+		if got := m.consult(context.Background(), main, "Advisor", []string{"one"}, question, "test-", open, nil, func(string, string, string, string) {}); got.Read != 1 {
+			t.Errorf("%s: %+v", question, got)
+		}
+	}
+	ask("FIRST", false)
+	ask("DISPUTED", true)
+	if !strings.Contains(asked, "MY OBJECTION.") || !strings.Contains(asked, "Hold to them") {
+		t.Fatalf("its own objection was not there:\n%s", asked)
+	}
+	var wg sync.WaitGroup
+	for _, question := range []string{"AT ONCE 1", "AT ONCE 2"} {
+		wg.Go(func() { ask(question, false) })
+	}
+	wg.Wait()
+	has := func(when string, want bool) {
+		t.Helper()
+		ask("NOW", false)
+		for _, said := range []string{"ANSWER AT ONCE 1", "ANSWER AT ONCE 2", "MY OBJECTION."} {
+			if strings.Contains(asked, said) != want {
+				t.Fatalf("%s, %q there: %v", when, said, !want)
+			}
+		}
+	}
+	has("after two at once", true)
+	m.handleFork()
+	if err := m.saveSession(m.messages); err != nil {
+		t.Fatal(err)
+	}
+	has("in the copy", true)
+	m.newChatTalks("")
+	m.sessionPath = ""
+	has("in a new chat", false)
+}
+
+// The reader searches for Main: Main's own model, places and no advice, also
+// when the owner set advisors.
+func TestTheReaderBringsBackPlaces(t *testing.T) {
+	m, root := workerModel(t, workerBlueprint)
+	putFile(t, root, "code.txt", "x")
+	m.project.ApproveCommand = approveAll
+	reg, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reviewTools, _ = agent.NewToolRegistry(reg.Lookup("read_file"))
+	m.judgeModels = []string{"one"}
+	m.streamQueue = make(chan tea.Msg, 64)
+	steer := make(chan string, 16)
+	m.steer = steer
+	var mu sync.Mutex
+	reader, back, turns := "", false, 0
+	work := agent.Agent{Model: "main", Tools: reg, Steer: steer, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if said := requestText(r); strings.Contains(said, "You find things in the project") {
+			if r.Model != "main" || strings.Contains(said, "How you advise") {
+				t.Errorf("%s: %s", r.Model, said)
+			}
+			reader = said
+			return sayStep("code.txt:1-1, the word.")
+		} else if strings.Contains(said, "code.txt:1-1, the word.") {
+			back = true
+		}
+		if turns++; turns == 1 {
+			return toolStep("consult_specialist", `{"role":"reader","question":"Where is the word?"}`)
+		} else if !back && turns < 6 {
+			return sayStep("I wait for the reader.")
+		}
+		return &scriptStream{events: []provider.Event{{TextDelta: "NEEDS_OWNER: which?"}}}, nil
+	})}
+	m.drivePlan(&work, m.readSpec())
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "Go.", nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reader == "" || !back {
+		t.Fatalf("asked %t, came back %t after %d turns", reader != "", back, turns)
+	}
+}
+
+// An advisor gets the files a question names with it and answers from one
+// request; what it had already comes again only when it changed. The finished
+// work it opens itself: an answer without that does not count.
+func TestAnAdvisorAnswersFromOneRequest(t *testing.T) {
+	m, root := workerModel(t, oneNote)
+	putFile(t, root, "code.txt", "THE CODE AS IT IS")
+	putFile(t, root, "other.txt", "NOT NAMED")
+	registry, _ := agent.NewToolRegistry(m.project.Tools()...)
+	m.reviewTools, _ = agent.NewToolRegistry(registry.Lookup("read_file"), registry.Lookup("batch_read"))
+	requests, newest := 0, ""
+	main := &agent.Agent{Model: "main", Instructions: "RULES", Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		requests++
+		newest = r.Messages[len(r.Messages)-1].Content
+		return sayStep("Fine.")
+	})}
+	ask := func(what string, open bool) agent.Reading {
+		return m.consult(context.Background(), main, "Advisor", []string{"one"}, wholeReview(what, "It changes code.txt.", "- words"), "x", open, nil, func(string, string, string, string) {})
+	}
+	for i, step := range []struct {
+		what, put  string
+		open, held bool
+	}{{what: "study", held: true}, {what: "design"}, {what: "plan", put: "NOW CHANGED", held: true}, {what: finishedWork, open: true}} {
+		if step.put != "" {
+			putFile(t, root, "code.txt", step.put)
+		}
+		reading := ask(step.what, step.open)
+		if (reading.Read == 1) == step.open || requests != i+1 || strings.Contains(newest, "--- code.txt ---") != step.held || strings.Contains(newest, "NOT NAMED") {
+			t.Fatalf("%+v: %d requests, %+v\n%s", step, requests, reading, newest)
+		}
+	}
+}
+
+// Main found a finished task wrong: handing it back opens it, whatever is next.
+func TestAFinishedTaskMainFoundWrongOpensAgain(t *testing.T) {
+	m, _ := workerModel(t, laneTwoTaskBlueprint())
+	plan := m.readSpec()
+	passTask(t, m, plan.ID, "1")
+	if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: "1", Command: plan.Tasks[0].Check, Status: reopenedStatus, By: "main", ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(t.Context(), plan)
+	if err != nil || board.Built != 0 || board.Reopened || !slices.Contains(board.Ready, "1") {
+		t.Fatalf("built %d, ready %v, held alone %t: %v", board.Built, board.Ready, board.Reopened, err)
+	}
+}
+
+// Working alone is one path: Main writes, checks and goes on. No step hands
+// over, and what just passed on the same files is not run again at the end.
+func TestMainAloneHandsNothingOver(t *testing.T) {
+	m, _ := workerModel(t, builtBlueprint)
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.modelName = "main"
+	ran := map[string]int{}
+	m.passing = func(text string) {
+		if strings.HasPrefix(text, "Checking task") {
+			ran[text]++
+		}
+	}
+	step := 0
+	work := agent.Agent{Model: "main", Tools: registry, Provider: orchestraScript(func(request provider.Request) (provider.Stream, error) {
+		for _, tool := range request.Tools {
+			if coderOnly[tool.Name] || tool.Name == "consult_specialist" {
+				t.Errorf("step %d still offers %s", step, tool.Name)
+			}
+		}
+		if said := requestText(request); strings.Contains(said, "delegate_") || strings.Contains(said, "its own Coder") || strings.Contains(said, "consult_specialist") {
+			t.Errorf("step %d still speaks of handing over:\n%s", step, said)
+		}
+		step++
+		switch step {
+		case 1:
+			return toolStep("write_file", `{"path":"a.txt","content":"first task"}`)
+		case 2:
+			return toolStep("run_command", `{"command":"git grep --no-index -q first a.txt"}`)
+		case 3:
+			return toolStep("write_file", `{"path":"b.txt","content":"second task"}`)
+		case 4:
+			return toolStep("run_command", `{"command":"git hash-object b.txt"}`)
+		}
+		return sayStep("Both files are written.")
+	})}
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.drivePlan(&work, j.Spec)
+	if _, err := m.runOrchestra(context.Background(), &work, nil, "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	board, err := m.evaluateSpec(context.Background(), m.readSpec())
+	if err != nil || board.Pending || step != 5 {
+		t.Fatalf("not proven in one go, %d steps: %v %s", step, err, board.Summary())
+	}
+	// Task 1 is looked at once more after task 2 changed the files; task 2's own
+	// run counts.
+	if first, second := ran[checkingLine("1", builtFirst)], ran[checkingLine("2", builtSecond)]; first != 1 || second != 0 {
+		t.Errorf("checked again by the program: %v", ran)
 	}
 }

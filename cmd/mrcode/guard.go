@@ -919,11 +919,9 @@ func (m *model) removeRule(tool, pattern string, global ...bool) bool {
 	return found
 }
 
-// runHook executes .mrcode/hooks/<phase> with a timeout, as other agents run
-// hooks: the action, its detail and (after a command) its output arrive as
-// JSON on stdin, and the action's name in MRCODE_ACTION. It returns whether
-// the hook allowed the action (exit 0) and what it printed. A missing hook
-// allows.
+// runHook runs .mrcode/hooks/<phase>: the action, its detail and output as JSON
+// on stdin, the action's name in MRCODE_ACTION. Exit 0 allows, and so does a
+// missing hook. It also returns what the hook printed.
 func (m *model) runHook(phase, action, detail, output string) (bool, string) {
 	if !m.projectTrusted {
 		return true, ""

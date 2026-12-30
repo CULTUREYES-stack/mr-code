@@ -29,15 +29,15 @@ var fileRefRe = regexp.MustCompile(`(^|[\s("'\[])@([^\s#]+)(?:#(\d+)(?:-(\d+))?)
 // follows. A name with spaces goes in quotes.
 var imageRefRe = regexp.MustCompile(`@(?:image\s+)?(?:'([^'\n]+\.(?i:png|jpe?g|gif|webp))'|"([^"\n]+\.(?i:png|jpe?g|gif|webp))"|([^\s@]+\.(?i:png|jpe?g|gif|webp))\b)`)
 
-// contextTokensUnknown is the conversation room for a model whose limit the
-// provider does not report (the context_tokens setting). A smaller model says
-// when it is full: the request is sent again with half, and that room is kept
-// for it. Zero leaves all of it to the model.
-var contextTokensUnknown = 128000
+// contextTokensMost is the owner's own size for a conversation (the
+// context_tokens setting): less than a model holds, or the size of one whose
+// provider names none. Zero leaves it to the provider, and a model with no
+// size named says itself when it is full.
+var contextTokensMost = 0
 
 // contextBytes is how much of the conversation one request to a model can
-// carry: its real limit, less room for its answer, at about three bytes a
-// token. Every role and path asks here.
+// carry: all its provider says the model holds, at three bytes a token until
+// the provider's count says better. Every role and path asks here.
 func (m *model) contextBytes(model string) int {
 	limit := m.contextLimits[model]
 	room := roomFor(limit)
@@ -47,15 +47,16 @@ func (m *model) contextBytes(model string) int {
 	return room
 }
 
+// roomFor is how much conversation goes to a model, in bytes: what it holds,
+// or the owner's own size when that is less. 0 leaves it to the model.
 func roomFor(limit int) int {
-	if limit <= 0 {
-		limit = contextTokensUnknown
+	if limit <= 0 || contextTokensMost > 0 && contextTokensMost < limit {
+		limit = contextTokensMost
 	}
 	if limit <= 0 {
 		return 0
 	}
-	answer := min(limit/4, 32000)
-	return max(8<<10, (limit-answer)*3)
+	return max(8<<10, limit*3)
 }
 
 func (m *model) runTurn(text string, action ...string) tea.Cmd {
@@ -67,6 +68,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		act = action[0]
 	}
 	logEvent("turn", fmt.Sprintf("start model=%s action=%s", m.modelName, act), nil)
+	m.takeSettings()
 	m.loadBackups()
 	m.steer, m.waiting, m.phoneWaiting = make(chan string, 16), nil, nil
 	// What ended in the background meanwhile is read at the first step, also
@@ -91,11 +93,8 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	m.shellNotes = slices.Clone(m.shellNotes[fit:])
 	history, steer, review := m.messages, m.steer, m.reviewing
 	activeSkills := m.activeSkills
-	// A plain request is the normal path. The model reads the whole message and
-	// says what it is: a discussion, research, or permission to build. Nothing
-	// here greps for a keyword, and no mode decides for the owner. Only a work
-	// turn changes files; every way into work (the plan card, /work, the model
-	// starting it when the owner asks) comes through startWork.
+	// The model says what a request is: a discussion, research or work. No keyword
+	// decides. Only a work turn changes files, and every way into it is startWork.
 	draft, build := act == "plan", act == "work"
 	discuss := act == "discuss"
 	changeable := build && !review
@@ -122,6 +121,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		work := *m.agent
 		work.Images = m.imagesIn(text)
 		work.SessionID = m.conversationID
+		work.Fits = m.fits()
 		if act == "helper" && len(action) > 1 {
 			work.Model = action[1]
 		}
@@ -184,10 +184,14 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 		draftWaiting := m.draftWaits()
 		proposed, began := 0, ""
 		if canPropose {
-			offered := append(m.proposeBeginTools(m.ownerHeard, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool())
+			offered := append(m.proposeBeginTools(true, func(kind string) { began = kind }), m.proposePlanTool(func(tasks int) { proposed = tasks }), m.generalRuleTool(), m.keepNoteTool())
 			if m.reviewTools != nil {
 				for _, one := range m.reviewTools.Specs() {
-					offered = append(offered, m.reviewTools.Lookup(one.Name))
+					tool := m.reviewTools.Lookup(one.Name)
+					if one.Name == "shell_output" && (guided || m.launch) {
+						tool = talkShellOutput(tool)
+					}
+					offered = append(offered, tool)
 				}
 			}
 			// Work starts on the owner's ask, never in a step Mr. Code goes on
@@ -195,6 +199,7 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			if m.workTool != nil && !strings.HasPrefix(text, agent.NotePrefix) {
 				offered = append(offered, m.workTool)
 			}
+			offered = append(offered, m.setAsideTool(func(agreed agreedAside) { m.asideAfterTurn = agreed }))
 			offer := func(names ...string) {
 				for _, name := range names {
 					if m.agent.Tools == nil {
@@ -207,14 +212,18 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 			}
 			// Seeing is part of every talk: a website, the app, the screen.
 			offer("browser", "computer")
-			if draft || guided || m.launch {
+			if guided || m.launch {
 				if look := m.onlyLooks(); look != nil {
 					offered = append(offered, look)
 				}
 			} else {
-				// A direct order (move this, delete that, fix this line) is
-				// done here; every step still asks by the owner's permissions.
-				offer("write_file", "edit_file", "run_command", "git", "look_at_app")
+				// Main checks what he needs, also while a plan is written; every
+				// step still asks by the owner's permissions.
+				offer("run_command", "git", "look_at_app")
+				if !draft {
+					// A direct order (move this, fix this line) is done here.
+					offer("write_file", "edit_file")
+				}
 				if openPlan {
 					m.askForPlanned(&work, j.Spec)
 				}
@@ -298,7 +307,11 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 					work.Here += "\n- Guided mode: talk, read and look. No file of the project changes here; /mode developer opens small orders."
 				}
 				if draftWaiting {
-					work.Here += "\n- A yes, start or go on from the owner: start_work, first and alone. It opens the card." +
+					yes := "A yes, start or go on from the owner"
+					if openPlan && !m.ownWaits() {
+						yes = "A yes from the owner to what waits"
+					}
+					work.Here += "\n- " + yes + ": start_work, first and alone. It opens the card." +
 						"\n- A change from them: send only what differs, as changes." + m.waitingShape()
 				}
 				if openPlan {
@@ -386,6 +399,18 @@ func (m *model) refreshLimits() tea.Cmd {
 	}
 }
 
+// talkShellOutput reads a command running in the background; it types nothing
+// into it where no command runs.
+func talkShellOutput(tool agent.Tool) agent.Tool {
+	return agent.ToolFunc{ToolSpec: tool.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var a struct{ Input *string }
+		if json.Unmarshal(raw, &a) == nil && a.Input != nil && *a.Input != "" {
+			return agent.ToolResult{Content: "No command runs here, so nothing was typed into the shell.", IsError: true}, nil
+		}
+		return tool.Call(ctx, raw)
+	}}
+}
+
 // onlyLooks is look_at_app where no command runs: it sees an app that is up.
 func (m *model) onlyLooks() agent.Tool {
 	if m.agent.Tools == nil {
@@ -397,7 +422,7 @@ func (m *model) onlyLooks() agent.Tool {
 	}
 	return agent.ToolFunc{ToolSpec: look.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 		if startsApp(provider.ToolCall{Name: "look_at_app", Arguments: raw}) {
-			return agent.ToolResult{Content: "No command runs while an idea is talked through or planned, so the app was not started. Look at it without start when it is already running, or at a page file of the project.", IsError: true}, nil
+			return agent.ToolResult{Content: "No command runs here, so the app was not started. Look at it without start when it is already running, or at a page file of the project.", IsError: true}, nil
 		}
 		return look.Call(ctx, raw)
 	}}
@@ -423,12 +448,18 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		return "", 0, nil
 	}
 	var faults []string
+	stops := false
 	found := func(err error) {
 		if err != nil {
 			faults = append(faults, err.Error())
+			stops = stops || !onlyNoted(err)
 		}
 	}
-	found(spec.Complete(body))
+	if err := spec.Complete(body); err != nil && spec.Lacks(body) == nil {
+		found(noted{err})
+	} else {
+		found(err)
+	}
 	if !m.launch && m.root != "" && m.projectTrusted {
 		found(checkRuleQuotes(m.root, body))
 	}
@@ -437,7 +468,7 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		// Say exactly what is missing, so the next draft fixes that.
 		var missing []string
 		if task.Scope == "" {
-			missing = append(missing, "a 'scope:' line")
+			found(noted{fmt.Errorf("task %s has no 'scope:' line", task.ID)})
 		}
 		if len(task.Touches) == 0 {
 			missing = append(missing, "a 'touches:' line naming the files it may change")
@@ -460,10 +491,44 @@ func (m *model) proposedBlueprint(reply string, required bool) (string, int, err
 		}
 		found(fmt.Errorf("%s. A finished task keeps its number, scope, files and check word for word with `- [x]`; one that changed is written with `- [ ]` and is built again", strings.Join(why, "; ")))
 	}
-	if len(faults) > 0 {
-		return body, len(plan.Tasks), errors.New(allFaults(faults...))
+	if len(faults) == 0 {
+		return body, len(plan.Tasks), nil
 	}
-	return body, len(plan.Tasks), nil
+	fault := errors.New(allFaults(faults...))
+	if !stops {
+		fault = noted{fault}
+	}
+	return body, len(plan.Tasks), fault
+}
+
+// noted is a fault Main is told of and decides on: it stops nothing.
+type noted struct{ error }
+
+// onlyNoted reports a fault that stops nothing, and none.
+func onlyNoted(err error) bool {
+	var note noted
+	return err == nil || errors.As(err, &note)
+}
+
+// notesFor tells Main once what it may want to correct in a piece; what it
+// leaves after that was its decision.
+func (m *model) notesFor(kind string, notes ...string) string {
+	path := m.beginPath("noted." + kind)
+	data, _ := os.ReadFile(path)
+	told := strings.Split(string(data), "\x00")
+	var fresh []string
+	for _, note := range notes {
+		if note = strings.TrimPrefix(strings.TrimSpace(note), "- "); note != "" && !slices.Contains(told, note) {
+			fresh = append(fresh, note)
+		}
+	}
+	if len(fresh) == 0 {
+		return ""
+	}
+	if err := writeState(path, []byte(strings.Join(append(told, fresh...), "\x00")), false); err != nil {
+		logEvent("notes", "what was told could not be kept", err)
+	}
+	return "\n\nNotes on the " + kind + ". Nothing waits for them: you decide.\n- One is a mistake: correct only that line, propose_" + kind + " with changes.\n- It is right as it stands: leave it.\n\n- " + strings.Join(fresh, "\n- ")
 }
 
 // resetReading clears what the model said it understood, so a new turn starts
@@ -535,21 +600,46 @@ func ways(edits bool) string {
 		"\n- A question: answer it." + order +
 		"\n- A fault: see it happen, find its cause. Then " + fault +
 		"\n- An experiment: try_in_copy, and say what it showed. Nothing is kept until the owner says." +
-		"\n- New, not known enough, or cannot be undone: the study goes to them (propose_study). Then choose_plan: full, fix or open."
+		"\n- New, not known enough, or cannot be undone: the study goes to them (propose_study). Then choose_plan: full, fix or open." + toLive
 }
 
+// toLive is how finished work reaches people: after a plan, a fix or a small
+// change. The owner says yes to each step but the preview.
+const toLive = "\n\nWhen work is finished, the way to live" +
+	"\n- It has a page to see: open it for them without asking (look_at_app with show)." +
+	"\n- Then suggest the next step this project still needs, one at a time: commit, push, deploy or store, live check. For something only they run, it ends at the preview." +
+	"\n- Going live the first time: ask what is not known and matters here, such as where it lives, its data and backup, keys, domain, cost a month." +
+	"\n- Their yes: do that step. Not now: leave it, and bring it up when they come back to this work." +
+	"\n- After each step, and at a not now: keep_note with way_to_live." +
+	"\n- Live: open the real address as a user, then say how to update it and how to go back."
+
 // openPlanWords is what can happen with a plan that is open.
-const openPlanWords = "\n- The owner asks for its work: start_work." +
-	"\n- Something it does not cover: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
+const openPlanWords = "\n- The owner asks for its work: start_work with open_plan." +
+	"\n- Something new: study it, then choose_plan. A full plan and a fix go into this one, open leaves it." +
+	"\n- The owner adds to it: propose_plan with changes, only the lines that differ or are new. On their yes it replaces this one, which is kept with its proof." + changedIdea
 
 // openPlanWay is openPlanWords, or what comes first when the design it was made
 // for changed.
 func (m *model) openPlanWay() string {
-	if m.draftWaits() {
+	if m.ownWaits() {
 		return "\n- Its work goes on after their yes or no to what waits."
 	}
 	if m.planOutdated() {
 		return "\n- " + followDesign
+	}
+	if m.correcting() {
+		if due, err := m.causeDue(m.readSpec(), nil, time.Now()); err == nil && due != "" {
+			return "\n- " + due + "\n- /plan cancel leaves the open plan as it is."
+		}
+	}
+	const itsWork = "\n- The owner asks for the open plan's work: start_work with open_plan. What is new stays for after it."
+	switch m.newWay() {
+	case fullPlanKind, fixPlanKind:
+		return m.intoPlan() + itsWork
+	case openPlanKind:
+		return m.beginRule() + " For something else: judge_change and its own study first." + itsWork
+	case studiedWay:
+		return m.beginRule() + itsWork
 	}
 	return openPlanWords
 }
@@ -589,12 +679,13 @@ const planFormat = "\n\nThe shape of a plan\n" +
 	"- The requirements cover all the owner asked, and what each person meets: screens, words, states.\n" +
 	"- Requirements weigh three: what the owner means, what was found, what can be done. Where they disagree, ask the owner.\n" +
 	"- The owner's clear rules hold. Only the owner gives an exception.\n" +
-	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing.\n" +
+	"- Ships and Never ships: only when something is built to hand over. The building command needs no real key and publishes nothing. Never ships names every file the owner's words or the project itself call private.\n" +
 	"- A check fails before its task's work and passes after it. Every step in it must succeed; write an expected failure as `! command`.\n" +
+	"- A task's check runs what proves that task. The project's whole test set runs once, in the last task.\n" +
 	"- A check starts in the project's root, names no protected file (.env, keys) and leaves the files as they were.\n" +
 	"- What a person meets is checked by what they meet, not only by the logic.\n" +
 	"- The last task runs the finished product as a person would, and serves every requirement. It also removes what the work made for itself.\n" +
-	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks the whole way again."
+	"- A revised plan keeps every condition. One the owner agreed to drop stands under Not in this plan. A finished task keeps its words and its [x]; the last task walks what changed and what that touches."
 
 // wrongPlan is how a work turn changes the plan it works on.
 const wrongPlan = "- The code is wrong: repair the code. The plan stays as it is.\n" +
@@ -604,16 +695,9 @@ const wrongPlan = "- The code is wrong: repair the code. The plan stays as it is
 // them: the one way to revise the plan.
 func (m *model) workToolset() []agent.Tool {
 	tools := []agent.Tool{m.skillTool(), m.proposePlanTool(func(int) {}), m.keepNoteTool(), m.nameCauseTool(), m.tryToBreakTool(), m.generalRuleTool()}
-	if m.beginText("study.md") != "" {
-		tools = append(tools, m.restudyTool())
-		if _, judged := m.judgedChange(); !judged {
-			// Studied before changes were judged; a corrected study needs it.
-			tools = append(tools, m.judgeChangeTool())
-		}
-	}
 	if m.beginText("design.md") != "" || m.beginText("design.kept.md") != "" {
 		// A decision the work shows wrong goes back to the design.
-		tools = append(tools, m.proposeBeginTools(nil, func(string) {})[1])
+		tools = append(tools, m.proposeBeginTools(false, func(string) {})[1])
 	}
 	if m.project != nil {
 		tools = append(tools, m.withoutDenied(m.project.Tools())...)

@@ -31,11 +31,11 @@ func TestBusyRefusalsAndOutputLimits(t *testing.T) {
 		t.Fatal("a refusal about something else named a cap")
 	}
 	c := &Client{}
-	if c.outputCap("m") != DefaultOutputCap {
+	if c.outputCap("m") != unnamedCap || c.ownCap("m") != 0 {
 		t.Fatal("default output room")
 	}
 	c.setOutputCap("m", 8192)
-	if c.outputCap("m") != 8192 || c.outputCap("other") != DefaultOutputCap {
+	if c.outputCap("m") != 8192 || c.outputCap("other") != unnamedCap {
 		t.Fatal("caps are per model")
 	}
 }
@@ -48,7 +48,7 @@ func TestTheWaitAProviderNames(t *testing.T) {
 		t.Errorf("a date: %s", got)
 	}
 	reset := func(value string) time.Duration {
-		return (&Client{}).refusal("", func(name string) string {
+		return (&Client{}).refusal(func(name string) string {
 			return map[string]string{"X-RateLimit-Reset": value, "X-RateLimit-Remaining": "0"}[name]
 		}, errors.New("x")).Wait
 	}
@@ -130,5 +130,64 @@ func TestWhatEachAddressIsSent(t *testing.T) {
 	}
 	if _, _ = ask(Messages); tries != 3 || !strings.Contains(sent, `"max_tokens":4096`) {
 		t.Errorf("after a refusal for its room, sent %s in %d", sent, tries)
+	}
+}
+
+// Where the protocol wants a number, it is the provider's: from its list, or
+// from its refusal when it lists none. The owner can set less, never more.
+func TestTheLongestReplyIsTheProviders(t *testing.T) {
+	defer func(room int) { DefaultOutputCap = room }(DefaultOutputCap)
+	for _, c := range []struct {
+		name          string
+		listed, owner int
+		refuse        func(sent int) string
+		want, tries   int // the last number sent, and in how many requests
+		next          int // what the request after it asks for
+	}{
+		{"listed", 128000, 0, nil, 128000, 1, 128000},
+		{"the owner's is less", 128000, 9000, nil, 9000, 1, 9000},
+		{"the owner's is more", 8192, 9000, nil, 8192, 1, 8192},
+		{"named by the refusal", 0, 0, func(sent int) string {
+			return map[bool]string{true: "max_tokens: 1048576 > 32000, which is the maximum allowed number of output tokens"}[sent > 32000]
+		}, 32000, 2, 32000},
+		{"refused without a number", 0, 0, func(sent int) string { return map[bool]string{true: "max_tokens is too large"}[sent > 64000] }, 64000, 5, 64000},
+		{"the room is named in words", 0, 0, func(sent int) string {
+			return map[bool]string{true: "This model's maximum context length is 131072 tokens. However, you requested 1030000 tokens (6000 in the messages, 1024000 in the completion)."}[sent > 125072]
+		}, 125072, 2, unnamedCap},
+		{"no room left beside a long chat", 64000, 0, func(sent int) string {
+			return map[bool]string{true: "input length and `max_tokens` exceed context limit: 188240 + 64000 > 200000"}[sent > 11760]
+		}, 11760, 2, 64000},
+	} {
+		DefaultOutputCap = c.owner
+		var sent []int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Max int `json:"max_tokens"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sent = append(sent, body.Max)
+			if c.refuse != nil && c.refuse(body.Max) != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, c.refuse(body.Max))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+		}))
+		client, err := New(Config{BaseURL: server.URL, Model: "m", Protocol: Messages})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.UseAnswerRooms([]Model{{ID: "m", ContextLength: 200000, MaxOutput: c.listed}})
+		stream, err := client.Stream(t.Context(), provider.Request{Messages: []provider.Message{{Role: "user", Content: "hi"}}})
+		if err != nil {
+			t.Errorf("%s: %v after %v", c.name, err, sent)
+			server.Close()
+			continue
+		}
+		_ = stream.Close()
+		if sent[len(sent)-1] != c.want || len(sent) != c.tries || client.outputCap("m") != c.next {
+			t.Errorf("%s: sent %v, next %d", c.name, sent, client.outputCap("m"))
+		}
+		server.Close()
 	}
 }

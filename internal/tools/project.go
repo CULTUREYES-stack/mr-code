@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +73,9 @@ type Project struct {
 	// OnCheckStuck is told once when a check Mr. Code runs to its end has
 	// printed nothing and used no processor for stuck_check_minutes.
 	OnCheckStuck func(command string, quiet time.Duration, cardSeen bool)
+	// OnShellQuiet is told once of a background command that stopped working
+	// and did not end.
+	OnShellQuiet func(ShellView)
 	shells       shells
 	outlines     outlines
 	added        atomic.Pointer[[]string]
@@ -85,8 +89,15 @@ type Project struct {
 	// Launch is set when Mr. Code was started in the home folder and no project
 	// is open yet. Nothing is written, fingerprinted or searched across it.
 	Launch bool
+	// elsewhere is set for a folder outside the open project.
+	elsewhere bool
+	// servers are the language servers the owner said yes or no to, where no
+	// sandbox holds them.
+	servers sync.Map
 	// HideBrowser keeps Mr. Code's own browser without a window: no one is there.
 	HideBrowser bool
+	// ShowOwner opens a page in the owner's own browser.
+	ShowOwner func(page string)
 	// KeepsApp reports an app the owner keeps from Mr. Code on the screen.
 	KeepsApp func(program string) bool
 	// browsing is held while a browser step runs. browserFolder moves the
@@ -138,7 +149,10 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 
 // sandboxTold is what holds a command on this system, for the model.
 func sandboxTold(image string) string {
-	if sandboxHere(image) == SandboxNone {
+	switch heldHere(image) {
+	case SandboxOpenNet:
+		return "- Sandbox: it writes in the project, its temp folder and build caches. Keys are unreadable; the network is open.\n"
+	case SandboxNone:
 		return "- No sandbox on this system: it runs with the owner's whole account.\n"
 	}
 	return "- Sandbox: it writes in the project, temp folders and build caches; keys are unreadable; no network.\n"
@@ -152,7 +166,7 @@ func (p *Project) Tools() []agent.Tool {
 		tool("write_file", "Make a new file. One that exists is replaced whole: to change it, edit_file.", map[string]any{"path": strSchema(), "content": strSchema()}, p.edit),
 		tool("edit_file", "Replace one passage of a file, found by its exact text.\n- all true: every place it appears.", map[string]any{"type": "object", "required": []string{"path", "old", "new"}, "additionalProperties": false, "properties": map[string]any{"path": strSchema(), "old": strSchema(), "new": strSchema(), "all": map[string]any{"type": "boolean"}}}, p.edit),
 		tool("project_map", "What is declared where, and who uses it.\n- filter: a name or a file; empty shows the whole map, the most used files first.", map[string]any{"filter": strSchema()}, p.projectMap),
-		tool("run_command", "Run a command in the project.\n- description: what it does, in a few words for the owner.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "required": []string{"command"}, "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "description": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
+		tool("run_command", "Run a command in the project.\n- commands: several in one step, such as every lookup, or every test and build. Each runs to its end, a failure stops none, and the report says which passed and which broke. One that needs another's result goes in the same command, with &&.\n- description: what it does, in a few words for the owner.\n"+sandboxTold(p.SandboxImage)+"- network true: installs, a dev server, tests with a server or a browser.\n- background true: servers, watchers, long builds. It goes on while you do.\n- outside_sandbox true, with reason (one plain sentence for the owner): when the sandbox refused what the work needs.\n- folders: each folder outside the project it changes, as a full path. Undo does not cover them.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"command": strSchema(), "commands": map[string]any{"type": "array", "items": strSchema()}, "description": strSchema(), "folders": map[string]any{"type": "array", "items": strSchema()}, "network": map[string]any{"type": "boolean"}, "outside_sandbox": map[string]any{"type": "boolean"}, "reason": strSchema(), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Stop it after this long. Set it to wait in the turn for a long command"}, "background": map[string]any{"type": "boolean"}}}, p.runCommand),
 		tool("shell_output", "Read a command in the background.\n- Without id: list them.\n- input, with id: a line to type into it; Enter is added.\n- wait_seconds: wait up to this long, then read.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}, "input": strSchema(), "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600}}}, p.shellOutput),
 		tool("stop_shell", "Stop a command in the background, and everything it started.", map[string]any{"type": "object", "required": []string{"id"}, "additionalProperties": false, "properties": map[string]any{"id": map[string]any{"type": "integer"}}}, p.stopShell),
 	}
@@ -864,8 +878,9 @@ func junkFile(name string) bool {
 func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.ToolResult, error) {
 	var a struct {
 		Command        string `json:"command"`
-		Network        bool   `json:"network"`
-		TimeoutSeconds int    `json:"timeout_seconds"`
+		Commands       []string
+		Network        bool `json:"network"`
+		TimeoutSeconds int  `json:"timeout_seconds"`
 		Folders        []string
 		OutsideSandbox bool `json:"outside_sandbox"`
 		Reason         string
@@ -877,7 +892,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if a.Background {
 		ctx = Background(ctx)
 	}
-	if a.OutsideSandbox && sandboxHere(p.SandboxImage) != SandboxNone {
+	if a.OutsideSandbox && heldHere(p.SandboxImage) != SandboxNone {
 		if strings.TrimSpace(a.Reason) == "" {
 			return agent.ToolResult{Content: "Not run: say in reason what the sandbox refused or would refuse, in plain words. The owner reads it on the card.", IsError: true}, nil
 		}
@@ -894,7 +909,89 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if len(folders) > 0 {
 		ctx = context.WithValue(ctx, foldersKey{}, folders)
 	}
-	return p.RunCommand(ctx, p.PlainCommand(a.Command), time.Duration(a.TimeoutSeconds)*time.Second)
+	timeout := time.Duration(a.TimeoutSeconds) * time.Second
+	if len(a.Commands) == 0 {
+		return p.RunCommand(ctx, p.PlainCommand(a.Command), timeout)
+	}
+	if strings.TrimSpace(a.Command) != "" {
+		a.Commands = slices.Insert(a.Commands, 0, a.Command)
+	}
+	if len(a.Commands) == 1 {
+		return p.RunCommand(ctx, p.PlainCommand(a.Commands[0]), timeout)
+	}
+	return p.runCommands(ctx, a.Commands, timeout)
+}
+
+// runCommands runs several commands in one step, one after another: each with
+// its own approval, protection and undo. A failure stops none of them; the
+// owner's no, or Esc, stops the rest.
+func (p *Project) runCommands(ctx context.Context, commands []string, timeout time.Duration) (agent.ToolResult, error) {
+	var out strings.Builder
+	var broke, running []string
+	group := &provider.Execution{Command: fmt.Sprintf("%d commands: %s", len(commands), strings.Join(commands, "; ")), Status: "passed"}
+	code, done := 0, 0
+	among, _ := ctx.Value(checkAmongKey{}).(checkAmong)
+	for i, command := range commands {
+		plain, before, one := p.PlainCommand(command), out.Len(), ctx
+		check := among.mark != nil && strings.TrimSpace(plain) == among.command
+		if check {
+			one = among.mark(ctx)
+		}
+		result, err := p.RunCommand(one, plain, timeout)
+		if err != nil {
+			result.Content += "\n" + err.Error()
+		}
+		// The next command's guards know a key this one showed.
+		result.Content = p.secrets.hide(result.Content)
+		fmt.Fprintf(&out, "\n\n[%d] $ %s\n%s", i+1, command, strings.TrimSpace(result.Content))
+		run := result.Execution
+		if check && run != nil {
+			if run.Status != "passed" {
+				run.Said = result.Content
+			}
+			group.Check = run
+		}
+		if ctx.Err() != nil {
+			group.Status = "interrupted"
+			return agent.ToolResult{Content: strings.TrimSpace(out.String()), Execution: group}, ctx.Err()
+		}
+		if run != nil && run.Status == "not run" && (strings.HasPrefix(result.Content, OwnerDenied) || strings.HasPrefix(result.Content, NobodyAllowed)) {
+			group.Status = "not run"
+			if done > 0 {
+				group.Status = "failed"
+			}
+			// The refusal comes first, as for one command: it ends the turn.
+			said := fmt.Sprintf("%s\n\nThat was [%d] $ %s%s", result.Content, i+1, command, out.String()[:before])
+			if i+1 < len(commands) {
+				said += fmt.Sprintf("\n\nNot run after that: %d to %d.", i+2, len(commands))
+			}
+			return agent.ToolResult{Content: said, Execution: group, IsError: true}, nil
+		}
+		done++
+		if run != nil && run.Status == "running" {
+			running = append(running, strconv.Itoa(i+1))
+		} else if err != nil || result.IsError || run == nil {
+			broke = append(broke, strconv.Itoa(i+1))
+			group.Status = "failed"
+			if run != nil && run.ExitCode != nil && code == 0 {
+				code = *run.ExitCode
+			}
+		}
+	}
+	head := fmt.Sprintf("All %d passed.", len(commands))
+	if len(broke) > 0 {
+		head = fmt.Sprintf("%d of %d broke: %s.", len(broke), len(commands), strings.Join(broke, ", "))
+		code = max(code, 1)
+	} else if len(running) > 0 {
+		head, group.Status = fmt.Sprintf("%d of %d passed.", len(commands)-len(running), len(commands)), "running"
+	}
+	if len(running) > 0 {
+		head += " Still running, no result yet: " + strings.Join(running, ", ") + "."
+	}
+	if group.Status != "running" {
+		group.ExitCode = &code
+	}
+	return agent.ToolResult{Content: head + out.String(), Execution: group, IsError: len(broke) > 0}, nil
 }
 
 var leadingCD = regexp.MustCompile(`^\s*cd\s+("[^"]+"|'[^']+'|(?:\\.|[^\s\\;&|])+)\s*&&\s*(\S[\s\S]*)$`)
@@ -917,6 +1014,9 @@ func (p *Project) PlainCommand(command string) string {
 	}
 	return parts[2]
 }
+
+// SlowCommand is from how many seconds on a command's time is said.
+const SlowCommand = 60
 
 type networkKey struct{}
 
@@ -967,6 +1067,24 @@ type planCheckKey struct{}
 // approved it with the plan; their deny rules are applied before it runs.
 func PlanCheck(ctx context.Context) context.Context {
 	return context.WithValue(ctx, planCheckKey{}, true)
+}
+
+type checkAmongKey struct{}
+
+type checkAmong struct {
+	command string
+	mark    func(context.Context) context.Context
+}
+
+// CheckAmong marks a task's exact check where it is one of several commands;
+// the others run as ever.
+func CheckAmong(ctx context.Context, command string, mark func(context.Context) context.Context) context.Context {
+	return context.WithValue(ctx, checkAmongKey{}, checkAmong{command, mark})
+}
+
+// HasCheckAmong reports a step whose commands hold a task's exact check.
+func HasCheckAmong(ctx context.Context) bool {
+	return ctx.Value(checkAmongKey{}) != nil
 }
 
 // IsOwnerCommand reports a command the owner typed.
@@ -1045,12 +1163,12 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
-	if !outside && p.SandboxImage == "" && p.opened() && sandboxHere("") != SandboxNone {
+	if !outside && p.SandboxImage == "" && p.opened() && trial == "" && heldHere("") != SandboxNone {
 		outside, reason = true, "the owner set this project to trusted"
 	}
 	// The sandbox keeps private files shut by itself; outside it, and on a
 	// system without one, their names do.
-	if ref, private := p.commandPrivateRef(command); private && (outside || sandboxHere(p.SandboxImage) == SandboxNone) && !IsOwnerCommand(ctx) {
+	if ref, private := p.commandPrivateRef(command); private && (outside || heldHere(p.SandboxImage) == SandboxNone) && !IsOwnerCommand(ctx) {
 		return agent.ToolResult{Content: "blocked: the owner keeps " + ref + " private (" + IgnoreFile + "). " + staysClosed, IsError: true}, nil
 	}
 	// free runs as the owner's own programs do: typed by them, or taken
@@ -1075,8 +1193,8 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			action = OutsideSandboxAction
 			reach = "Why: " + reason + "\n" + OutsideSandboxLine
 		} else if sandboxHere(p.SandboxImage) == SandboxNone {
-			reach = "Network: open (no sandbox on this system)"
-			if len(ignoreRules(p.Root)) > 0 {
+			reach = openReach(p.SandboxImage)
+			if heldHere("") == SandboxNone && len(ignoreRules(p.Root)) > 0 {
 				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
 			}
 		} else if network {
@@ -1135,17 +1253,18 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	}
 	// The command's life is its own, so the owner can move it to the
 	// background; follow stops it with the turn until then.
-	runCtx, stopRun := context.WithCancel(context.WithoutCancel(ctx))
-	if timeout > 0 {
-		runCtx, stopRun = context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	}
+	runCtx, endRun := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopRun := func() { endRun(nil) }
 	kept := false
 	defer func() {
 		if !kept {
 			stopRun()
 		}
 	}()
-	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
+	// Where sh lacks pipefail, Bash runs it, as it runs a check.
+	const withBash = `if ! (set -o pipefail) 2>/dev/null && command -v bash >/dev/null 2>&1; then exec bash -c "$1"; fi
+exec /bin/sh -c "$1"`
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", withBash, "mrcode", command)
 	// A container runs Linux, so its commands are for /bin/sh on every system.
 	posix := runtime.GOOS != "windows" || p.SandboxImage != "" && !free
 	// A try in a copy runs in the same shell as the check it is a try for.
@@ -1186,6 +1305,9 @@ fi`
 		cmd = exec.CommandContext(runCtx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encodedScript(script))
 	}
 	cmd.Dir = p.Root
+	if trial != "" {
+		cmd.Dir = trial
+	}
 	cmd.Env = p.privateAttributes(CommandEnv(os.Environ()))
 	if IsOwnerCommand(ctx) {
 		cmd.Env = os.Environ()
@@ -1199,7 +1321,9 @@ fi`
 	// Keys the owner typed for this session reach only what runs here.
 	held := p.secrets.env(command)
 	cmd.Env = append(cmd.Env, held...)
-	if !free && sandboxHere(p.SandboxImage) != SandboxNone {
+	kind := heldHere(p.SandboxImage)
+	network = network || kind == SandboxOpenNet
+	if !free && kind != SandboxNone {
 		cmd.Env = sandboxEnv(cmd.Env, network)
 	}
 	// One call decides what protection this command gets, and reports which one
@@ -1209,13 +1333,21 @@ fi`
 	mode, container := SandboxNone, ""
 	if !free {
 		root, open := p.sandboxFolders(ctx, folders)
-		mode, container = sandbox(cmd, root, p.SandboxImage, network, open...)
+		hidden := ""
+		if trial != "" {
+			hidden = p.Root
+		}
+		mode, container = sandboxHidden(cmd, root, hidden, p.SandboxImage, network, open...)
 	}
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))
 	}
+	if mode == SandboxNone && kind != SandboxNone && !free {
+		// The card said it is held, so it never runs unheld.
+		return agent.ToolResult{Content: "Not run: the sandbox could not be set on this project's folder." + askOutside, IsError: true, NotRun: true}, nil
+	}
 	closed := keptOut(ctx)
-	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
+	if IsOwnerCommand(ctx) || (mode == SandboxNone || mode == SandboxOpenNet) && sandboxHere("") == SandboxNone || mode == SandboxWindows || mode == SandboxContainer && trial != "" {
 		closed = nil
 	}
 	note := sandboxNote(mode, network)
@@ -1251,7 +1383,7 @@ fi`
 	if p.OnCommandOutput != nil {
 		output.onWrite = func() { p.OnCommandOutput(p.secrets.hideOutput(tail.newest(liveOutput))) }
 	}
-	startedAt := time.Now()
+	startedAt, lastCommit := time.Now(), p.lastCommit()
 	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	both := io.MultiWriter(tail, &output)
@@ -1275,6 +1407,15 @@ fi`
 		}
 	}
 	run := func() (err error) {
+		if timeout > 0 {
+			// Its limit counts the command alone, not the looks before and after.
+			limit := time.AfterFunc(timeout, func() { endRun(context.DeadlineExceeded) })
+			defer func() {
+				if !errors.Is(err, errDetached) {
+					limit.Stop()
+				}
+			}()
+		}
 		shellID, err = p.follow(ctx, cmd, stopRun, command, &output, tail, input, func(error) {
 			var aside []string
 			for _, guard := range guards {
@@ -1291,7 +1432,7 @@ fi`
 					fmt.Fprint(tail, "\n"+ignoredSaid(ignored))
 				}
 				// Files may have changed since by other hands, so none is put back.
-				if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+				if stray := p.strayKeys(startedAt.Add(-time.Second), lastCommit); len(stray) > 0 {
 					fmt.Fprintf(tail, "\n[Mr. Code] A key is where it does not belong: %s. Take it out now, and change what put it there. %s", strings.Join(stray, ", "), keepKeyAdvice)
 				}
 			}
@@ -1309,11 +1450,11 @@ fi`
 		output.mu.Unlock()
 		seen.Output, seen.Cut = p.secrets.hideOutput(text), cut
 	}
-	var tookBack, ignored []string
+	var tookBack, moved, ignored []string
 	if start != nil && !errors.Is(runErr, errDetached) {
 		lost = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 		if lost == nil {
-			tookBack = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
+			tookBack, moved = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second), lastCommit)
 		}
 		ignored = p.ignoredChanged(context.WithoutCancel(ctx), start.before)
 	}
@@ -1336,7 +1477,7 @@ fi`
 	for _, guard := range guards {
 		blockedHooks = append(blockedHooks, guard.check()...)
 	}
-	evidence := &provider.Execution{Command: command, Status: "passed"}
+	evidence := &provider.Execution{Command: command, Status: "passed", Seconds: int(time.Since(startedAt).Seconds())}
 	result := agent.ToolResult{Content: p.secrets.hideOutput(keptOutput(&output, tail)), Execution: evidence}
 	if len(tookBack) > 0 {
 		result.Content += "\n\n[Mr. Code] This command wrote a key into a file, so each such file is back as it was before the command: " + strings.Join(tookBack, ", ") + ". Whatever else changed there meanwhile is gone too; /undo brings it back. " + keepKeyAdvice
@@ -1345,14 +1486,20 @@ fi`
 		result.Content += "\n\n" + ignoredSaid(ignored)
 	}
 	if !IsOwnerCommand(ctx) {
-		if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+		stray := slices.DeleteFunc(p.strayKeys(startedAt.Add(-time.Second), lastCommit), func(one string) bool { return slices.Contains(moved, one) })
+		if len(stray) > 0 {
 			result.Content += "\n\n[Mr. Code] This command left a key where it does not belong: " + strings.Join(stray, ", ") + ". Take it out now, and change what put it there. " + keepKeyAdvice
 		}
+		if len(stray)+len(tookBack) > 0 && p.lastCommit() != lastCommit {
+			result.Content += "\n[Mr. Code] The command also made a commit, and the key can be in it. Take it out of that commit before anything is pushed."
+		}
 	}
-	// A command that succeeds quietly must say so. An empty result leaves the
-	// model to fill the silence, and it invents an error that never happened.
+	// A quiet success is said, or the model takes the empty result for an error.
 	if runErr == nil && strings.TrimSpace(result.Content) == "" {
 		result.Content = "(no output; the command succeeded)"
+	}
+	if evidence.Seconds >= SlowCommand && !IsOwnerCommand(ctx) {
+		result.Content += fmt.Sprintf("\nIt ran for %s.", time.Duration(evidence.Seconds)*time.Second)
 	}
 	if mode != SandboxNone && runErr != nil && gitSettingsKept.MatchString(result.Content) {
 		result.Content += "\nThe sandbox keeps git's settings: a remote, a branch's upstream or a setting changes with the git tool, in the talk, with the owner's yes."
@@ -1366,7 +1513,7 @@ fi`
 	}
 	if blocked != "" {
 		result.Content = blocked + "\n" + result.Content
-	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap || mode == SandboxWindows || mode == SandboxOpenNet) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}
@@ -1375,7 +1522,7 @@ fi`
 	if IsOwnerCommand(ctx) {
 		result.Content = strings.TrimPrefix(result.Content, note+"\n")
 	}
-	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	if blocked == "" && runErr != nil && !network && (mode == SandboxSeatbelt || mode == SandboxBubblewrap || mode == SandboxWindows) && runCtx.Err() == nil {
 		result.Content += "\nThe network was closed for this command, local ports included. If that is why it failed, run it again with network true; never change the code or its tests to get around it."
 	}
 	if len(folders) > 0 {
@@ -1384,10 +1531,10 @@ fi`
 	if lost != nil {
 		result.Content += "\n" + undoLost(lost)
 	}
-	if runCtx.Err() != nil {
+	if runErr != nil && runCtx.Err() != nil {
 		evidence.Status = "interrupted"
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return result, fmt.Errorf("command stopped: it ran longer than its limit of %s: %w", timeout, runCtx.Err())
+		if why := context.Cause(runCtx); errors.Is(why, context.DeadlineExceeded) {
+			return result, fmt.Errorf("command stopped: it ran longer than its limit of %s: %w", timeout, why)
 		}
 		return result, fmt.Errorf("command stopped: %w", runCtx.Err())
 	}

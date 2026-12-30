@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	legal "github.com/CULTUREYES-stack/mr-code"
@@ -257,6 +259,7 @@ func run(args []string) error {
 	m.copyBox, m.copyOf, _ = copyParent(root)
 	m.launch = homeRoot(root)
 	openLog(m.stateDir)
+	m.resumeClosing()
 	logEvent("session", "start "+root+" v"+version, nil)
 	if mode, err := readSetting(m.settingsDir(), "mode"); err == nil {
 		m.guided = string(mode) == "guided"
@@ -275,16 +278,16 @@ func run(args []string) error {
 	if carried {
 		_ = m.saveProvider()
 	}
-	if doctor {
-		fmt.Println(m.doctorReport())
-		return nil
-	}
 	_, _, _, m.blueprintLocked = m.openPlan()
 	var trustedNow, decided bool
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
 	level, set := m.savedLevel()
 	m.permissionMode = level
+	if doctor {
+		fmt.Println(m.doctorReport())
+		return nil
+	}
 	if openedSession != "" {
 		name := openedSession
 		openedSession = ""
@@ -383,12 +386,23 @@ func run(args []string) error {
 	defer project.CloseBrowser()
 	defer project.CloseShells()
 	project.OnShellEnd = func(v tools.ShellView) { m.streamQueue <- shellEndMsg{v} }
+	project.OnShellQuiet = func(v tools.ShellView) {
+		note := agent.NotePrefix + fmt.Sprintf("Shell %d (%s) is still running and has gone quiet. A server waits like that. When nothing needs it any more, stop_shell ends it.", v.ID, v.Command)
+		if !m.lanes.tellCoder(v.Task, note) {
+			m.lanes.say(note)
+		}
+	}
 	// A long command frees the conversation by itself; he is told when it ends.
 	project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
 	project.CheckEdits = editErrors
 	project.OnCheckStuck = func(command string, quiet time.Duration, cardSeen bool) {
 		if m.notify != nil {
 			m.notify(quietCheck(command, quiet, cardSeen))
+		}
+		for _, l := range m.lanesActive() {
+			if l.label == ownCheckLane {
+				m.lanes.say(agent.NotePrefix + fmt.Sprintf("The check of task %s (%s) has done nothing for %d minutes and has not ended. stop_lane with \"%s\" ends it; then find what it waits for.", l.task, command, int(quiet.Minutes()), l.id))
+			}
 		}
 	}
 	project.OnServerStart = func(program string) {
@@ -402,6 +416,7 @@ func run(args []string) error {
 	}
 	project.StateDir = m.stateDir
 	project.KeepPicture = m.keepPicture
+	project.ShowOwner = openBrowser
 	project.Launch = m.launch
 	if trusted {
 		m.permissionMode = "trusted"
@@ -411,6 +426,9 @@ func run(args []string) error {
 	project.KeepSandbox = m.keepsSandbox
 	// An open plan's tasks show at once, on a fresh start as on a resume.
 	m.refreshBoard(context.Background())
+	if card, waiting := m.waitingDraft(); waiting && m.specCard != nil {
+		m.specCard = &card // it says how much of the open plan is built
+	}
 	allTools := append(project.Tools(), conversationSearchTool(func() []provider.Message { return m.messages }, m.stateDir, func() string { return m.sessionPath }, m.askOwner), importedChatTool(m.stateDir), m.skillTool())
 	project.SearchReady = func() error {
 		if m.client == nil || !m.client.Searches() {
@@ -446,7 +464,12 @@ func run(args []string) error {
 	}
 	m.workTool = m.startWorkTool(func() { m.workAfterTurn = true }, func() { m.reviewAfterTurn = true })
 	m.notify = func(text string) { m.streamQueue <- streamMsg{kind: "mrcode", text: text} }
-	m.passing = func(text string) { m.streamQueue <- streamMsg{kind: "step", text: text} }
+	m.passing = func(text string) {
+		// Decide now: the check may end before this is drawn.
+		if said := (streamMsg{kind: "step", text: text, call: provider.ToolCall{Role: ownName}}); !m.beside(uiEvent(said)) {
+			m.streamQueue <- said
+		}
+	}
 	m.showBoard = func(board taskBoard) { m.streamQueue <- boardMsg{board} }
 	m.reviewTools, err = agent.NewToolRegistry(talkTools...)
 	if err != nil {
@@ -454,6 +477,7 @@ func run(args []string) error {
 	}
 	m.retryNow = make(chan struct{}, 1)
 	m.seen = openModelRecords()
+	m.rememberRooms()
 	m.agent = &agent.Agent{RetryNow: m.retryNow, Connected: m.connectedTools, OnHeard: func() { atomic.StoreInt64(&m.heardAt, time.Now().UnixNano()) }, OnReply: m.heardReply, Model: m.modelName, TextOnly: m.textOnly, Tools: registry, Spill: m.spillArtifact, OnText: func(s string) { m.streamQueue <- streamMsg{kind: "text", text: s} }, OnThinking: func(s string) { m.streamQueue <- streamMsg{kind: "thinking", text: s} }, OnReset: func() { m.streamQueue <- streamMsg{kind: "reset"} }, OnSummary: func(covered int) {
 		m.summaryHook(covered)
 		m.streamQueue <- streamMsg{kind: "summary", text: strconv.Itoa(covered)}
@@ -576,11 +600,21 @@ func run(args []string) error {
 		// The provider's list, as an open window has it: what each model holds,
 		// costs and can do. A provider that does not answer changes nothing.
 		if m.client != nil {
+			asks := m.askPlaces()
+			said := make(chan tea.Msg, len(asks))
+			for _, ask := range asks {
+				go func() { said <- ask() }()
+			}
 			listing, listed := context.WithTimeout(ctx, 8*time.Second)
 			if models, err := m.client.Models(listing); err == nil {
 				m.useCatalog(models)
 			}
 			listed()
+			for range asks {
+				if facts, ok := (<-said).(factsMsg); ok {
+					m.useFacts(facts)
+				}
+			}
 		}
 		if hook := m.startHook(); hook != nil {
 			if said := hook().(startSaidMsg).said; said != "" {
@@ -635,8 +669,7 @@ func run(args []string) error {
 			}
 			a.OnText = func(s string) { emit(map[string]interface{}{"type": "text", "text": s}) }
 			a.OnToolCall = func(c provider.ToolCall) {
-				// A headless run must leave the same record as an interactive one,
-				// or nobody can say afterwards what actually ran.
+				// A headless run leaves the same record as a window.
 				logEvent("tool", "start "+c.Name, nil)
 				ev := who(a, c)
 				ev["type"], ev["arguments"] = "tool_call", project.Hide(string(c.Arguments))
@@ -674,14 +707,12 @@ func run(args []string) error {
 				}
 				emit(map[string]interface{}{"type": kind, "role": event.Role, "model": event.Model, "folder": m.root, "state": event.Kind, "text": event.Text})
 			} else if strings.TrimSpace(event.Text) != "" {
-				role := event.Role
-				if role == "" {
-					role = "Advisor"
-					if event.Kind == "start" {
-						role = "Asked of advisor"
-					}
+				role, text := cmp.Or(event.Role, "Advisor"), event.Text
+				if event.Kind == "start" && !strings.HasPrefix(role, "Coder") {
+					role = "Asked of " + strings.ToLower(role)
+					text = text[max(0, strings.LastIndex(text, askedLine)):]
 				}
-				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, event.Text)
+				fmt.Fprintf(os.Stderr, "%s %s · %s\n", role, event.Model, text)
 			}
 		}
 		work := *m.agent
@@ -702,13 +733,20 @@ func run(args []string) error {
 				proposed, began, state = len(card.Tasks), card.Kind, "Plan not started"
 			}
 		})}
-		tools = append(tools, m.proposeBeginTools(nil, func(kind string) { began = kind })...)
+		tools = append(tools, m.proposeBeginTools(false, func(kind string) { began = kind })...)
+		var aside agreedAside
+		tools = append(tools, m.setAsideTool(func(agreed agreedAside) { aside = agreed }))
 		for _, spec := range m.reviewTools.Specs() {
-			tools = append(tools, m.reviewTools.Lookup(spec.Name))
+			tool := m.reviewTools.Lookup(spec.Name)
+			if spec.Name == "shell_output" {
+				tool = talkShellOutput(tool)
+			}
+			tools = append(tools, tool)
 		}
 		if drafting {
 			work.Here += "\n- No approved plan has open work. Files change only in work on one." +
-				"\n- A question: read and answer. A change: study it; the owner closes the study; then choose_plan." + m.lastWorkWords() + m.beginRule()
+				"\n- A question: read and answer. A change: study it; the owner closes the study; then choose_plan." +
+				"\n- A card stops this run: the owner answers it later, and the work goes on from there." + m.lastWorkWords() + m.beginRule()
 		} else {
 			work.Here += "\n\nThe open plan: " + board.Count() + ". " + m.progressWords(j.Spec, board, false) + "\n" + board.Review +
 				"\n- Files change only in its work. A question: read and answer." + m.openPlanWay()
@@ -724,6 +762,7 @@ func run(args []string) error {
 		if err == nil && startWork {
 			flow := *m.agent
 			wire(&flow)
+			m.working = true
 			flow.Instructions, flow.Here = instructions+m.planShape(), m.setNow()+m.projectLine()
 			// The same tools as work in an open window.
 			if flow.Tools, err = agent.NewToolRegistry(m.workToolset()...); err != nil {
@@ -735,7 +774,7 @@ func run(args []string) error {
 			}
 			defer guard.Close()
 			turn, err = m.runOrchestra(ctx, &flow, history, agent.NotePrefix+"The owner asked for the work on the approved plan. Continue from the proof board.", events)
-			work = flow
+			work, m.working = flow, false
 		}
 		if work.Drive {
 			proof, _ := m.finishPlan(ctx, j, &turn, &err)
@@ -764,7 +803,7 @@ func run(args []string) error {
 			}
 			if errors.Is(err, errRevisedPlan) {
 				what := "a revised plan"
-				if card, waiting := m.waitingBegin(); waiting {
+				if card, waiting := m.waitingBegin(); waiting && card.Kind == "design" {
 					what = "a corrected " + card.Kind
 				} else if m.planOutdated() {
 					return ends(4, "the design changed, and the plan does not follow it yet. mrcode -p \"continue\" writes the revised plan. What is built stays.")
@@ -777,9 +816,27 @@ func run(args []string) error {
 			}
 			return ends(1, friendlyError(err))
 		}
+		if aside.what != "" {
+			m.messages = turn.Messages
+			fmt.Fprintln(os.Stderr, m.runAside(aside))
+		}
+		// The question which plan waits for the owner: the run stops for it as it does for a card.
+		if q := m.chooseQuestionWaiting(); q != nil && !startWork {
+			note := "Which plan waits for your answer: nothing is chosen yet. Open Mr. Code here with mrcode -c and answer its question, then run continue."
+			emit(map[string]interface{}{"type": "question", "question": q.Question, "options": q.Options, "text": turn.AssistantText, "status": note})
+			if !jsonOut && turn.AssistantText != "" {
+				fmt.Println(turn.AssistantText)
+			}
+			fmt.Fprintln(os.Stderr, note)
+			return exitCode(4)
+		}
 		// A card that waits says so below, with its own exit code.
 		if turn.NeedsOwner && began == "" && proposed == 0 {
-			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
+			code := 1
+			if m.draftWaits() {
+				code = 4
+			}
+			return ends(code, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
 			text := m.beginText(began + ".draft.md")
@@ -822,6 +879,10 @@ func run(args []string) error {
 		} else {
 			fmt.Println(turn.AssistantText)
 		}
+		if m.draftWaits() {
+			fmt.Fprintln(os.Stderr, "A card still waits for your approval: open Mr. Code here with mrcode -c and answer it.")
+			return exitCode(4)
+		}
 		return nil
 	}
 	project.AskSecret = func(ctx context.Context, name, why string) (string, error) {
@@ -847,9 +908,6 @@ func run(args []string) error {
 		}
 		select {
 		case answer := <-reply:
-			if answer != "" {
-				m.ownerAnswers()
-			}
 			return answer, nil
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -875,6 +933,14 @@ func run(args []string) error {
 	m.arrived = relay(m.streamQueue)
 	p := tea.NewProgram(&m, opts...)
 	m.setProgram(p)
+	// Closing the window ends Mr. Code as leaving it does, with what it started.
+	closed := make(chan os.Signal, 1)
+	signal.Notify(closed, syscall.SIGHUP)
+	defer signal.Stop(closed)
+	go func() {
+		<-closed
+		p.Quit()
+	}()
 	if editor != nil {
 		m.remote.editor = true
 		m.remote.attach(editor.join(), "")
@@ -890,6 +956,9 @@ func run(args []string) error {
 	phoneOn := m.remote != nil && m.remote.wanted
 	if m.remote != nil {
 		m.remote.wanted = false
+		if phoneOn && !(err == nil && m.restart) && m.remote.connected() {
+			m.remote.sendJSON(map[string]any{"type": "off"}) // the last window closes the address too
+		}
 		m.remote.close()
 	}
 	if err == nil && m.restart {
@@ -903,7 +972,7 @@ func run(args []string) error {
 		if m.launch {
 			_ = writeState(lastProjectFile(), []byte(m.nextProject), false)
 		}
-		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: m.openWaits, remote: phoneOn, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
+		return projectSwitch{path: m.nextProject, session: m.openSession, level: carriedLevel(m.launch, m.permissionMode), waits: !m.openGoesOn, remote: phoneOn, provider: providerProfile{BaseURL: m.baseURL, Model: m.modelName, Key: m.apiKey, Protocol: m.protocol,
 			ReviewModel: m.reviewModel, Judges: strings.Join(m.judgeModels, "\n"), CoderModel: m.coderModel, Specialists: m.specialists, Places: m.memberPlaces()}}
 	}
 	return err
@@ -938,6 +1007,9 @@ func (m *model) approver(ask askFunc, refused func(action, rule string)) askFunc
 			if !tools.MustAsk(ctx) {
 				return true, nil
 			}
+		}
+		if advising, _ := ctx.Value(advisorRunKey{}).(bool); advising {
+			return false, errAdvisorAsks
 		}
 		return ask(ctx, action, detail)
 	}

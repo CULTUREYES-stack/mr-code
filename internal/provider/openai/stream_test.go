@@ -409,7 +409,7 @@ func TestAUsedUpDayIsReadWithItsReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	limits := map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(reset)}
-	if !client.refusal("", func(name string) string { return limits[name] }, errors.New("429")).Shared {
+	if !client.refusal(func(name string) string { return limits[name] }, errors.New("429")).Shared {
 		t.Fatal("OpenRouter's free models do not share their day")
 	}
 }
@@ -473,7 +473,7 @@ func TestAKeyStaysWithItsAddress(t *testing.T) {
 func TestTheReplysRoomAndARefusedLevelOnEveryPath(t *testing.T) {
 	defer func(room int) { DefaultOutputCap = room }(DefaultOutputCap)
 	for protocol, field := range map[string]string{"": "max_tokens", Responses: "max_output_tokens"} {
-		DefaultOutputCap = standardOutputCap
+		DefaultOutputCap = 0
 		var sent []map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any

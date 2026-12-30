@@ -188,12 +188,13 @@ func filesUnder(dir string) map[string]string {
 	return files
 }
 
-// asksOthers names the tools that join every talk when others can read.
+// asksOthers names the tools that join every talk when others can read. With
+// no Coder Main asks only those the owner set.
 func (m *model) asksOthers() []string {
-	if m.reviewTools == nil {
+	if m.reviewTools == nil || m.coderModel == "" && len(m.judgeModels) == 0 && len(m.specialists) == 0 {
 		return nil
 	}
-	if m.client == nil && len(m.modelCatalog) == 0 {
+	if m.coderModel == "" || m.client == nil && len(m.modelCatalog) == 0 {
 		return []string{"consult_specialist"}
 	}
 	return []string{"consult_specialist", "find_team_models"}

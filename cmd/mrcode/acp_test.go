@@ -135,6 +135,9 @@ func scriptedModel(t *testing.T) (url string, next func(replies ...[]frame), hea
 	url = localModel(t, func(_ int, body string) []frame {
 		mu.Lock()
 		defer mu.Unlock()
+		if strings.Contains(body, namePrompt[:40]) { // asked in the background, at any moment
+			return saysText("A short name")
+		}
 		bodies.WriteString(body)
 		if len(script) == 0 {
 			return saysText("Hello from the model.")
@@ -237,6 +240,22 @@ func TestAnEditorHoldsAWholeConversation(t *testing.T) {
 	}
 }
 
+// An editor may approve by itself, so what cannot be undone is written out too.
+func TestAnEditorNeverApprovesWhatCannotBeUndone(t *testing.T) {
+	for command, step := range map[string]bool{"go test ./...": true, "git push": false, "rm -rf notes": false, `sh -c "rm x"`: false, "zsh -lc 'rm x'": false, "git rm a.txt": false, "sh -c 'git -C r push'": false, "sh -c 'go test ./...'": true, "git rm --cached a.txt": true} {
+		detail := "Command: " + command
+		a := approvalMsg{tool: "run command", irreversible: isIrreversible("run command", detail)}
+		a.rules, a.rule = ruleScope("run command", detail)
+		ask := remoteAsk{Kind: "approve", Irreversible: a.irreversible}
+		for _, choice := range a.approvalChoices() {
+			ask.Options = append(ask.Options, remoteOption{Value: choice})
+		}
+		if isStep(ask) != step {
+			t.Errorf("%s: asked in the editor's own way is %t", command, !step)
+		}
+	}
+}
+
 // Some editors approve by themselves, so a plan is never asked as a
 // permission: it is written out, and only the owner's next message answers it.
 func TestAnEditorNeverApprovesAPlan(t *testing.T) {
@@ -263,6 +282,14 @@ func TestAnEditorNeverApprovesAPlan(t *testing.T) {
 	if !heard("2 files would be better") {
 		t.Fatal("the message did not reach the model")
 	}
+	// Opened again with the plan waiting: the card shows by itself, and a message
+	// is answered in its own turn.
+	e.call("session/close", map[string]any{"sessionId": id})
+	if a, _ := e.call("session/load", map[string]any{"sessionId": id, "cwd": root, "mcpServers": []any{}}); a["error"] != nil {
+		t.Fatalf("%v", a)
+	}
+	next(saysText("Two it is."))
+	holds(t, e.says(id, "two files, please", "end_turn"), "Approve this plan?", "Two it is.")
 	holds(t, e.says(id, "/plan review", "end_turn"), "Write a.txt", "Answer with a number")
 	time.AfterFunc(4*time.Second, func() { // the work itself is not this test's
 		e.send(map[string]any{"method": "session/cancel", "params": map[string]any{"sessionId": id}})

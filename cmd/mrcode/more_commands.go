@@ -18,15 +18,31 @@ import (
 )
 
 // securityBrief is /security-review's ask: the same review, for security only.
-const securityBrief = `Review the current changes for security problems only, against %s.
+const securityBrief = `Review %s for security problems only, against %s.
 - Keys, tokens or passwords in code, logs or files that are sent or committed.
 - Input that reaches a shell, SQL, a file path, HTML or a template unchecked.
 - Sign-in, sessions, and who may do what.
 - Data that can be read by someone it does not belong to.
 - Unsafe defaults, open ports, outdated or risky packages.
-Each finding: the path and line, how it could be used, and the fix. No style, no other bugs. None found: say so, and what you checked.`
+%sEach finding: the path and line, how it could be used, and the fix. No style, no other bugs. None found: say so.
+End with what you read whole, what you only searched, and what you did not look at.`
 
-func (m *model) handleSecurityReview() (*model, tea.Cmd) {
+// securityWhole is how a whole project is gone through.
+const securityWhole = `- List every file first. Leave out only what others wrote (installed packages) and what is built from the rest.
+- Read whole each file that takes input, keeps data, signs people in, runs commands, uses the network or is published. Search all the others for each kind above.
+`
+
+// handleSecurityReview reviews the current changes, or with "all" the whole project.
+func (m *model) handleSecurityReview(of string) (*model, tea.Cmd) {
+	what, how := "the current changes", ""
+	switch of {
+	case "":
+	case "all":
+		what, how = "the whole project", securityWhole
+	default:
+		m.addBlock("notice", "Security review", "/security-review looks at the current changes, /security-review all at the whole project.")
+		return m, nil
+	}
 	if m.busy || m.working {
 		m.waitsForWork("security-review")
 		return m, nil
@@ -35,13 +51,17 @@ func (m *model) handleSecurityReview() (*model, tea.Cmd) {
 		m.addBlock("notice", "Security review", "Connect a model first: /connect, then /model.")
 		return m, nil
 	}
+	if m.launch || m.root == "" {
+		m.addBlock("notice", "Security review", "No project is open: open one first.")
+		return m, nil
+	}
 	reviewModel := m.reviewModel
 	if reviewModel == "" {
 		reviewModel = m.modelName
 	}
 	m.busy, m.reviewing = true, true
 	m.status = "Waiting for security review · " + reviewModel
-	return m, m.runTurn(fmt.Sprintf(securityBrief, m.reviewedAgainst()))
+	return m, m.runTurn(fmt.Sprintf(securityBrief, what, m.reviewedAgainst(), how))
 }
 
 // hookMoments are the moments a project hook can run at, in the guide's words.
@@ -191,13 +211,22 @@ func (m *model) keepInit() {
 	m.addBlock("notice", "Init", fmt.Sprintf("Kept %d lines in this project's MRCODE.md notes. The model reads them every turn; /memory shows them.", kept))
 }
 
-// effortLevels are every level a provider names; each model takes some.
-var effortLevels = append(slices.Clone(openai.AllEfforts), openai.OwnEffort)
+// effortLevels are Main's own levels as its provider lists them, or every
+// level providers name when it lists none.
+func (m *model) effortLevels() []string {
+	levels := openai.AllEfforts
+	if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == m.modelName }); i >= 0 {
+		if own, listed := m.modelCatalog[i].Efforts(); listed && len(own) > 0 {
+			levels = own
+		}
+	}
+	return append(slices.Clone(levels), openai.OwnEffort)
+}
 
 // loadEffort sets this project's effort, or the models' own when it has none.
 func (m *model) loadEffort() {
 	openai.SetEffort("")
-	if data, err := os.ReadFile(filepath.Join(m.stateDir, "effort")); m.stateDir != "" && err == nil && slices.Contains(effortLevels, strings.TrimSpace(string(data))) {
+	if data, err := os.ReadFile(filepath.Join(m.stateDir, "effort")); m.stateDir != "" && err == nil && strings.TrimSpace(string(data)) != "" {
 		openai.SetEffort(strings.TrimSpace(string(data)))
 	}
 }
@@ -226,7 +255,7 @@ func (m *model) setEffort(level string) string {
 			}
 		}
 		return "Not set: each model keeps its own level, or gets the one the change calls for, as the card says."
-	case slices.Contains(effortLevels, level):
+	case slices.Contains(m.effortLevels(), level):
 		if path == "" {
 			return "No project is open: effort is kept per project."
 		}
@@ -237,9 +266,9 @@ func (m *model) setEffort(level string) string {
 		if level == openai.OwnEffort {
 			return "Effort: each model at its own level in this project, whatever the change."
 		}
-		return "Effort: " + level + " in this project, from the next message on. A model that does not take it may refuse the request: then /effort default."
+		return "Effort: " + level + " in this project, from the next message on. A model that refuses it answers at its own level."
 	}
-	return "Choose " + strings.Join(effortLevels, ", ") + " or default."
+	return "Choose " + strings.Join(m.effortLevels(), ", ") + " or default."
 }
 
 type loopTickMsg struct{ gen int }
@@ -403,11 +432,7 @@ func (m *model) effortMenu(entry openai.Model) tea.Cmd {
 	levels, listed := entry.Efforts()
 	source := "its own levels"
 	if !listed {
-		// The list says nothing: the levels this provider's docs name.
-		levels, source = []string{"low", "medium", "high"}, "the usual levels"
-		if m.protocol == openai.Messages || strings.Contains(m.baseURL, "anthropic.com") || strings.HasSuffix(m.baseURL, ".amazonaws.com") {
-			levels = []string{"low", "medium", "high", "xhigh", "max"}
-		}
+		levels, source = openai.AllEfforts, "its provider does not list its levels"
 	}
 	now := openai.CurrentEffort()
 	if len(levels) == 0 {

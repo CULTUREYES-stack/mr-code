@@ -99,6 +99,28 @@ func TestKeysAndLoginsAreNeverReadInAnotherFolder(t *testing.T) {
 	}
 }
 
+// Nor are they shown by a search in the folder above them.
+func TestASearchElsewhereLeavesOutKeysAndLogins(t *testing.T) {
+	home := realPath(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for name, text := range map[string]string{".config/gh/hosts.yml": "login needle one", ".config/tool/notes.txt": "plain needle two"} {
+		full := filepath.Join(home, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o755), os.WriteFile(full, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"query": "needle", "path": filepath.Join(home, ".config")})
+	got, err := p.search(t.Context(), args)
+	if err != nil || !strings.Contains(got.Content, "needle two") || strings.Contains(got.Content, "needle one") {
+		t.Fatalf("%q %v", got.Content, err)
+	}
+}
+
 // "Move it to the new folder" is one command: it names the other folder, the
 // owner sees it, and the sandbox opens that folder and nothing more.
 func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
@@ -112,6 +134,11 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 	}
 	base, _ = filepath.Abs(base)
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	for _, temp := range []string{"/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"} {
+		if strings.HasPrefix(base, temp) {
+			t.Skip("this copy of the source is in a temp folder")
+		}
+	}
 	root, target, third := filepath.Join(base, "old"), filepath.Join(base, "new"), filepath.Join(base, "third")
 	for _, dir := range []string{filepath.Join(root, "app"), filepath.Join(target, ".git"), third} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -146,7 +173,7 @@ func TestCommandMovesFilesToAnotherFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "app")); err == nil {
 		t.Fatal("something was left behind")
 	}
-	if SandboxAvailable() != SandboxNone {
+	if sandboxAvailableForTest() != SandboxNone {
 		if run("echo x > '"+third+"/x'", target) == nil {
 			t.Fatal("a folder the card did not name was written")
 		}
@@ -169,7 +196,7 @@ func TestAFailedCommandSaysTheNetworkWasClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if SandboxAvailable() == SandboxNone {
+	if sandboxHere("") == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	for args, want := range map[string]bool{`{"command":"exit 1"}`: true, `{"command":"exit 1","network":true}`: false, `{"command":"exit 0"}`: false} {

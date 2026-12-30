@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -296,12 +297,27 @@ func TestHeadlessPendingDraft(t *testing.T) {
 		})
 		root := t.TempDir()
 		studied(t, root)
-		if out := runProgram(t, root, model, nil, "run", "--trusted", "make a file"); out.code != 4 {
-			t.Fatalf("drafting: %+v", out)
-		}
 		m := testModel()
 		real, _ := filepath.EvalSymlinks(root)
 		m.stateDir, _ = sessionDir(real)
+		if starts == "delegate_task" { // only a team hands over
+			team, _ := json.Marshal(providerProfile{BaseURL: model, Model: "local", CoderModel: "coder"})
+			if err := writeState(filepath.Join(m.settingsDir(), "provider.json"), team, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := runProgram(t, root, model, nil, "run", "--trusted", "make a file")
+		if q := m.chooseQuestionWaiting(); out.code != 4 || q == nil || len(q.Options) != 3 || !strings.HasPrefix(q.Options[0], "Full plan") {
+			t.Fatalf("%s: the question which plan is not waiting: %+v", starts, out)
+		}
+		// The owner picks the plan in the window; the run goes on from it.
+		if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(m.beginPath(chooseQuestionFile))
+		if out := runProgram(t, root, model, nil, "-c", "run", "--trusted", "continue"); out.code != 4 {
+			t.Fatalf("%s: drafting after the owner chose: %+v", starts, out)
+		}
 		if by := m.beginText("kind.by"); by != "owner" {
 			t.Fatalf("the owner's words of this turn were not found: %q", by)
 		}
@@ -582,6 +598,14 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 			real, _ := filepath.EvalSymlinks(root)
 			m.root = real
 			m.stateDir, _ = sessionDir(real)
+			if out.code == 4 && m.chooseQuestionWaiting() != nil {
+				// The question which plan waits for the owner: their pick goes on to the plan.
+				if err := writeState(m.beginPath(chosenFile), []byte(fullPlanKind), false); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(m.beginPath(chooseQuestionFile))
+				out = runProgram(t, root, model, nil, append([]string{"-c"}, args...)...)
+			}
 			_, study := m.waitingBegin()
 			drafts, _ := filepath.Glob(filepath.Join(m.stateDir, "session-*.draft.md"))
 			if out.code != 4 || study != (tc.waits == "study") || refused != study || (len(drafts) == 1) != (tc.waits == "plan") {
@@ -594,5 +618,94 @@ func TestAnUnwatchedRunStudiesWhatIsNotSmall(t *testing.T) {
 				t.Fatal("the facts are not on record")
 			}
 		})
+	}
+}
+
+// In a run without a screen, a study for what comes next is not taken for a yes
+// to the open plan's work; asked for, that work runs to its end, and the study
+// then waits as the work at hand.
+func TestHeadlessBesideAnOpenPlan(t *testing.T) {
+	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: —\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: —\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	m, root := projectWithPlan(t, plan)
+	if err := errors.Join(writeState(m.beginPath("judged.json"), []byte("{}"), false), writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false)); err != nil {
+		t.Fatal(err)
+	}
+	model := localModel(t, func(n int, body string) []frame {
+		switch {
+		case n == 1:
+			return callsTool("s", "start_work", frame{})
+		case n == 2:
+			return callsTool("s2", "start_work", frame{"open_plan": true})
+		case n == 3:
+			return callsTool("w", "write_file", frame{"path": "a.txt", "content": "made"})
+		case n == 5:
+			return triesFile()
+		}
+		return saysText("Done.")
+	})
+	out := runProgram(t, root, model, nil, "run", "--trusted", "yes")
+	if _, err := os.Stat(filepath.Join(root, "a.txt")); out.code != 4 || err == nil || !strings.Contains(out.stderr, "waits for your approval") {
+		t.Fatalf("a yes to the study: %+v", out)
+	}
+	if out = runProgram(t, root, model, nil, "-c", "run", "--trusted", "go on with the open plan"); out.code != 4 || !strings.Contains(out.stderr, "1/1 proven") || !strings.Contains(out.stderr, "A card still waits") {
+		t.Fatalf("the open plan's work: %+v", out)
+	}
+	if _, _, _, open := m.openPlan(); open {
+		t.Fatal("the proven plan did not close")
+	}
+	if card, waits := m.waitingBegin(); !waits || card.Kind != "study" {
+		t.Fatalf("the study was lost as the plan closed: %v %+v", waits, card.Kind)
+	}
+	// A question that waits does not swallow the answer to another one.
+	data, _ := json.Marshal(chooseQuestion{Question: "Which plan?", Options: []string{planLabel(fixPlanKind)}})
+	if err := writeState(m.beginPath(chooseQuestionFile), data, false); err != nil {
+		t.Fatal(err)
+	}
+	if out = runProgram(t, root, model, nil, "run", "what does a.txt hold?"); out.code != 4 || !strings.Contains(out.stdout, "Done.") {
+		t.Fatalf("the answer was swallowed: %+v", out)
+	}
+}
+
+// Without a screen the owner's own words set aside what waits.
+func TestHeadlessSetsAsideOnTheOwnersWords(t *testing.T) {
+	m, root := projectWithPlan(t, "")
+	if err := writeState(m.beginPath("study.draft.md"), []byte(sampleStudy), false); err != nil {
+		t.Fatal(err)
+	}
+	model := localModel(t, func(n int, body string) []frame {
+		if n == 1 {
+			return callsTool("a", "set_aside", frame{"what": "cancel", "why": "Not wanted.", "owner_said": "forget that study"})
+		}
+		return saysText("Done.")
+	})
+	if out := runProgram(t, root, model, nil, "run", "forget that study"); out.code != 0 || m.beginText("study.draft.md") != "" {
+		t.Fatalf("it still waits: %+v", out)
+	}
+}
+
+// Without a screen a changed design is followed by its plan in the same run;
+// the run stops only at the card.
+func TestHeadlessPlanFollowsTheDesign(t *testing.T) {
+	const plan = "# One file\n\n## Requirements\n\n- **R1** The file is there\n  - **C1** WHEN the work ends THEN a.txt exists because: you asked for it proof: 1\n\n## Design\n\nOne plain file.\n- Approved data: \u2014\n\n### Not in this plan\n- Not observed: there is nothing to measure.\n\n## Tasks\n\n- [ ] **1** Make a file\n  serves: R1\n  needs: \u2014\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	m, root := projectWithPlan(t, plan)
+	if err := writeState(m.beginPath("redesigned"), []byte(m.readSpec().ID), false); err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	model := localModel(t, func(n int, body string) []frame {
+		switch {
+		case n == 1: // the work is started, though the design changed
+			return callsTool("s", "start_work", frame{"open_plan": true})
+		case !strings.Contains(body, "Plan saved with"):
+			asked = strings.Contains(body, "The owner approved a corrected design")
+			return callsTool("p", "propose_plan", frame{"plan": strings.Replace(plan, "scope: one file", "scope: one file, with a line", 1), "why": "the design changed", "unknown": []string{}, "can_undo": true, "undo": "git"})
+		case strings.Contains(body, "Plan saved with"):
+			return saysText("The plan follows the design now.")
+		}
+		return saysText("Done.")
+	})
+	out := runProgram(t, root, model, nil, "run", "--trusted", "go on with the open plan")
+	if _, waits := m.waitingPlan(); !asked || !waits || out.code != 4 || !strings.Contains(out.stderr, "waits for your approval") {
+		t.Fatalf("asked %t, a card waits %t: %+v", asked, waits, out)
 	}
 }

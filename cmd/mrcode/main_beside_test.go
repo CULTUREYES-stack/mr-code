@@ -167,8 +167,8 @@ func TestAnOpenCardHoldsNobodyElse(t *testing.T) {
 	var once sync.Once
 	written := make(chan struct{})
 	alone, cards := false, 0
-	_, root := togetherStory(t, func(action string) bool {
-		if action == scopeAction {
+	togetherStory(t, func(action string) bool {
+		if action == "run command" && cards == 0 {
 			cards++
 			select {
 			case <-written:
@@ -192,7 +192,7 @@ func TestAnOpenCardHoldsNobodyElse(t *testing.T) {
 			return writes(n, said)
 		}
 		if n == 1 {
-			return asks("write_file", `{"path":"extra.txt","content":"needed\n"}`)
+			return asks("run_command", `{"command":"git --version"}`)
 		}
 		return writes(n-1, said)
 	})
@@ -201,9 +201,6 @@ func TestAnOpenCardHoldsNobodyElse(t *testing.T) {
 	}
 	if alone {
 		t.Error("the other Coder waited for the owner's answer")
-	}
-	if _, err := os.Stat(filepath.Join(root, "extra.txt")); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -218,7 +215,7 @@ func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 	began := time.Now()
 	started := make(chan struct{})
 	known, seen := false, make(chan struct{})
-	var once sync.Once
+	var once, check sync.Once
 	m, _ := togetherStory(t, func(string) bool { return true }, func(n int, said string) provider.Event {
 		switch n {
 		case 1:
@@ -233,7 +230,11 @@ func TestMainsEndlessCommandHoldsNothing(t *testing.T) {
 			// The task changed: what Main started before is still known.
 			once.Do(func() { known = strings.Contains(said, "lane-Command"); close(seen) })
 		}
-		return provider.Event{TextDelta: "They are being built."}
+		reply := provider.Event{TextDelta: "They are being built."}
+		if strings.Contains(said, "READY: written.") {
+			check.Do(func() { reply = asks("check_task", `{"task_id":"1"}`) })
+		}
+		return reply
 	}, func(n int, said string) provider.Event {
 		waitTold(t, started)
 		if strings.Contains(said, "Write done in b.txt.") {
@@ -391,5 +392,36 @@ func TestAFileInWorkIsClosedToOtherCommands(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(m.project.Root, "a.txt")); err != nil || string(got) != "corrected\n" {
 		t.Errorf("%q, %v", got, err)
+	}
+}
+
+// The file a task needs beyond its list: Main names it, the owner says yes on
+// one card, and the Coder writes it.
+func TestMainOpensAFileToTheCodersTask(t *testing.T) {
+	cards := 0
+	_, root := togetherStory(t, func(action string) bool {
+		if action == scopeAction {
+			cards++
+		}
+		return true
+	}, func(n int, said string) provider.Event {
+		if n == 1 {
+			return asks("delegate_task", `{"task_id":"1","instructions":"Write corrected in a.txt, and its note in extra.txt.","files":"extra.txt"}`)
+		}
+		if n == 2 {
+			return asks("delegate_task", `{"task_id":"2","instructions":"Write done in b.txt."}`)
+		}
+		return provider.Event{TextDelta: "Both are handed over."}
+	}, func(n int, said string) provider.Event {
+		if strings.Contains(said, "Write done in b.txt.") {
+			return writes(n, said)
+		}
+		if n == 1 {
+			return asks("write_file", `{"path":"extra.txt","content":"needed\n"}`)
+		}
+		return writes(n-1, said)
+	})
+	if data, err := os.ReadFile(filepath.Join(root, "extra.txt")); err != nil || string(data) != "needed\n" || cards != 1 {
+		t.Errorf("%d cards, %q %v", cards, data, err)
 	}
 }

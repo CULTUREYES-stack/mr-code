@@ -147,6 +147,45 @@ func TestAPlanThatCallsPublicWordsPrivateIsCorrected(t *testing.T) {
 	}
 }
 
+// A plan may write what ships with its full path. What is looked at is the
+// copy, never the project itself, and the look is not skipped for it.
+func TestAFullPathShipsLikeItsOwn(t *testing.T) {
+	ownGoCache(t)
+	m, root := workerModel(t, "")
+	m.sessionPath = filepath.Join(m.stateDir, "s.json")
+	for rel, text := range map[string]string{
+		".gitignore":    "dist/\n",
+		"src/secret.ts": "export const key = \"ledger-key-made-up-7f91\";\n",
+		"src/entry.ts":  "export const hi = \"hello\";\n",
+		"release.go":    strings.Replace(packs, "GUARD", "false", 1),
+	} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dist := filepath.ToSlash(filepath.Join(root, "dist"))
+	plan := strings.NewReplacer("`dist`", "`"+dist+"`", "dist/app.js", dist+"/app.js").Replace(shippingPlan("src/secret.ts"))
+	if err := m.approveSpec([]byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	report, err := m.finalProof(context.Background(), m.readSpec())
+	if err != nil || !strings.Contains(report, "nothing stops src/secret.ts from shipping") {
+		t.Fatalf("the look was skipped: %q %v", report, err)
+	}
+	if !strings.Contains(report, "Only the owner takes one off") {
+		t.Errorf("the list could be shortened instead: %q", report)
+	}
+	// What could not be told reaches Main at the end.
+	m.shipsUnknown(m.readSpec().ID, "Not known here whether it could ship: a new private file.")
+	if note := m.closing(context.Background(), m.readSpec()); !strings.Contains(note, "a new private file") {
+		t.Errorf("Main is not told: %q", note)
+	}
+}
+
 // A plan that hands something over says what never goes with it, in paths that
 // are there, and names a command that only builds.
 func TestAPlanSaysWhatNeverShips(t *testing.T) {

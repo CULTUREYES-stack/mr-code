@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -601,6 +602,36 @@ func TestAdvisorsReadThePlanBeforeTheOwner(t *testing.T) {
 	}
 }
 
+// A reading cut off before its end is no reading: Main hears that nobody has
+// spoken, and the plan goes to them again.
+func TestAStoppedReadingIsNotAnAnswer(t *testing.T) {
+	m, _ := workerModel(t, workerBlueprint)
+	if err := m.closePlan("test"); err != nil {
+		t.Fatal(err)
+	}
+	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+	m.setProjectKind("data", "owner", "")
+	chose(t, m, fullPlanKind)
+	asked := 0
+	ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(ctx context.Context, what, body string) agent.Reading {
+		if asked++; asked == 1 {
+			m.stopLanes()
+			<-ctx.Done()
+			return agent.Reading{}
+		}
+		return agent.Reading{Said: "task 1 cannot be seen by the owner", Read: 1}
+	})
+	args, _ := json.Marshal(map[string]string{"plan": sampleDraft, "straight": "a small change"})
+	cut, err := readBeside(t, m, m.proposePlanTool(func(int) {}), ctx, args)
+	if err != nil || !strings.Contains(cut.Content, "stopped before its end") || strings.Contains(cut.Content, "From your advisors") {
+		t.Fatalf("a cut-off reading was told as one: %+v %v", cut, err)
+	}
+	again, err := readBeside(t, m, m.proposePlanTool(func(int) {}), ctx, args)
+	if err != nil || asked != 2 || !strings.Contains(again.Content, "cannot be seen by the owner") {
+		t.Fatalf("not read again: asked=%d %+v %v", asked, again, err)
+	}
+}
+
 func TestManualAndModelUseSameProofRules(t *testing.T) {
 	// A tip shown once would come between the result and the end, and whether
 	// it was shown depends on which tests ran first.
@@ -650,6 +681,42 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 					t.Fatalf("unexpected proof: %s, %v", board.Summary(), err)
 				}
 			})
+		}
+	}
+}
+
+// A task's check among other commands is the task's proof all the same: no
+// question for it, its own receipt, and what else broke is not held against it.
+func TestACheckAmongOtherCommandsCounts(t *testing.T) {
+	const check = "git grep --no-index -q greeting a.txt"
+	for _, other := range []string{"echo other", "exit 3"} {
+		m, _ := workerModel(t, "- [ ] **1** Greet\n  touches a.txt\n  scope: the greeting\n  check: "+check)
+		m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
+			if strings.Contains(detail, check) {
+				t.Error("the check was asked about again")
+			}
+			return true, nil
+		}
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string][]string{"commands": {other, check}})
+		p := &scriptProvider{responses: [][]provider.Event{
+			{{ToolCalls: []provider.ToolCall{{ID: "work", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"greeting"}`)}}}},
+			{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: args}}}},
+			{{TextDelta: "The greeting is in a.txt."}},
+		}}
+		work := &agent.Agent{Provider: p, Tools: registry}
+		m.drivePlan(work, m.readSpec())
+		if _, err := work.RunTurn(context.Background(), nil, "prove the check"); err != nil {
+			t.Fatal(err)
+		}
+		runs, err := m.taskReceipts(m.readSpec().ID, "1")
+		if err != nil || !slices.ContainsFunc(runs, func(run provider.Execution) bool {
+			return run.By == "" && run.Status == "passed" && run.Command == check && run.ProofVersion == currentProofVersion
+		}) {
+			t.Errorf("%s: no receipt of the check: %+v, %v", other, runs, err)
 		}
 	}
 }
@@ -745,14 +812,14 @@ func TestMrCodeRunsTheCheckWhenTheModelSaysDone(t *testing.T) {
 	}
 	board, _ := m.evaluateSpec(context.Background(), m.readSpec())
 	// Two runs on different files (before and after b.txt), none on the same
-	// files twice, then the final proof.
+	// files twice, the final proof's included.
 	checks := 0
 	for _, line := range said {
 		if strings.HasPrefix(line, "Checking task 1") {
 			checks++
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || board.Pending || board.Proven != 1 || checks != 3 {
+	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil || board.Pending || board.Proven != 1 || checks != 2 {
 		t.Fatalf("checks=%d board=%s said=%q", checks, board.Summary(), said)
 	}
 }
@@ -849,6 +916,9 @@ func TestFinalProofPausesOnlyWhenNothingMoved(t *testing.T) {
 	if _, err := m.finalProof(ctx, s); err != nil {
 		t.Fatalf("a first failing final proof opens a new round: %v", err)
 	}
+	if told, err := m.finalProof(ctx, s); err != nil || !strings.Contains(told, "nothing was changed") {
+		t.Fatalf("Main is told first: %q %v", told, err)
+	}
 	if _, err := m.finalProof(ctx, s); !errors.Is(err, errNoProgress) {
 		t.Fatalf("the same failure on the same files must pause: %v", err)
 	}
@@ -857,7 +927,7 @@ func TestFinalProofPausesOnlyWhenNothingMoved(t *testing.T) {
 		t.Fatalf("after a change the final proof gets another round: %v", err)
 	}
 	state, _ := m.readPass(s.ID)
-	if state.Round != 3 {
+	if state.Round != 4 {
 		t.Fatalf("round = %d", state.Round)
 	}
 }
@@ -888,6 +958,7 @@ func TestTheCoderRunsThePlansCheckWithoutAskingAgain(t *testing.T) {
 		{call("w", "write_file", `{"path":"b.txt","content":"b"}`)},
 		{call("c", "run_command", `{"command":"git hash-object b.txt"}`)},
 		{{TextDelta: "READY: b.txt exists and the check passed."}},
+		{call("k", "check_task", `{"task_id":"1"}`)},
 		{{TextDelta: "Task 1 is done."}},
 	}}
 	work := agent.Agent{Provider: p, Model: "main", Tools: registry}
@@ -1142,13 +1213,23 @@ func TestALiveTestThatBuildsNeedsItsWork(t *testing.T) {
 		m, _ := workerModel(t, "- [ ] **1** Live test\n  touches: a.txt, made.txt\n  as a user: open it and look\n  check: git hash-object a.txt")
 		ctx, plan := context.Background(), m.readSpec()
 		m.rememberFilesAtStart(ctx, plan, plan.Tasks[0])
-		if err := m.reopenForBreak(plan, nil, "made.txt is missing", m.project.Workspace(ctx)); err != nil {
+		if err := m.reopenForBreak(plan, nil, "made.txt is missing"+strings.Repeat("\nand more was found", 60), m.project.Workspace(ctx)); err != nil {
 			t.Fatal(err)
 		}
 		// No check failed, so the record says none did, and the task still
 		// needs its work.
 		if last, ran, _ := m.lastCheck(plan.ID, "1"); !ran || last.Status != reopenedStatus {
 			t.Fatalf("recorded as %+v", last)
+		}
+		// What was found reaches the one who repairs it: Main's note and a
+		// Coder's brief, whole.
+		if board, err := m.evaluateSpec(ctx, plan); err != nil || !strings.Contains(m.taskBrief(plan, board, plan.Tasks[0]), "What was found:\nmade.txt is missing") {
+			t.Errorf("a Coder is not told: %v", err)
+		}
+		work := &agent.Agent{}
+		m.drivePlan(work, plan)
+		if note, open, err := work.Progress(ctx, nil); err != nil || !open || !strings.Contains(note, "What was found:\nmade.txt is missing") {
+			t.Errorf("Main is not told: %v\n%s", err, note)
 		}
 		_, out, err := m.checkTask(ctx, plan, plan.Tasks[0], "mrcode")
 		if board, _ := m.evaluateSpec(ctx, plan); err != nil || board.Built != 0 || !strings.Contains(out, "made.txt") {
@@ -1223,6 +1304,76 @@ func TestMainStaysFreeWhileTheAdvisorsRead(t *testing.T) {
 	}
 }
 
+// One who does not answer holds nobody: Main ends the reading and goes on with
+// what the others said. The owner's stop leaves the piece to be read again.
+func TestMainGoesOnWithoutAnAdvisorWhoIsSilent(t *testing.T) {
+	for name, c := range map[string]struct {
+		read    int
+		said    string
+		byMain  bool
+		content string
+		waits   bool
+	}{
+		"one of two answered": {1, "one thing is missing", true, "one thing is missing", false},
+		"nobody answered":     {0, "slow could not answer", true, "no advisor could read", false},
+		"the owner's stop":    {0, "slow could not answer", false, "stopped before its end", true},
+	} {
+		m, _ := workerModel(t, "")
+		m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
+		ctx := context.WithValue(context.Background(), wholeReviewKey{}, func(ctx context.Context, _, _ string) agent.Reading {
+			<-ctx.Done()
+			return agent.Reading{Said: c.said, Read: c.read, Unread: []string{"slow (context canceled)"}}
+		})
+		m.advisorsFirst(ctx, "study", "x", "", "")
+		l := m.lanesActive()[0]
+		got := ""
+		if c.byMain {
+			result, err := m.stopLaneTool().Call(ctx, json.RawMessage(`{"lane":"`+l.id+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = result.Content
+		} else {
+			l.claim()
+			l.stop()
+			l.ends(time.Second)
+			result, _ := l.finish()
+			got = result.Content
+		}
+		m.lanes.drop(l.id)
+		if !strings.Contains(got, c.content) || strings.Contains(got, "not proven") {
+			t.Errorf("%s: %q", name, got)
+		}
+		if unread := m.beginText("unread.study"); (unread != "") != c.byMain {
+			t.Errorf("%s: the card names %q", name, unread)
+		}
+		if _, waits := m.advisorsFirst(ctx, "study", "x", "", ""); waits != c.waits {
+			t.Errorf("%s: it waits %v", name, waits)
+		}
+		m.endLanes()
+	}
+}
+
+// Their own answers before the design are kept too when Main ends the wait.
+func TestWhatTheyAnsweredIsKeptWhenMainEndsTheWait(t *testing.T) {
+	for _, byMain := range []bool{true, false} {
+		m, _ := workerModel(t, "")
+		if err := m.keepJudged(changeSize{Uses: []string{"b.go"}}); err != nil {
+			t.Fatal(err)
+		}
+		l := &bgLane{}
+		l.byMain.Store(byMain)
+		ctx, stop := context.WithCancel(context.WithValue(context.Background(), laneKey{}, l))
+		ctx = context.WithValue(ctx, wholeReviewKey{}, func(context.Context, string, string) agent.Reading {
+			stop()
+			return agent.Reading{Read: 1, Said: "ada: I would lock it."}
+		})
+		if said := m.ownViews(ctx); strings.Contains(said, "I would lock it") != byMain {
+			t.Errorf("ended by Main %t: %q", byMain, said)
+		}
+	}
+}
+
 // Main leads the advisors' talk: his answer goes back to them with what was
 // said, and after the third round it is closed, whatever he sends.
 func TestMainClosesTheAdvisorsTalk(t *testing.T) {
@@ -1261,7 +1412,7 @@ func TestMainClosesTheAdvisorsTalk(t *testing.T) {
 		t.Fatalf("Main could not close it after one round: asked %d", asked)
 	}
 	m.markAdvised("design")
-	if err := m.setAside(); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
+	if err := m.setAside(""); err != nil || m.advised("study") || m.advised("design") || len(m.rounds("study")) != 0 {
 		t.Fatalf("what comes after a cancelled piece would go out unread: %v", err)
 	}
 }
@@ -1292,5 +1443,116 @@ func TestALockLetGoIsFreeWhileCommandsStart(t *testing.T) {
 			t.Fatalf("lock %d was still held: %v", i, err)
 		}
 		tools.UnlockFile(file)
+	}
+}
+
+// The final proof runs a command that several tasks share once, and every one
+// of them has its receipt.
+func TestTheFinalProofRunsASharedCheckOnce(t *testing.T) {
+	m, _ := workerModel(t, "- [ ] **1** first\n  touches: a.txt\n  scope: x\n  check: git hash-object a.txt\n- [ ] **2** second\n  touches: a.txt\n  scope: y\n  check: git hash-object a.txt\n- [ ] **3** third\n  touches: a.txt\n  scope: z\n  check: git grep --no-index -q . a.txt\n")
+	m.project.ApproveCommand = approveAll
+	var steps []string
+	m.passing = func(text string) { steps = append(steps, text) }
+	if out, err := m.finalProof(t.Context(), m.readSpec()); err != nil || !strings.Contains(out, "Final proof passed.") {
+		t.Fatal(out, err)
+	}
+	if n := strings.Count(strings.Join(steps, "\n"), "Checking task"); n != 2 {
+		t.Errorf("ran %d checks, want 2:\n%s", n, strings.Join(steps, "\n"))
+	}
+	if run, ran, err := m.lastCheck(m.readSpec().ID, "2"); err != nil || !ran || run.Status != "passed" || run.By != "final" {
+		t.Errorf("task 2 has no receipt: %+v %v", run, err)
+	}
+}
+
+// A file that changes while the report is written, from outside, makes the
+// final proof run again. Main is not held between two steps that wait for
+// each other.
+func TestAChangeDuringTheReportRunsTheFinalProofAgain(t *testing.T) {
+	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "git hash-object a.txt", holdsCorrected))
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(name, args string) (provider.Stream, error) {
+		return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "c", Name: name, Arguments: json.RawMessage(args)}}}}}, nil
+	}
+	step, told := 0, ""
+	work := agent.Agent{Model: "worker", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		switch step++; step {
+		case 1:
+			return call("write_file", `{"path":"a.txt","content":"corrected\n"}`)
+		case 2:
+			return sayStep("Task 1 is done.")
+		case 3: // the report is asked for now
+			putFile(t, root, "from-outside.txt", "new")
+			return call("run_command", `{"command":"git status"}`)
+		}
+		told = requestText(r)
+		return sayStep("a.txt is corrected.")
+	})}
+	j, err := m.loadJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.drivePlan(&work, j.Spec)
+	turn, err := m.runOrchestra(context.Background(), &work, nil, "finish the job", nil)
+	summary, _ := m.finishPlan(context.Background(), j, &turn, &err)
+	if err != nil || !strings.Contains(summary, "1/1 proven · closed") || strings.Contains(told, "Take this step again") {
+		t.Fatalf("the work stopped between two steps: %q %v\n%s", summary, err, tail(told, 1500))
+	}
+}
+
+// The current task is told whole once; after that only what is new.
+func TestTheCurrentTaskIsToldWholeOnce(t *testing.T) {
+	m, root := workerModel(t, strings.ReplaceAll(strings.SplitN(workerBlueprint, "- [ ] **2**", 2)[0], "git hash-object a.txt", holdsCorrected))
+	m.project.ApproveCommand = approveAll
+	registry, err := agent.NewToolRegistry(m.project.Tools()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, last := 0, ""
+	work := agent.Agent{Model: "worker", Tools: registry, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		last = requestText(r)
+		if step++; step > 4 {
+			return nil, errors.New("enough")
+		}
+		if !strings.Contains(last, "Exact check:") {
+			t.Errorf("step %d does not hold the task", step)
+		}
+		if n := strings.Count(last, "Recorded proof:"); n > max(1, step-1) {
+			t.Errorf("step %d holds %d reports", step, n)
+		}
+		if step == 1 { // an empty reply: the next note takes this one's place
+			return &scriptStream{}, nil
+		}
+		putFile(t, root, "a.txt", fmt.Sprintf("wrong %d\n", step))
+		return sayStep("Task 1 is done.")
+	})}
+	m.drivePlan(&work, m.readSpec())
+	_, _ = m.runOrchestra(t.Context(), &work, nil, "finish the job", nil)
+	if n := strings.Count(last, "Exact check:"); step < 3 || n != 1 || !strings.Contains(last, "Current task 1, as told before.") {
+		t.Fatalf("after %d steps the task was told whole %d times:\n%s", step, n, tail(last, 3000))
+	}
+}
+
+// The short form stands only while the whole one is in the request.
+func TestATrimmedTaskIsToldWholeAgain(t *testing.T) {
+	m, _ := workerModel(t, oneNote)
+	work := agent.Agent{Model: "worker"}
+	work.Tools, _ = agent.NewToolRegistry()
+	m.drivePlan(&work, m.readSpec())
+	report, _, err := work.Progress(t.Context(), nil)
+	if err != nil || !strings.Contains(report, "Exact check:") {
+		t.Fatal(report, err)
+	}
+	told := []provider.Message{{Note: true, Content: agent.NotePrefix + strings.TrimSpace(report)}, {Role: "assistant", Content: "Yes."}}
+	if short := work.Shorter(report, told); strings.Contains(short, "Exact check:") || !strings.Contains(short, "as told before") {
+		t.Errorf("told again: %s", short)
+	}
+	for _, gone := range [][]provider.Message{nil, told[1:], told[:1]} {
+		if whole := work.Shorter(report, gone); whole != report {
+			t.Errorf("the task is lost: %s", whole)
+		}
 	}
 }

@@ -22,3 +22,6 @@ func ownSession(cmd *exec.Cmd) {
 	}
 	cmd.SysProcAttr.Setsid = true
 }
+
+// stayInPlace: the sandbox of this system keeps folders in place itself.
+func stayInPlace(*exec.Cmd) (release func()) { return func() {} }

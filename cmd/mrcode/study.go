@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,10 +18,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// Every study takes the same seven steps, whatever the project. How deep it
-// goes is not the model's choice: what it must find out follows from the kind
-// of project and from the facts of the change, the same with or without the
-// owner at the screen.
+// Every study takes the same seven steps. What it must find out follows from
+// the kind of project and the facts of the change, never from the model's
+// choice.
 
 const (
 	lookedInto = "How it was looked into"
@@ -234,15 +235,17 @@ func studyFault(text string, needs []studyNeed, ran []ranCommand) error {
 			faults = append(faults, "nothing was tried for: "+strings.Join(untried, "; ")+". Reproduce or measure it, with try_in_copy or a command, and name the `command`; or begin it with None and why it cannot be tried")
 		}
 	}
-	if len(faults) > 0 {
-		return errors.New(strings.Join(faults, ". And "))
+	if len(faults) == 0 {
+		return nil
 	}
-	return nil
+	err := errors.New(strings.Join(faults, ". And "))
+	if len(missing) == 0 {
+		return noted{err}
+	}
+	return err
 }
 
-func (m *model) judgedPath() string { return m.beginPath("judged.json") }
-
-// judgedChange is the last judgement the study rests on.
+// judgedChange is the last judgement of the work at hand.
 func (m *model) judgedChange() (judged changeSize, found bool) {
 	err := json.Unmarshal([]byte(m.beginText("judged.json")), &judged)
 	return judged, err == nil
@@ -364,16 +367,70 @@ func (m *model) sizeText(judged changeSize) string {
 	return text
 }
 
+// planSize is what was judged for the plan that waits, apart from what is
+// judged for anything else meanwhile.
+const planSize = "plan.size"
+
+// judgedFor names the chat whose drafted plan these facts are of. With no plan
+// open each chat has its own draft, and the facts are kept once.
+const judgedFor = "judged.for"
+
+// planFrom is what a waiting plan was made from: the place of its study, then
+// what was judged. What is studied or judged after it is not its own.
+const planFrom = "plan.from"
+
+const noStudy = "none"
+
+// notePlanFrom keeps it as the plan is sent. The open plan's own correction
+// takes nothing from something new.
+func (m *model) notePlanFrom() error {
+	place := noStudy
+	if _, _, _, open := m.openPlan(); !open || !m.working && m.ownStart() {
+		place = cmp.Or(m.beginText(studyPlace), noStudy)
+	}
+	return writeState(m.beginPath(planFrom), []byte(place+"\n"+m.beginText("judged.json")), false)
+}
+
+// planMadeFrom reads it. A plan an earlier version left waiting has none: it is of
+// what stands now.
+func (m *model) planMadeFrom() (place, judged string) {
+	if !fileReadable(m.beginPath(planFrom)) {
+		return m.beginText(studyPlace), m.beginText("judged.json")
+	}
+	place, judged, _ = strings.Cut(m.beginText(planFrom), "\n")
+	return strings.TrimPrefix(place, noStudy), judged
+}
+
+// factsGone is whether what was judged for this chat's first plan is no longer
+// there: another chat drafted one since, or dropped it.
+func (m *model) factsGone() bool {
+	if _, _, _, open := m.openPlan(); open {
+		return false
+	}
+	of := m.beginText(judgedFor)
+	return of != "" && of != filepath.Base(m.sessionPath) || of == "" && m.planSizeText() == ""
+}
+
+func (m *model) planSizeText() string {
+	return cmp.Or(m.beginText(planSize), m.beginText("size"))
+}
+
+// ownPlanSize gives a plan an earlier version left waiting its own copy.
+func (m *model) ownPlanSize() error {
+	size := m.beginText("size")
+	if size == "" || m.beginText(planSize) != "" || !fileReadable(m.draftPath()) {
+		return nil
+	}
+	return writeState(m.beginPath(planSize), []byte(size), false)
+}
+
 // keepJudged saves it for the study and its card.
 func (m *model) keepJudged(judged changeSize) error {
 	data, err := json.Marshal(judged)
 	if err != nil {
 		return err
 	}
-	if err := writeState(m.judgedPath(), data, false); err != nil {
-		return err
-	}
-	return writeState(m.sizePath(), []byte(m.sizeText(judged)), false)
+	return errors.Join(m.ownPlanSize(), writeState(m.beginPath("judged.json"), data, false), writeState(m.beginPath("size"), []byte(m.sizeText(judged)), false))
 }
 
 // studyMethod fits how the study is made to what Main has shown and takes.
@@ -396,7 +453,7 @@ func (m *model) tryInCopyTool() agent.Tool {
 	return agent.ToolFunc{
 		ToolSpec: provider.ToolSpec{
 			Name:        tryInCopy,
-			Description: "Run a command in a copy that is thrown away: how it is today, a fault, a measure.",
+			Description: "Run a command in a copy that is thrown away: how it is today, a fault, a measure.\n- A fault it shows goes into the findings, and ends in the work or before the owner. Changing the trial does not mend it.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"seconds":{"type":"integer","description":"The longest it may take"},"network":{"type":"boolean"}},"required":["command","seconds"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
@@ -411,6 +468,10 @@ func (m *model) tryInCopyTool() agent.Tool {
 			}
 			if m.launch || m.project == nil {
 				return refuse("No project is open to copy.")
+			}
+			if m.headless && m.project.SandboxImage == "" && tools.HeldHere() == tools.SandboxNone {
+				// Only a sandbox keeps a command in its copy, and nobody is here to see.
+				return refuse("Not run: this computer has no sandbox to keep a trial in its copy, and nobody is watching. Read the files instead. The owner can install bubblewrap (Linux) or name a container with --sandbox-image.")
 			}
 			before, err := m.project.FileSums(ctx)
 			if err != nil {

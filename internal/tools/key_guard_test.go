@@ -118,6 +118,15 @@ func TestAKeyGoesNowhereButTheEnvironment(t *testing.T) {
 		t.Errorf("an ordinary commit: %q", got)
 	}
 
+	// A commit made inside a script is not seen before it runs: it is told after.
+	script := "echo \"k='sk_live_" + "Scr1ptKey0Scr1ptKey1'\" | sed s/x9x// > conf.txt\ngit add conf.txt\ngit -c user.name=T -c user.email=t@t.test commit -qm conf\n"
+	if err := os.WriteFile(filepath.Join(p.Root, "save.sh"), []byte(strings.Replace(script, "sk_live_", "sk_x9xlive_", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := use(t, p, "run_command", map[string]any{"command": "sh save.sh"}); !strings.Contains(got, "conf.txt") || !strings.Contains(got, "the key can be in it") {
+		t.Errorf("a script committed a key and nothing was said: %q", got)
+	}
+
 	// Another session knows .env's keys without being told: a name built
 	// while the command runs prints only names.
 	fresh, err := NewProject(p.Root, p.ApproveCommand)
@@ -139,6 +148,27 @@ func TestANewEnvironmentFileIsNotCommitted(t *testing.T) {
 	}
 	if got := use(t, p, "git", map[string]any{"action": "commit", "args": []string{"-m", "x"}}); !strings.Contains(got, "Not committed") {
 		t.Errorf("committed: %q", got)
+	}
+	// One that is not staged stops a commit that takes it in, and no other.
+	if out, err := exec.Command("git", "-C", p.Root, "rm", "-q", "--cached", ".env.local").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	if err := os.WriteFile(filepath.Join(p.Root, "new.txt"), []byte("new\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for command, refused := range map[string]bool{"git add new.txt; git commit -m x": false, "git add . && git commit -m x": true, "git add new.txt .env.local && git commit -m x": true} {
+		if got := p.commitRefusal(command); (got != "") != refused {
+			t.Errorf("%s: %q", command, got)
+		}
+	}
+	// What .gitignore leaves out is taken in by force alone.
+	if err := os.WriteFile(filepath.Join(p.Root, ".gitignore"), []byte(".env.local\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for command, refused := range map[string]bool{"git add . && git commit -m x": false, "git add -f .env.local && git commit -m x": true, "git add -Af; git commit -m x": true, "git add --force new.txt && git commit -m x": false} {
+		if got := p.commitRefusal(command); (got != "") != refused {
+			t.Errorf("%s: %q", command, got)
+		}
 	}
 }
 
@@ -202,7 +232,9 @@ func TestNoModelIsSentAKey(t *testing.T) {
 	if messages[0].Content != "use "+fakeKey || r.sent[0].Messages[1].Content != "yes" {
 		t.Error("the gate changed more than what is sent")
 	}
-	if gate.(interface{ Room(string, int) int }).Room("m", 7) != 7 {
+	if who, room := gate.(interface {
+		Room(string, int) (string, int)
+	}).Room("m", 7); who != "m" || room != 7 {
 		t.Error("the room of a provider without backups changed")
 	}
 }
@@ -261,6 +293,15 @@ func TestACommitTakesInWhatItNames(t *testing.T) {
 			t.Errorf("%s: all=%t named=%q", command, all, got)
 		}
 	}
+	for command, want := range map[string]string{
+		"git add new.txt; git commit -m one": "new.txt", "git -c a.b=c add -- 'b c.js' src && git commit -m x": "b c.js,src", "git add a && git add b": "a,b",
+		"git add .": "all", "git add -A": "all", "git add ./": "all", "git add *.js": "all", "git add $f": "all", "cd app && git add a": "all", "git -C app add a": "all", "git add a; git add -u": "all",
+	} {
+		all, named := addedToo(command)
+		if got := strings.Join(named, ","); all != (want == "all") || !all && got != want {
+			t.Errorf("%s: all=%t named=%q", command, all, got)
+		}
+	}
 	if gitAdds.MatchString(quotedWords.ReplaceAllString(`git commit -m "please git add it"`, "''")) {
 		t.Error("words of a message counted as a git add")
 	}
@@ -287,5 +328,80 @@ func TestKeysOfDeepAndChangedFiles(t *testing.T) {
 	h.values["SERVICE_TOKEN"] = "p0o9i8u7y6t5r4e3"
 	if got := h.hideKept("p0o9i8u7y6t5r4e3"); strings.Contains(got, "p0o9") {
 		t.Errorf("the new key is shown: %q", got)
+	}
+}
+
+// A key nobody has seen is known by its shape: a script that writes one
+// silently has its file put back, and no commit takes one in, also when the
+// file was written in the same step. A refused commit stops no other command.
+func TestAnUnseenKeyIsNotCommitted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	key := "AKIA" + "Q7ZP4M2N8VB3KD1X"
+	p := gitProject(t, map[string]string{"gen.sh": "a=AKIAQ7ZP\nprintf 'aws = \"%s4M2N8VB3KD1X\"\\n' $a > cfg.py\n"})
+	commit := "git add -A && git -c user.name=T -c user.email=t@t.test commit -qm x"
+	clean := func(when, said string) {
+		t.Helper()
+		if log, _ := exec.Command("git", "-C", p.Root, "log", "-p").CombinedOutput(); strings.Contains(string(log), key) || strings.Contains(said, key) {
+			t.Fatalf("%s: the key got through:\n%s", when, said)
+		}
+	}
+	got := use(t, p, "run_command", map[string]any{"command": "sh gen.sh"})
+	if data, _ := os.ReadFile(filepath.Join(p.Root, "cfg.py")); strings.Contains(string(data), key) && !strings.Contains(got, "cfg.py") {
+		t.Fatalf("it stayed and nothing was said: %s", got)
+	}
+	clean("written by a script", got)
+	got = use(t, p, "run_command", map[string]any{"commands": []string{"printf 'aws = \"" + key + "\"\\n' > cfg.py", commit, "echo later"}})
+	if !strings.Contains(got, "later") || strings.Contains(got, "Not run after that") {
+		t.Fatalf("the rest did not run: %s", got)
+	}
+	clean("in one step", got)
+	if err := os.WriteFile(filepath.Join(p.Root, "cfg.py"), []byte("aws = '"+key+"'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewProject(p.Root, p.ApproveCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = use(t, fresh, "run_command", map[string]any{"commands": []string{commit, "echo later"}})
+	if !strings.Contains(got, "Not committed: cfg.py") || !strings.Contains(got, "[2] $ echo later\n") || strings.Contains(got, "Not run after that") {
+		t.Fatalf("already there: %s", got)
+	}
+	clean("already there", got)
+}
+
+// An organisation's ID is no key: a file a command writes it into stays.
+func TestAnAccountsIDIsNoKey(t *testing.T) {
+	if got := shapedKeys("org: org_2abcdefghijklmnopqrstuvwxyz"); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+
+// A file that holds a sample key is moved, copied and added to like any other,
+// and a file with a key nobody has seen stays, with a word about it.
+func TestACommandKeepsTheFilesItMoves(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the commands here are for sh")
+	}
+	sample := "AKIA" + "Q7ZP4M2N8VB3KD1X"
+	p := gitProject(t, map[string]string{"a.test.js": "k = '" + sample + "'\n", "notes.txt": "one\n"})
+	p.StateDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(p.Root, "loose.txt"), []byte(sample+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := use(t, p, "run_command", map[string]any{"command": "mkdir tests && git mv a.test.js tests/a.test.js && mv loose.txt tests/loose.txt"})
+	for _, name := range []string{"tests/a.test.js", "tests/loose.txt"} {
+		if data, _ := os.ReadFile(filepath.Join(p.Root, name)); !strings.Contains(string(data), sample) {
+			t.Fatalf("%s is gone: %s", name, got)
+		}
+	}
+	if strings.Contains(got, "does not belong") {
+		t.Fatalf("a moved file is no new key: %s", got)
+	}
+	unseen := "AKIA" + "Z9XW3C5T7RL2HN6B"
+	got = use(t, p, "run_command", map[string]any{"command": "printf 'two\\n%s%s\\n' AKIAZ9XW 3C5T7RL2HN6B >> notes.txt"})
+	if data, _ := os.ReadFile(filepath.Join(p.Root, "notes.txt")); !strings.Contains(string(data), "two") || !strings.Contains(string(data), unseen) || !strings.Contains(got, "notes.txt") {
+		t.Fatalf("%q: %s", data, got)
 	}
 }

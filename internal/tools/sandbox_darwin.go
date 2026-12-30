@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,13 +11,13 @@ import (
 	"strings"
 )
 
-// wrapNative applies macOS's own sandbox. Reads stay broad because a build needs
-// the toolchain. Writes are limited to the project and the real temp folders —
-// and macOS puts temp files under /var/folders, not /tmp, which is why a build
-// failed inside an earlier version of this profile. The graphics chip is open,
-// since a command that computes on it is refused nothing else, and so is the
-// one name a browser needs to reach its own helpers.
-func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, writable []string) SandboxMode {
+// wrapNative applies macOS's sandbox. Reads stay broad for toolchains; writes go
+// to the project and the temp folders, which macOS keeps under /var/folders.
+// The graphics chip and the name a browser needs for its helpers are open.
+func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSettings bool, writable []string) SandboxMode {
+	// The project's own state and private files follow the real project, even
+	// when the box is around a copy.
+	stateRoot := cmp.Or(hiddenRoot, projectRoot)
 	exe, err := exec.LookPath("sandbox-exec")
 	if err != nil {
 		return SandboxNone
@@ -59,7 +60,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		if dir := toolCache(); dir != "" {
 			profile += allowWrite(dir)
 		}
-		for _, path := range closedChats(projectRoot) {
+		for _, path := range closedChats(stateRoot) {
 			profile += `(deny file-read* (subpath ` + sbplString(path) + `))` + "\n"
 		}
 		// Keys and logins are never read, from files or from the keychain.
@@ -69,7 +70,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			profile += `(deny file-read* file-write* (subpath ` + sbplString(place) + `))` + "\n"
 		}
 		// One project never reads another's chats: only its own stay open.
-		hidden, own := otherProjects(projectRoot)
+		hidden, own := otherProjects(stateRoot)
 		for _, place := range hidden {
 			profile += `(deny file-read* (subpath ` + sbplString(resolvedPath(place)) + `))` + "\n"
 		}
@@ -94,6 +95,19 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			git := regexp.QuoteMeta(filepath.Join(root, ".git"))
 			profile += `(deny file-write* (regex #"^` + git + `(/modules/.+)?/hooks/[^/]+$"))` + "\n"
 			profile += `(allow file-write* (regex #"^` + git + `(/modules/.+)?/hooks/[^/]+\.sample$"))` + "\n"
+		}
+	}
+	// A trial's box is the copy: the real project's private files stay out of reach too.
+	if hiddenRoot != "" && hiddenRoot != projectRoot {
+		// The real project is never written by a trial, even under a temp folder
+		// every sandboxed command may write.
+		for _, root := range []string{hiddenRoot, resolvedPath(hiddenRoot)} {
+			profile += `(deny file-write* (subpath ` + sbplString(root) + `))` + "\n"
+		}
+		for _, rel := range IgnoredPaths(hiddenRoot) {
+			for _, root := range []string{hiddenRoot, resolvedPath(hiddenRoot)} {
+				profile += `(deny file-read* (subpath ` + sbplString(filepath.Join(root, filepath.FromSlash(rel))) + `))` + "\n"
+			}
 		}
 	}
 	// What the owner keeps private (.mrcodeignore) is never read.

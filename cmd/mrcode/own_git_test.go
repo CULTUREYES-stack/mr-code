@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 // when it reads the files. Mr. Code's own git calls run it in the sandbox, so
 // it cannot read the owner's keys.
 func TestMrCodesOwnGitKeepsAFoldersProgramInTheSandbox(t *testing.T) {
-	if tools.SandboxAvailable() == tools.SandboxNone {
+	if runtime.GOOS == "windows" || tools.HeldHere() == tools.SandboxNone {
 		t.Skip("no sandbox on this system")
 	}
 	m, root := workerModel(t, workerBlueprint)

@@ -36,7 +36,7 @@ var (
 	skillsKB          = 8
 	selfTurns         = 3
 	backgroundMinutes = 1
-	mcpToolsMost      = 100
+	mcpToolsMost      = 0
 	thinkingLines     = 3
 )
 
@@ -57,13 +57,13 @@ var chosen = map[string]bool{}
 var settings = func() []setting {
 	list := []setting{
 		{"tries_per_task", "times a task's check may fail before the work moves on to the other tasks; the final proof opens it again", &maxTries, 0, "never set aside"},
-		{"context_tokens", "conversation room for a model whose provider does not report its limit (a reported limit is always used); set it for a server that cuts a long conversation without saying so, such as Ollama", &contextTokensUnknown, 0, "the model says when it is full"},
-		{"max_output_tokens", "room asked for one reply until the provider names the model's own limit", &openai.DefaultOutputCap, 0, ""},
+		{"context_tokens", "conversation size before it is summarized: less than the model holds, or the size of a model whose provider names none, such as a server that cuts a long conversation without saying so (Ollama)", &contextTokensMost, 0, "as much as the provider says the model holds"},
+		{"max_output_tokens", "longest reply asked for, in tokens", &openai.DefaultOutputCap, 0, "as long as the model can"},
 		{"parallel_tasks", "tasks Coders may build at once, when they need nothing from each other and change different files; each is still checked alone, one after another", &parallelTasks, 0, "one at a time"},
-		{"same_step_pause", "times the same failing step or the same problem may come back in a row, with nothing changing, before the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
+		{"same_step_pause", "times the same failing step may come back in a row, with nothing changing, before Mr. Code is told to take another way; twice as many, or this many of the same problem in his replies, and the work pauses and asks you", &agent.Limits.SameStepPause, 0, "never pause"},
 		{"self_turns", "turns in a row Mr. Code starts by himself for commands that ended in the background, before the next one waits for you", &selfTurns, 0, "no limit"},
 		{"background_minutes", "minutes a command may hold the conversation before it goes on in the background", &backgroundMinutes, 0, "never by itself"},
-		{"mcp_tools", "tools one MCP server may bring", &mcpToolsMost, 0, ""},
+		{"mcp_tools", "tools one MCP server may bring", &mcpToolsMost, 0, "no limit"},
 		{"idle_steps", "steps in a row that change no file before Main is told and decides; nothing is stopped", &idleSteps, 0, "never tell"},
 		{"network_retries", "times a dropped connection, an empty reply or a busy provider is tried again before the turn stops (in mrcode run, 0 means 10)", &agent.Limits.NetworkRetries, 0, "keep trying until Esc"},
 		{"silence_minutes", "minutes a provider may send nothing at all, not even a keep-alive, before the reply is asked for again (in mrcode run, 0 means 10)", &agent.Limits.SilenceMinutes, 0, "wait as long as it takes"},
@@ -72,7 +72,7 @@ var settings = func() []setting {
 		{"file_kb", "largest picture a read opens and largest file a search looks in; a longer text is read in parts", &tools.Limits.FileKB, 0, ""},
 		{"edit_kb", "largest file an edit rewrites", &tools.Limits.EditKB, 0, ""},
 		{"command_output_kb", "how much of a command's output is kept", &tools.Limits.CommandKB, 0, byModel},
-		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, byModel},
+		{"check_output_kb", "how much of a failed check's output the model is shown", &checkOutputKB, 0, "up to 16 KB"},
 		{"update_minutes", "during work, remind the model when the owner has not heard from it this long", &updateMinutes, 0, "never remind"},
 		{"list_shown", "paths a listing shows before it groups the rest by folder", &tools.Limits.ListShown, 0, ""},
 		{"search_matches", "matches one search returns", &tools.Limits.SearchMatches, 0, byModel},
@@ -116,20 +116,36 @@ func settingsPath() string {
 	return filepath.Join(config, "mrcode", "settings.json")
 }
 
+// settingsRead is the settings file's time when it was last read here.
+var settingsRead time.Time
+
+func settingsTime() time.Time {
+	if info, err := os.Stat(settingsPath()); err == nil {
+		return info.ModTime()
+	}
+	return time.Time{}
+}
+
 // loadSettings applies the owner's saved values. A key it does not know or a
 // value that cannot be used is named in the returned note, never dropped
 // silently.
 func loadSettings() string {
+	settingsRead = settingsTime()
 	data, err := os.ReadFile(settingsPath())
-	if errors.Is(err, os.ErrNotExist) || settingsPath() == "" {
-		return ""
-	}
-	if err != nil {
-		return "Your settings could not be read, so the usual ones are in use: " + err.Error()
+	if err != nil && !errors.Is(err, os.ErrNotExist) && settingsPath() != "" {
+		return "Your settings could not be read, so the ones in use stay: " + err.Error()
 	}
 	saved := map[string]json.RawMessage{}
-	if err := json.Unmarshal(data, &saved); err != nil {
-		return "settings.json could not be read: " + err.Error()
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &saved); err != nil {
+			return "settings.json could not be read: " + err.Error()
+		}
+	}
+	// One set back to its default is no longer in the file.
+	for key := range chosen {
+		s := findSetting(key)
+		*s.value = s.start
+		delete(chosen, key)
 	}
 	var problems []string
 	for key, raw := range saved {

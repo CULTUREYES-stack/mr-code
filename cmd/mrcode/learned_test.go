@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -287,5 +288,54 @@ func TestWhatWasLearnedSaysHowAndGoesWhenItDoesNotHelp(t *testing.T) {
 	run("failed", "open three times")
 	if facts := m.learnedFacts(); len(facts) != 0 {
 		t.Errorf("it did not help and stays: %+v", facts)
+	}
+}
+
+// A finished job leaves which of its checks were slow to the next plan, until
+// a later job shows it quick.
+func TestTheNextPlanKnowsTheSlowChecks(t *testing.T) {
+	m, _ := projectWithPlan(t, pagePlan)
+	plan := m.readSpec()
+	check := plan.Tasks[0].Check
+	for _, took := range []int{970, 1025} {
+		if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: "1", Command: check, Status: "passed", Seconds: took, ProofVersion: currentProofVersion}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.learnJob(plan)
+	if said := m.learnedFor(nil, "", true); !strings.Contains(said, "17m5s a run") || !strings.Contains(said, "33m15s in all, over its 2 runs") {
+		t.Fatal(said)
+	}
+	if said := m.learnedFor(plan.Tasks[0].Touches, "", false); said != "" {
+		t.Fatalf("the Coder is told: %s", said)
+	}
+	quick := plan
+	quick.ID = "another"
+	if err := m.recordExecution(provider.Execution{Plan: quick.ID, Task: "1", Command: check, Status: "passed", Seconds: 3, ProofVersion: currentProofVersion}); err != nil {
+		t.Fatal(err)
+	}
+	m.learnJob(quick)
+	if said := m.learnedFor(nil, "", true); said != "" {
+		t.Fatal(said)
+	}
+}
+
+// Every slow check is told, not only the newest few.
+func TestEverySlowCheckIsTold(t *testing.T) {
+	m, _ := projectWithPlan(t, pagePlan)
+	for i := range 5 {
+		plan := m.readSpec()
+		plan.ID, plan.Tasks = fmt.Sprintf("plan-%d", i), plan.Tasks[:1:1]
+		plan.Tasks[0].Check = fmt.Sprintf("echo slow-%d", i)
+		if err := m.recordExecution(provider.Execution{Plan: plan.ID, Task: plan.Tasks[0].ID, Command: plan.Tasks[0].Check, Status: "passed", Seconds: 970, ProofVersion: currentProofVersion}); err != nil {
+			t.Fatal(err)
+		}
+		m.learnJob(plan)
+	}
+	for i := range learnedKept + 5 {
+		m.learnOwner("plan", fmt.Sprintf("word %d", i))
+	}
+	if said := m.learnedFor(nil, "", true); strings.Count(said, "slow-") != 5 || len(m.learnedFacts()) != learnedKept {
+		t.Fatal(said)
 	}
 }

@@ -125,8 +125,8 @@ func (m *model) stateRows() [][2]string {
 	return rows
 }
 
-// runCommand runs a typed or picked command. During work its notes go to
-// the card; when Mr. Code is idle they go into the conversation as before.
+// runCommand runs a typed or picked command. Its notes go to the card during
+// work, else into the conversation.
 func (m *model) runCommand(text string) (*model, tea.Cmd) {
 	if !strings.HasPrefix(text, "/") {
 		return nil, nil

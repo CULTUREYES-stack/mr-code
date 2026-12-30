@@ -8,9 +8,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -41,6 +43,9 @@ func (m *model) startConnection(kind string, askKey bool) tea.Cmd {
 		if item.id == kind || kind == "local" && item.id == "ollama" {
 			kind = item.id
 			m.connectionDraft.BaseURL, m.connectionDraft.Protocol = item.endpoint, item.protocol
+			if kind == "alibaba" && openai.Alibaba(m.baseURL+"/") {
+				m.connectionDraft.BaseURL = m.baseURL // their own workspace or region
+			}
 			break
 		}
 	}
@@ -216,6 +221,8 @@ func cloudOf(address string) string {
 		return "bedrock"
 	case strings.Contains(address, ".openai.azure.com/"), strings.Contains(address, ".services.ai.azure.com/"):
 		return "azure"
+	case openai.Alibaba(address):
+		return "alibaba"
 	}
 	return ""
 }
@@ -243,6 +250,7 @@ func (m *model) moveMain(client *openai.Client, to openai.Config) tea.Cmd {
 	if place != m.baseURL || to.Protocol != m.protocol {
 		m.reviewModel = ""
 		m.keepTeamWhere(place, to.Protocol)
+		agent.LearnRoom(to.Model, 0) // what it held at the provider before
 	}
 	logEvent("provider", fmt.Sprintf("main %q at %s -> %q at %s", m.modelName, hostOf(m.baseURL), to.Model, hostOf(place)), nil)
 	m.client, m.baseURL, m.modelName = client, place, to.Model
@@ -296,12 +304,53 @@ func (m *model) selectModel(id string) {
 	if m.agent != nil {
 		m.agent.Model = id
 	}
-	m.addBlock("notice", "Model", "Switched model to "+id)
+	m.addBlock("notice", "Model", "Switched model to "+id+m.fromProvider(id))
 	if m.client != nil {
 		if err := m.saveProvider(); err != nil {
 			m.addBlock("notice", "Provider settings", err.Error())
 		}
 	}
+}
+
+// fromProvider says what the provider's list gives a model, and where the
+// owner sets their own.
+func (m *model) fromProvider(id string) string {
+	i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id })
+	if i < 0 {
+		return ""
+	}
+	return providerGives(m.modelCatalog[i]) + " How hard it thinks: /effort."
+}
+
+// memberGives is the same for a team member, who may be at another provider.
+func (m *model) memberGives(id string) string {
+	if at, placed := m.teamPlaces[id]; placed {
+		entry := openai.Model{ContextLength: at.Context, MaxOutput: at.MaxOutput}
+		entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request, entry.Pricing.Yuan = at.In, at.Out, at.Each, at.Yuan
+		return providerGives(entry)
+	}
+	if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
+		return providerGives(m.modelCatalog[i])
+	}
+	return ""
+}
+
+func providerGives(entry openai.Model) string {
+	var gives []string
+	if entry.ContextLength > 0 {
+		gives = append(gives, thousands(entry.ContextLength)+" tokens of memory")
+	}
+	if entry.MaxOutput > 0 {
+		gives = append(gives, "replies up to "+thousands(entry.MaxOutput))
+	}
+	if price := cmp.Or(entry.Pricing.Yuan, priceOf(entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request)); price != "Price unknown" {
+		gives = append(gives, price)
+	}
+	says := "Its provider lists no limits; it says when one is reached."
+	if len(gives) > 0 {
+		says = "From its provider: " + strings.Join(gives, " · ") + "."
+	}
+	return "\n" + says + "\nYour own limits: /settings."
 }
 
 func (m *model) providerCredentialDir(endpoint string) string {
@@ -542,6 +591,8 @@ func providerEnvKey(endpoint string) string {
 		return firstEnv("AWS_BEARER_TOKEN_BEDROCK")
 	case "azure":
 		return firstEnv("AZURE_OPENAI_API_KEY")
+	case "alibaba":
+		return firstEnv("DASHSCOPE_API_KEY")
 	}
 	if configured == "" {
 		return firstEnv("MR_CODE_API_KEY")

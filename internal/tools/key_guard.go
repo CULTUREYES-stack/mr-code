@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,7 +27,7 @@ import (
 // environment file holds, where a password may be words or have symbols.
 var (
 	moreKeys = regexp.MustCompile(`\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|\b[0-9]{8,10}:[A-Za-z0-9_\-]{33,}|\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{16,}` +
-		`|\b(?:sbp_[A-Za-z0-9]{30,}|rqsty-[A-Za-z0-9_\-+/=]{20,}|gsk_[A-Za-z0-9]{30,}|tgp_v1_[A-Za-z0-9_\-]{20,}|xai-[A-Za-z0-9]{30,}|pplx-[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_\-]{20,}|shp(?:at|ss|ca)_[A-Fa-f0-9]{30,}|tskey-[A-Za-z0-9\-]{20,}|org_[A-Za-z0-9]{24,}|ya29\.[A-Za-z0-9_\-]{30,})`)
+		`|\b(?:sbp_[A-Za-z0-9]{30,}|rqsty-[A-Za-z0-9_\-+/=]{20,}|gsk_[A-Za-z0-9]{30,}|tgp_v1_[A-Za-z0-9_\-]{20,}|xai-[A-Za-z0-9]{30,}|pplx-[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_\-]{20,}|shp(?:at|ss|ca)_[A-Fa-f0-9]{30,}|tskey-[A-Za-z0-9\-]{20,}|api_org_[A-Za-z0-9]{30,}|ya29\.[A-Za-z0-9_\-]{30,})`)
 	bearerKey   = regexp.MustCompile(`(?i:\bbearer\s+)([A-Za-z0-9._~+/=\-]{20,})`)
 	addressKey  = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s/:@"']*:([^\s/@"']{6,})@`)
 	settingLine = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Z][A-Z0-9_]*)=["']?([^\s"']{8,})`)
@@ -151,18 +153,24 @@ var plainSetting = regexp.MustCompile(`(?i)^(\w*_)?(NAME|ENV|MODE|LEVEL|REGION|L
 // garble every message that uses the same word.
 var everydayValue = regexp.MustCompile(`(?i)^([a-z]{1,11}([_-][a-z]{1,11})*|\w+://[^\s/@?]+(/([a-z]{1,11}|v\d{1,3}))*/?)$`)
 
-// takeBackKeys puts each file a command wrote a guarded key into back as it
-// was before the command, and says which. One that held the key already, or
-// that no copy was kept of, stays and is left for the model to mend. It is a
-// step of its own, so /undo brings back what was taken.
-func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time) (back []string) {
+// takeBackKeys puts each file a command wrote a known key into back as it was
+// before the command, and says which. One known by its shape alone, or that no
+// copy was kept of, stays and is left for the model to mend. moved are keys the
+// project's files held before the command. It is a step of its own, so /undo
+// brings back what was taken.
+func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time, base string) (back, moved []string) {
+	p.secrets.learnEnv(p.Root)
+	known := p.secrets.guarded(true)
+	strays := p.strayKeys(since, base)
 	keys := p.secrets.guarded(true)
-	for _, stray := range p.StrayKeys(since) {
+	for _, stray := range strays {
 		rel, name, _ := strings.Cut(stray, ": ")
-		if start.unheld[rel] || generatedPath(rel) {
+		line := slices.MaxFunc(strings.Split(keys[name], "\n"), func(a, b string) int { return len(a) - len(b) })
+		if _, err := p.shadowGit(ctx, []byte(line+"\n"), "grep", "-qF", "-f", "-", start.before); err == nil {
+			moved = append(moved, stray)
 			continue
 		}
-		if was, err := p.shadowGit(ctx, nil, "cat-file", "blob", start.before+":"+rel); err == nil && bytes.Contains(was, []byte(keys[name])) {
+		if known[name] == "" || start.unheld[rel] || generatedPath(rel) {
 			continue
 		}
 		_, _ = p.recordStep(ctx, "took back a key: "+rel, func() error {
@@ -177,7 +185,7 @@ func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time
 			return err
 		}, rel)
 	}
-	return back
+	return back, moved
 }
 
 // guarded are the keys that belong in no file but the environment's: typed by
@@ -191,12 +199,7 @@ func (h *heldSecrets) guarded(all bool) map[string]string {
 	if !HideFoundKeys {
 		return out
 	}
-	public := map[string]bool{}
-	for name, value := range h.private {
-		if publicWord.MatchString(name) {
-			public[value] = true
-		}
-	}
+	public := h.public()
 	for name, value := range h.values {
 		if !public[value] && (all || !h.inFiles[value] || len(shapedKeys(value)) > 0) {
 			out[name] = value
@@ -208,6 +211,23 @@ func (h *heldSecrets) guarded(all bool) map[string]string {
 		}
 	}
 	return out
+}
+
+// public are the values the project's .env gives a public name. It needs mu.
+func (h *heldSecrets) public() map[string]bool {
+	public := map[string]bool{}
+	for name, value := range h.private {
+		if publicWord.MatchString(name) {
+			public[value] = true
+		}
+	}
+	return public
+}
+
+func (h *heldSecrets) isPublic(value string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.public()[value]
 }
 
 // foundNames are the names of the keys found so far.
@@ -253,16 +273,28 @@ func (h *heldSecrets) keyInText(text, had string) string {
 	return ""
 }
 
+// shapedMost is the largest file searched for keys nobody has seen yet.
+const shapedMost = 4 << 20
+
 // shippedDir names the folders a build or a site is handed over in.
 var shippedDir = regexp.MustCompile(`(^|/)(dist|build|out|public|static|release|releases|target|\.next|\.nuxt|\.output|\.svelte-kit|www|_site)/`)
 
 // StrayKeys are the files that hold a guarded key and are not environment
 // files, as "file: KEY". since narrows it to files changed from then on; the
 // zero time reads all of them, what a build wrote included.
-func (p *Project) StrayKeys(since time.Time) []string {
+func (p *Project) StrayKeys(since time.Time) []string { return p.strayKeys(since, "HEAD") }
+
+// lastCommit names the last commit, or none.
+func (p *Project) lastCommit() string {
+	return cmp.Or(strings.TrimSpace(p.gitText("rev-parse", "--verify", "-q", "HEAD")), "none")
+}
+
+// strayKeys leaves out what the commit base already held.
+func (p *Project) strayKeys(since time.Time, base string) []string {
 	p.secrets.learnEnv(p.Root)
 	keys, known := p.secrets.guarded(true), p.secrets.guarded(false)
-	if len(keys) == 0 || p.Launch {
+	fresh := !since.IsZero() && HideFoundKeys // a key nobody has seen yet counts too
+	if len(keys) == 0 && !fresh || p.Launch {
 		return nil
 	}
 	var out []string
@@ -295,13 +327,19 @@ func (p *Project) StrayKeys(since time.Time) []string {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
+		if fresh && len(data) <= shapedMost && !bytes.ContainsRune(data, 0) {
+			if shaped := shapedKeys(string(data)); len(shaped) > 0 {
+				p.secrets.hide(strings.Join(shaped, "\n")) // gives each its name
+				keys, known = p.secrets.guarded(true), p.secrets.guarded(false)
+			}
+		}
 		here := known
 		if shippedDir.MatchString(rel) {
 			here = keys
 		}
 		for _, name := range sortedNames(here) {
-			// One the last commit already had there is not this work's.
-			if bytes.Contains(data, []byte(keys[name])) && !strings.Contains(p.committed(rel), keys[name]) {
+			// One that commit already had there is not this work's.
+			if bytes.Contains(data, []byte(keys[name])) && !strings.Contains(p.gitText("show", base+":./"+rel), keys[name]) {
 				out = append(out, rel+": "+name)
 			}
 		}
@@ -320,7 +358,9 @@ func sortedNames[V any](m map[string]V) []string {
 }
 
 var (
-	gitAdds     = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b`)
+	gitAdds = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b`)
+	// forcedAdds take in what .gitignore leaves out.
+	forcedAdds  = regexp.MustCompile(`\bgit\b[^;&|\n]*\badd\b[^;&|\n]*\s(?:-[A-Za-z]*f[A-Za-z]*|--force)(?:[\s;&|]|$)`)
 	quotedWords = regexp.MustCompile(`"[^"]*"|'[^']*'`)
 	shellWords  = regexp.MustCompile(`(?:"[^"]*"|'[^']*'|[^\s"';&|])+|[;&|\n]`)
 	allFlag     = regexp.MustCompile(`^-[^-mFCctuS]*a|^--all$`)
@@ -351,6 +391,30 @@ func committedToo(command string) (all bool, named []string) {
 	return all, named
 }
 
+// addedToo is what the git adds of a command take in: the files they name, or
+// all, unless every word is a plain path from the project's own folder.
+func addedToo(command string) (all bool, named []string) {
+	inGit, inAdd := false, false
+	for _, word := range shellWords.FindAllString(command, -1) {
+		plain := filepath.ToSlash(strings.Trim(word, `"'`))
+		switch {
+		case strings.ContainsAny(word, ";&|\n") && len(word) == 1:
+			inGit, inAdd = false, false
+		case word == "cd" || word == "pushd" || word == "Set-Location" || inGit && !inAdd && (word == "-C" || strings.HasPrefix(word, "--work-tree")):
+			return true, nil
+		case !inAdd:
+			inAdd = inGit && word == "add"
+			inGit = inGit || word == "git"
+		case word == "--" || word == "-f" || word == "--force":
+		case strings.HasPrefix(plain, "-") || strings.ContainsAny(plain, "$`*?[]{}()<>~\\:'\"") || path.Clean(plain) == ".":
+			return true, nil
+		default:
+			named = append(named, plain)
+		}
+	}
+	return len(named) == 0, named
+}
+
 var commits = regexp.MustCompile(`\bgit\b[^;&|\n]*\bcommit\b`)
 
 func (p *Project) gitText(args ...string) string {
@@ -372,10 +436,16 @@ func (p *Project) commitRefusal(command string) string {
 		return ""
 	}
 	list := func(args ...string) []string {
-		return strings.FieldsFunc(p.gitText(append(args, "-z")...), func(r rune) bool { return r == 0 })
+		return strings.FieldsFunc(p.gitText(append([]string{args[0], "-z"}, args[1:]...)...), func(r rune) bool { return r == 0 })
 	}
-	adds := gitAdds.MatchString(quotedWords.ReplaceAllString(command, "''"))
+	unquoted := quotedWords.ReplaceAllString(command, "''")
+	adds := gitAdds.MatchString(unquoted)
 	all, named := committedToo(command)
+	addsAll, news := addedToo(command)
+	all = all || adds && addsAll
+	if adds && !addsAll {
+		named = append(named, news...)
+	}
 	added := list("diff", "--cached", "--name-only", "--relative", "--diff-filter=A")
 	// What each file gains, as staged and as the command would stage it.
 	gains := map[string]string{}
@@ -391,13 +461,17 @@ func (p *Project) commitRefusal(command string) string {
 	}
 	diff := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-prefix", "--relative"}
 	read(p.gitText(append(diff, "--cached")...))
-	if adds || all {
+	if all {
 		read(p.gitText(diff...))
 	} else if len(named) > 0 {
 		read(p.gitText(append(append(diff, "--"), named...)...))
 	}
 	if adds {
-		for _, rel := range list("ls-files", "-o", "--exclude-standard") {
+		untracked := []string{"ls-files", "-o"}
+		if !forcedAdds.MatchString(unquoted) {
+			untracked = append(untracked, "--exclude-standard")
+		}
+		for _, rel := range list(append(append(untracked, "--"), news...)...) {
 			data, _ := os.ReadFile(filepath.Join(p.Root, rel))
 			added, gains[rel] = append(added, rel), string(data)
 		}
@@ -417,6 +491,11 @@ func (p *Project) commitRefusal(command string) string {
 		for _, name := range sortedNames(keys) {
 			if strings.Contains(gains[rel], keys[name]) && !strings.Contains(p.committed(rel), keys[name]) {
 				return "Not committed: " + rel + " holds the key " + name + ", which would stay in git's history. Take it out first. " + keepKeyAdvice
+			}
+		}
+		for _, key := range shapedKeys(gains[rel]) {
+			if !p.secrets.isPublic(key) && !strings.Contains(p.committed(rel), key) {
+				return "Not committed: " + rel + " holds what looks like a real key (" + key[:min(4, len(key))] + "…), which would stay in git's history. Take it out first. " + keepKeyAdvice
 			}
 		}
 	}
@@ -564,11 +643,13 @@ func (h *hidingProvider) Stream(ctx context.Context, request provider.Request) (
 }
 
 // Room passes on how much a backup model takes.
-func (h *hidingProvider) Room(model string, own int) int {
-	if backed, ok := h.inner.(interface{ Room(string, int) int }); ok {
+func (h *hidingProvider) Room(model string, own int) (string, int) {
+	if backed, ok := h.inner.(interface {
+		Room(string, int) (string, int)
+	}); ok {
 		return backed.Room(model, own)
 	}
-	return own
+	return model, own
 }
 
 // hideKept is hide for text that is sent again and again: each is read once
@@ -594,5 +675,5 @@ func (h *heldSecrets) hideKept(text string) string {
 
 // count changes with every key learned or setting switched. h.mu is held.
 func (h *heldSecrets) count() string {
-	return fmt.Sprint(h.values, h.private, HideFoundKeys)
+	return fmt.Sprint(h.values, h.private, len(h.signIns), HideFoundKeys)
 }

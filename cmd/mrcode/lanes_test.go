@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -120,8 +121,8 @@ func laneTestSetup(t *testing.T, owner string) (*model, *agent.Agent, io.Closer,
 		if mainStep == 3 && !strings.Contains(text, "Task 1 is done.") {
 			// The check found nothing new: the Coder's words are not the
 			// proof; the file is fixed with a direct command, as Main would.
-			if _, err := m.project.RunCommand(tools.ProofCommand(laneCtx()), "printf 'corrected\n' > a.txt", 0); err != nil {
-				t.Fatalf("the fix did not run: %v", err)
+			if got, err := m.project.RunCommand(tools.ProofCommand(laneCtx()), byShell("printf 'corrected\n' > a.txt", "Set-Content -Path a.txt -Value corrected"), 0); err != nil {
+				t.Fatalf("the fix did not run: %v\n%s", err, got.Content)
 			}
 			return &scriptStream{events: []provider.Event{{TextDelta: "Fixed the file directly; the check should pass now."}}}, nil
 		}
@@ -544,8 +545,7 @@ func TestLaneStopOneLaneKeepsMainTurn(t *testing.T) {
 }
 
 // Two Coders build two tasks beside each other in one lane: both run, each
-// check runs after they report, and a task can be handed over again once the
-// batch is over. Tasks that share a file are refused.
+// check runs once Main starts it. Tasks that share a file are refused.
 func TestLaneSeveralCoders(t *testing.T) {
 	blueprint := laneTwoTaskBlueprint()
 	m, _ := workerModel(t, blueprint)
@@ -587,10 +587,9 @@ func TestLaneSeveralCoders(t *testing.T) {
 		if mainStep == 1 {
 			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "b", Name: "delegate_tasks", Arguments: json.RawMessage(`{"handoffs":[{"task_id":"1","instructions":"Write corrected in a.txt."},{"task_id":"2","instructions":"Write done in b.txt."}]}`)}}}}}, nil
 		}
-		if mainStep == 2 {
-			// The batch came back: both tasks built and checked. Hand one over
-			// again: the lane is over, so this one is allowed.
-			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: "d", Name: "delegate_task", Arguments: json.RawMessage(`{"task_id":"1","instructions":"Already done."}`)}}}}}, nil
+		if mainStep == 2 || mainStep == 3 {
+			// The batch came back: Main reads each work and starts its check.
+			return &scriptStream{events: []provider.Event{{ToolCalls: []provider.ToolCall{{ID: fmt.Sprint("k", mainStep), Name: "check_task", Arguments: json.RawMessage(fmt.Sprintf(`{"task_id":"%d"}`, mainStep-1))}}}}}, nil
 		}
 		if !strings.Contains(said, "Task 1:") || !strings.Contains(said, "Task 2:") {
 			t.Errorf("Main did not hear both tasks: %s", said)
@@ -1227,7 +1226,7 @@ func TestHeadlessWaitsForLane(t *testing.T) {
 }
 
 // A result from the background never tells Main to leave the open plan; a
-// study approved over that plan still does.
+// corrected design of that plan does.
 func TestGoOnKeepsOpenPlan(t *testing.T) {
 	for _, fromWork := range []bool{true, false} {
 		m, _ := workerModel(t, laneBlueprint)
@@ -1247,7 +1246,10 @@ func TestGoOnKeepsOpenPlan(t *testing.T) {
 		if fromWork {
 			_, cmd = m.Update(laneDoneMsg{id: "x", label: "Command", result: agent.ToolResult{Content: "the build is ready"}})
 		} else {
-			cmd = m.goOn("The owner approved the study.")
+			if err := writeState(m.beginPath("redesigned"), []byte(m.readSpec().ID), false); err != nil {
+				t.Fatal(err)
+			}
+			cmd = m.goOn("The owner approved the design.")
 		}
 		if cmd == nil {
 			t.Fatalf("fromWork=%v: Main was not continued", fromWork)

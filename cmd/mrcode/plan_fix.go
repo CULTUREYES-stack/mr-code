@@ -43,7 +43,7 @@ func (m *model) taskFault(plan spec.Spec, task spec.Task) error {
 		}
 	}
 	for _, line := range task.Answers {
-		if address, _, err := spec.ReadAnswer(line); err == nil && !tools.OnThisComputer(address) {
+		if address, _, err := spec.ReadAnswer(line); err == nil && address != "" && !tools.OnThisComputer(address) {
 			return fmt.Errorf("task %s's answers: %s is not on this computer. Mr. Code starts the program here and asks it here", task.ID, address)
 		}
 	}
@@ -114,6 +114,13 @@ func (m *model) planHints(plan spec.Spec, body string) string {
 		}
 	}
 	for _, task := range plan.Tasks {
+		if m.project != nil {
+			if isSentence(task.Check) {
+				hints = append(hints, "task "+task.ID+"'s check reads as a sentence: the line is only the command, as it is typed")
+			} else if word := m.project.NoProgram(context.Background(), task.Check); word != "" {
+				hints = append(hints, fmt.Sprintf("task %s's check begins with %q, and this computer has no such program: the line is only the command, as it is typed. Right only when an earlier task installs it", task.ID, word))
+			}
+		}
 		for _, path := range namedFiles(task.Check) {
 			inside := func(dir string) bool {
 				return strings.Contains(task.Check, pathpkg.Base(dir)) && there(dir+"/"+path)
@@ -218,7 +225,9 @@ func (m *model) openForTask(ctx context.Context, plan spec.Spec, task spec.Task,
 		}
 		detail += "\n" + strings.Join(lines, "\n")
 	}
-	if m.headless && m.decide(scopeAction, detail) != "allow" {
+	if own, _ := ctx.Value(coderRunKey{}).(bool); (own || m.headless) && m.decide(scopeAction, detail) != "allow" {
+		// A Coder opens no card: it names the file to Main, who asks the owner
+		// or finds another way.
 		return false, nil
 	}
 	answered := asking(ctx)
@@ -268,11 +277,9 @@ func (m *model) rewritePlan(revised, said, note string) error {
 	return writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(note), " ")+"\n")...), false)
 }
 
-// carryProof keeps finished tasks finished under a newly approved plan: a
-// task as it was, or one left ticked with the same check in other words,
-// brings its receipt. The final proof still runs every check again.
-// ships says the plan now tells differently what is handed over: a task the
-// final proof opened for that alone has nothing to build, and stays finished.
+// carryProof brings the receipt of a finished task to a revised plan when the
+// task or its check is the same. The final proof still runs every check. ships
+// says what is handed over changed: a task opened for that alone stays finished.
 func (m *model) carryProof(old, plan spec.Spec, fallen map[string]string, ships ...bool) {
 	if old.ID == "" {
 		return
@@ -528,5 +535,14 @@ func shipsChange(old, body string) string {
 	return out.String()
 }
 
-// whyPath keeps the model's two lines on why the waiting plan was sent.
-func (m *model) whyPath() string { return filepath.Join(m.stateDir, "start", "why") }
+var (
+	onlyWords  = regexp.MustCompile(`^[A-Za-z']+,?(?: [A-Za-z0-9']+(?:-[A-Za-z0-9']+)*,?){3,}[.]?$`)
+	joinsWords = regexp.MustCompile(`(?i) (the|a|an|is|are|and|that|it|with|when|still) `)
+)
+
+// isSentence says whether a check is written in words, also when the first of
+// them is a program, such as "make sure the page opens".
+func isSentence(check string) bool {
+	check = strings.TrimSpace(check)
+	return onlyWords.MatchString(check) && joinsWords.MatchString(check)
+}

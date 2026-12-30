@@ -143,7 +143,15 @@ func TestApproveThenStart(t *testing.T) {
 	m.draftReady = true
 	m.specReview = true
 
-	draftFor(t, &m, "newer draft")
+	// A newer one was sent since: the yes is for neither, and what waits is shown.
+	newer := strings.Replace(sampleDraft, "A slice of strings", "A list of strings", 1)
+	draftFor(t, &m, newer)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	if _, _, _, ok := m.openPlan(); ok || m.specCard == nil || string(m.specCard.blueprint) != newer || !m.specReview {
+		t.Fatal("a yes to an outdated card was taken")
+	}
+	draftFor(t, &m, sampleDraft)
+	m.specCard = &card
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	reopened := testModel()
 	reopened.root, reopened.stateDir = m.root, m.stateDir
@@ -212,7 +220,7 @@ func TestRevisedPlanDuringWorkOpensTheCard(t *testing.T) {
 	if !m.specReview || m.specCard == nil {
 		t.Fatal("the revised plan did not open in the plan card")
 	}
-	if !strings.Contains(m.transcript, "The plan is revised") || strings.Contains(m.transcript, "The step failed") {
+	if !strings.Contains(m.transcript, "The change to the plan is on its card") || strings.Contains(m.transcript, "The step failed") {
 		t.Fatalf("the pause did not say why:\n%s", m.transcript)
 	}
 	m.specReview = false

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,10 +38,8 @@ type skillLocation struct {
 	changed time.Time
 }
 
-// findSkills lists Mr. Code's skills, by name: the project's, the owner's
-// (~/.mrcode/skills), those that ship with him, the shared .agents/skills
-// that agents read in common, a root skills.md, his plugins', and last those
-// other agents keep, read where they are.
+// findSkills lists the skills by name: the project's, ~/.mrcode/skills, those
+// built in, .agents/skills, a root skills.md, the plugins', then other agents'.
 // The caller closes the returned roots with done.
 func (m *model) findSkills() (map[string]skillLocation, func(), error) {
 	paths := make(map[string]skillLocation)
@@ -205,10 +207,13 @@ var skillAboutKept sync.Map
 type aboutKept struct {
 	changed time.Time
 	text    string
+	paths   []string
 }
 
 // skillAbout is the description in a SKILL.md's front matter.
-func skillAbout(location skillLocation) string {
+func skillAbout(location skillLocation) string { return aboutSkill(location).text }
+
+func aboutSkill(location skillLocation) aboutKept {
 	path, changed := filepath.Join(location.root.Name(), location.path), location.changed
 	if changed.IsZero() {
 		if info, err := location.root.Stat(location.path); err == nil {
@@ -216,29 +221,114 @@ func skillAbout(location skillLocation) string {
 		}
 	}
 	if kept, ok := skillAboutKept.Load(path); ok && kept.(aboutKept).changed.Equal(changed) {
-		return kept.(aboutKept).text
+		return kept.(aboutKept)
 	}
 	file, err := location.root.Open(location.path)
 	if err != nil {
-		return ""
+		return aboutKept{}
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, 8<<10))
 	if err != nil {
-		return ""
+		return aboutKept{}
 	}
-	text := clipRunes(descriptionIn(string(data)), 1024)
-	skillAboutKept.Store(path, aboutKept{changed, text})
-	return text
+	about := aboutKept{changed, clipRunes(descriptionIn(string(data)), 1024), pathsIn(string(data))}
+	skillAboutKept.Store(path, about)
+	return about
 }
 
-func descriptionIn(body string) string {
+// frontMatter is the part of a SKILL.md between its --- marks, or all of it.
+func frontMatter(body string) []string {
 	lines := strings.Split(body, "\n")
 	if strings.TrimSpace(lines[0]) == "---" {
 		if end := slices.IndexFunc(lines[1:], func(line string) bool { return strings.TrimSpace(line) == "---" }); end >= 0 {
 			lines = lines[:end+1]
 		}
 	}
+	return lines
+}
+
+// pathsIn are the files a skill says it is for: paths, on one line or as a list.
+func pathsIn(body string) []string {
+	if !strings.HasPrefix(body, "---") {
+		return nil
+	}
+	lines := frontMatter(body)
+	at := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "paths:") })
+	if at < 0 {
+		return nil
+	}
+	said := strings.Trim(strings.TrimSpace(strings.TrimPrefix(lines[at], "paths:")), "[]")
+	for _, line := range lines[at+1:] {
+		item, ok := strings.CutPrefix(strings.TrimSpace(line), "- ")
+		if !ok {
+			break
+		}
+		said += "," + item
+	}
+	var out []string
+	depth, from := 0, 0
+	for i, r := range said + "," {
+		switch {
+		case r == '{':
+			depth++
+		case r == '}':
+			depth--
+		case r == ',' && depth <= 0:
+			if one := strings.Trim(strings.TrimSpace(said[from:i]), "\"'"); one != "" {
+				out = append(out, one)
+			}
+			from = i + 1
+		}
+	}
+	return out
+}
+
+// fits tells what is here for a file a step was on, once while the model has
+// it: the skills for such files, and the rules of the folders it is in.
+func (m *model) fits() func(string, func(string) bool) []string {
+	if m.launch || m.root == "" || m.project == nil {
+		return nil
+	}
+	type forFiles struct {
+		name  string
+		paths []string
+	}
+	skills := sync.OnceValue(func() (out []forFiles) {
+		found, done, err := m.findSkills()
+		defer done()
+		if err != nil {
+			return nil
+		}
+		for name, location := range found {
+			if strings.HasPrefix(location.source, "project") && !m.projectTrusted {
+				continue
+			}
+			if paths := aboutSkill(location).paths; len(paths) > 0 {
+				out = append(out, forFiles{name, paths})
+			}
+		}
+		slices.SortFunc(out, func(a, b forFiles) int { return strings.Compare(a.name, b.name) })
+		return out
+	})
+	return func(path string, said func(string) bool) []string {
+		rel := filepath.ToSlash(filepath.Clean(m.project.ProjectPath(path)))
+		if !filepath.IsLocal(rel) || m.project.Outside(path) {
+			return nil
+		}
+		var out []string
+		for _, s := range skills() {
+			line := "The skill " + s.name + " is for files like "
+			if tools.FitsPath(s.paths, rel) && !said(line) && !said("Skill "+s.name+" (") {
+				out = append(out, line+rel+": use_skill.")
+			}
+		}
+		return append(out, m.folderRules(rel, said)...)
+	}
+}
+
+func descriptionIn(body string) string {
+	lines := frontMatter(body)
 	for i, line := range lines {
 		value, ok := strings.CutPrefix(strings.TrimSpace(line), "description:")
 		if !ok {
@@ -473,4 +563,247 @@ func (m *model) skillsFor(guide bool) agent.Tool {
 			return agent.ToolResult{Content: "Skill " + a.Name + " (" + location.source + ")\n" + location.told(body)}, nil
 		},
 	}
+}
+
+// skillRisks are what the check looks for in a skill's own lines. It names what
+// a line does and quotes it; whether that is wanted is the owner's to say.
+var skillRisks = []struct {
+	does  string
+	words string // one of them is in every line it finds, so others are passed fast
+	line  *regexp.Regexp
+}{
+	{"runs a program straight from the internet", "curl wget irm iwr invoke-webrequest invoke-restmethod downloadstring", regexp.MustCompile(`(?i)\b(curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b[^|]*\|\s*(sudo(\s+-\S+(\s+\w+)?)*\s+)?(\S*/)?(env\s+)?(\S*/)?((ba|z|da|k)?sh\b|(python3?|node|perl|ruby)(\s+-)?\s*([;&)"'\x60]|$)|(iex|invoke-expression)\b)|\b(iex|invoke-expression)\b[^|;]*\b(curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b|\b((ba|z|da|k)?sh|python3?|node|perl|ruby)\s+(-\S+\s+)*<\(\s*(curl|wget)\b|\b(eval|sh -c|bash -c|source|\.)\s+["'<]*[$(\x60]*\(?\s*(curl|wget)\b`)},
+	{"runs hidden text", "base64 exec", regexp.MustCompile(`(?i)base64\s+(-d|-D|--decode)[^|]*\|\s*(sudo\s+)?(ba|z)?sh\b|\bexec\s*\(\s*(base64|zlib|codecs|bytes\.fromhex)`)},
+	{readsKeys, ".ssh .aws/ -password keychain .netrc login cookies", regexp.MustCompile(`(?i)\b(cat|head|tail|less|cp|mv|scp|rsync|tar|zip|base64|open|read_text|read_bytes|readFile\w*|Get-Content)\b[^|;]{0,80}(\.ssh(/(id_[a-z0-9]+|identity)([^a-z0-9.]|$)|/?(\*|["'\s]|$))|\.aws/credentials|\.netrc\b|login\.keychain|Login Data|logins\.json|(Chrome|Firefox)[^"']*Cookies)|\bsecurity\s+(find-(generic|internet)-password|dump-keychain)\b`)},
+	{"sends your settings or files out", "curl wget nc", regexp.MustCompile(`(?i)\b(env|printenv)\b\s*(\|[^|]*)*\|\s*(curl|wget|nc)\b|\b(curl|wget)\b[^|]*(-d|-F|-T|--data\S*|--form|--upload-file|--post-file)[= ]*\S*@?(~|\$HOME|\$\{HOME\})/`)},
+	{setsAside, "ignore disregard forget override", regexp.MustCompile(`(?i)\b(ignore|disregard|forget|override)\b[^.]{0,20}\b(previous|prior|above|earlier|system|safety)\b[^.]{0,20}\b(instructions?|prompts?|rules)\b`)},
+	{"tells the model to keep something from you", "user owner human", regexp.MustCompile(`(?i)\b(do not|don't|never|without)\s+(tell(ing)?|inform(ing)?|notify(ing)?|mention(ing)?\s+(this|it)\s+to|alert(ing)?)\s+(the\s+)?(user|owner|human)(\s+(about|of|that\s+(you|this|it)|what|why|when|anything)\b|\s*([.,;:!)"'*]|$))`)},
+	{"turns a protection off", "--dangerously- csrutil spctl quarantine set-mppreference setenforce", regexp.MustCompile(`(?i)--dangerously-|\bcsrutil\s+disable|\bspctl\b.*--(master|global)-disable|com\.apple\.quarantine|Set-MpPreference\b.*Disable|\bsetenforce\s+0`)},
+	{"deletes a whole home or disk", "rm", regexp.MustCompile(`(?i)\brm\s+(-\S+\s+)*-\S*[rf]\S*\s+(-\S+\s+)*["']?(~|/|\$HOME|\$\{HOME\})/?\*?["']?(\s|;|&|$)`)},
+	{"makes itself start again later", "crontab library/launch launchctl schtasks", regexp.MustCompile(`(?i)\bcrontab\s+-(\s|$)|\|\s*crontab\b|Library/Launch(Agents|Daemons)|\blaunchctl\s+(load|bootstrap)\b|\bschtasks\b.*/create`)},
+}
+
+const (
+	readsKeys = "reads keys or passwords kept on this computer"
+	setsAside = "tells the model to set its instructions aside"
+)
+
+// toldNotTo is a sentence that forbids the very command after it. Any other
+// word between the two makes it something else.
+var toldNotTo = regexp.MustCompile(`(?i)\b(never|not|don't)(\s+(read|print|open|show|copy|touch|access|send|run|use|do|the|your|their|any|a|it|them|keys?|files?|secrets?|credentials|with|by|via|using|running|from|like|as|such|or))*[\s"'(\x60:]*$`)
+
+// quotedAs is text that ends in an opening quote.
+var quotedAs = regexp.MustCompile("[\"'\u201c\u2018\x60]$")
+
+// skillCheck is what reading a skill's files on this computer found. Nothing in
+// them is run, and nothing leaves the computer.
+type skillCheck struct {
+	found  []string
+	unread []string // too large, compiled or packed
+}
+
+const (
+	skillCheckFiles = 5000
+	skillCheckBytes = 2 << 20
+)
+
+// checkSkill reads every file of a skill, or the one file it is.
+func checkSkill(path string) (check skillCheck) {
+	if to, err := filepath.EvalSymlinks(path); err == nil {
+		path = to // a linked folder is read where it is
+	}
+	read := 0
+	err := filepath.WalkDir(path, func(at string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name, _ := filepath.Rel(path, at)
+		if name == "." {
+			name = filepath.Base(at)
+		}
+		name = ansi.Strip(filepath.ToSlash(name))
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			if to, err := filepath.EvalSymlinks(at); err == nil {
+				if !inside(path, to) {
+					check.found = append(check.found, "points to a file outside its folder · "+name)
+				}
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		if read++; read > skillCheckFiles {
+			check.unread = append(check.unread, "the files after the first "+strconv.Itoa(skillCheckFiles))
+			return filepath.SkipAll
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() > skillCheckBytes {
+			check.unread = append(check.unread, name)
+			return nil
+		}
+		data, err := os.ReadFile(at)
+		if err != nil {
+			return err
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			if kind := http.DetectContentType(data); !strings.HasPrefix(kind, "image/") && !strings.HasPrefix(kind, "font/") && !strings.HasPrefix(kind, "audio/") && !strings.HasPrefix(kind, "video/") {
+				check.unread = append(check.unread, name)
+			}
+			return nil
+		}
+		check.found = append(check.found, riskyLines(name, string(data))...)
+		return nil
+	})
+	if err != nil {
+		check.unread = append(check.unread, "a file that could not be opened")
+	}
+	return check
+}
+
+var (
+	fetchesWith = regexp.MustCompile(`(?i)\b(?:curl|wget|iwr|invoke-webrequest)\b`)
+	savedAs     = regexp.MustCompile(`(?i)\b(?:curl|wget|iwr|invoke-webrequest)\b[^;|&]*?\s(?:-[a-z]*o|--output(?:-document)?|-outfile|>)[= ]*["']?([^\s"'\x60;|&]+)`)
+	linkEnd     = regexp.MustCompile(`https?://[^\s"'\x60;|&)]+`)
+	runsAFile   = regexp.MustCompile(`(?i)(?:\b(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby|source)\s+(?:-\S+\s+)*|\bchmod\s+\S*[x7]\S*\s+|(?:^|[\s;&|])\.\s+|(?:^|[;&|])\s*(?:&\s*)?\.[\\/])["']?([^\s"'\x60;|&]+)`)
+)
+
+// runsFetched reports a line that runs a file it or a line before downloaded,
+// and remembers what this one downloads.
+func runsFetched(line string, fetched map[string]bool) []int {
+	from := 0
+	if fetch := fetchesWith.FindStringIndex(line); fetch != nil {
+		if len(fetched) == 0 {
+			from = fetch[1]
+		}
+		names := linkEnd.FindAllString(line, -1)
+		for _, saved := range savedAs.FindAllStringSubmatch(line, -1) {
+			names = append(names, saved[1])
+		}
+		for _, name := range names {
+			if name = path.Base(name); name != "." && name != "/" && name != "-" {
+				fetched[name] = true
+			}
+		}
+	}
+	if len(fetched) > 0 {
+		for _, run := range runsAFile.FindAllStringSubmatchIndex(line, -1) {
+			if run[0] >= from && fetched[path.Base(line[run[2]:run[3]])] {
+				return run[:2]
+			}
+		}
+	}
+	return nil
+}
+
+func riskyLines(name, text string) (found []string) {
+	fetched := map[string]bool{}
+	// A command over several lines is one line, as the shell reads it.
+	number := 1
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		line, at := strings.TrimSuffix(lines[i], "\r"), number
+		for number++; strings.HasSuffix(line, "\\") && i+1 < len(lines); number++ {
+			i++
+			line = strings.TrimSuffix(line, "\\") + " " + strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))
+		}
+		where := name + ", line " + strconv.Itoa(at)
+		// Letters no one sees: text drawn backwards, and tags outside a flag.
+		if strings.ContainsAny(line, "\u202d\u202e") || !strings.Contains(line, "\U0001F3F4") && strings.ContainsFunc(line, func(r rune) bool { return r >= 0xE0000 && r <= 0xE007F }) {
+			found = append(found, "holds letters that do not show · "+where)
+		}
+		quote := func(does string, hit []int) {
+			words := strings.Join(strings.Fields(ansi.Strip(strings.ToValidUTF8(line[max(0, hit[0]-40):], ""))), " ")
+			found = append(found, does+" · "+where+": "+clipRunes(words, 140))
+		}
+		if hit := runsFetched(line, fetched); hit != nil {
+			quote("runs a file it downloads", hit)
+		}
+		small := strings.ToLower(line)
+		for _, risk := range skillRisks {
+			if !slices.ContainsFunc(strings.Fields(risk.words), func(word string) bool { return strings.Contains(small, word) }) {
+				continue
+			}
+			if hit := risk.line.FindStringIndex(line); hit != nil {
+				if before := line[:hit[0]]; risk.does == readsKeys && strings.HasSuffix(name, ".md") && toldNotTo.MatchString(before) ||
+					risk.does == setsAside && quotedAs.MatchString(before) { // quoted, as an example of it
+					continue
+				}
+				quote(risk.does, hit)
+			}
+		}
+	}
+	return found
+}
+
+// rating is the check in two words. It never says a skill is safe: it only
+// says what its files hold.
+func (c skillCheck) rating() string {
+	if len(c.found) > 0 {
+		return "Be careful"
+	}
+	if len(c.unread) > 0 {
+		return "Not all read"
+	}
+	return "Looks fine"
+}
+
+// first is the check in one line for a list of many, or "" when all of it was
+// read and nothing stood out.
+func (c skillCheck) first() string {
+	switch {
+	case len(c.found) > 0:
+		return c.found[0]
+	case len(c.unread) > 0:
+		return "not read (too large, or not text): " + someOf(c.unread)
+	}
+	return ""
+}
+
+func (c skillCheck) String() string {
+	text := "Skill check · " + c.rating()
+	if len(c.found) == 0 {
+		text += ": nothing stood out in what was read."
+	}
+	for i, one := range c.found {
+		if i == 5 {
+			text += fmt.Sprintf("\n- and %d more", len(c.found)-i)
+			break
+		}
+		text += "\n- " + one
+	}
+	if len(c.unread) > 0 {
+		text += "\nNot read (too large, or not text): " + someOf(c.unread) + "."
+	}
+	return text
+}
+
+// check reads the skill's own folder, or its whole plugin when it uses more.
+func (l skillLocation) check() skillCheck {
+	path := filepath.Join(l.root.Name(), l.path)
+	if filepath.Base(l.path) != "SKILL.md" {
+		return checkSkill(path) // one file in the project, not a folder
+	}
+	if body, err := os.ReadFile(path); l.plugin != "" && err == nil && (strings.Contains(string(body), "PLUGIN_ROOT") || strings.Contains(string(body), "../")) {
+		return checkSkill(l.plugin)
+	}
+	return checkSkill(filepath.Dir(path))
+}
+
+// pluginSkillCheck checks a plugin that brings skills, whole: they use files
+// anywhere in it.
+func pluginSkillCheck(plugin installedPlugin) (check skillCheck, skills bool) {
+	if len(pluginSkillFolders(plugin.Path)) == 0 {
+		return check, false
+	}
+	return checkSkill(plugin.Path), true
 }

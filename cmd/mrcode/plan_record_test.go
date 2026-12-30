@@ -14,14 +14,14 @@ func TestNewPlanFilesTheOpenOne(t *testing.T) {
 	m.root, m.stateDir = t.TempDir(), t.TempDir()
 	first := "# Days\n- [ ] **1** list days\n      check: true\n"
 	second := "# Months\n- [ ] **1** list months\n      check: true\n"
-	one, err := m.lockPlan([]byte(first))
+	one, err := m.lockPlan([]byte(first), "")
 	if err != nil || one.Name != "Days" || one.Project != m.root {
 		t.Fatalf("first plan: %+v %v", one, err)
 	}
 	if err := writeState(filepath.Join(m.stateDir, "jobs", one.ID, "receipt.json"), []byte("{}"), true); err != nil {
 		t.Fatal(err)
 	}
-	two, err := m.lockPlan([]byte(second))
+	two, err := m.lockPlan([]byte(second), "")
 	if err != nil || two.Name != "Months" {
 		t.Fatalf("approving a second plan failed: %v", err)
 	}

@@ -119,10 +119,7 @@ func (m *model) remoteFacts() remoteFacts {
 	f.PlanLocked = m.sessionPlan != "" && !m.working && m.board.Total == 0
 	f.Permission = map[string]string{"auto": "Auto", "edits": "Edits", "trusted": "Trusted"}[m.permissionMode]
 
-	activeModel := m.modelName
-	if m.coderModel != "" || m.orchestraRole != "" {
-		_, activeModel = m.activeOrchestraRole()
-	}
+	_, activeModel := m.activeOrchestraRole()
 	if activeModel != "" {
 		shown := m.servingModel(activeModel)
 		_, name, namespaced := strings.Cut(shown, "/")
@@ -131,8 +128,8 @@ func (m *model) remoteFacts() remoteFacts {
 		}
 		f.Model, f.Backup = name, shown != activeModel
 	}
-	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
-		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
+	if limit := m.contextLimits[activeModel]; limit > 0 && m.promptUsed() > 0 && footerShows("context") {
+		pct := int(float64(m.promptUsed()) / float64(limit) * 100)
 		text := fmt.Sprintf("%d%%", pct)
 		if pct == 0 {
 			text = "<1%"

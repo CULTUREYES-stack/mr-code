@@ -31,9 +31,7 @@ func newComposer() textarea.Model {
 	return input
 }
 
-// fitInput grows the message box to the text, up to its maximum. A box fixed at
-// three rows hides what you wrote as soon as the message is longer than the box,
-// and then you cannot check your own words before sending them.
+// fitInput grows the message box to the text, up to its maximum.
 func (m *model) fitInput() {
 	// The box must be as wide as the screen it sits in, on the first frame as
 	// well as after a resize; otherwise the placeholder is cut in half.

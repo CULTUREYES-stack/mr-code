@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,13 +56,9 @@ func openAfter(row taskRow) string {
 	return "open · " + failedTimes(row.Tries)
 }
 
-// taskBoard is what the owner sees: every task, its state, and what still blocks
-// the plan. It is the single answer every screen reads, so the header, the
-// cards and /proof can never disagree.
-//
-// A task is built when its latest check passed. Built tasks stay built while
-// the rest of the work goes on; the plan is proven only by the final proof,
-// which runs every check on one set of files.
+// taskBoard is every task, its state and what still blocks the plan. Every
+// screen reads it. A task is built when its latest check passed; the plan is
+// proven only by the final proof, which runs every check on one set of files.
 type taskBoard struct {
 	SpecID      string
 	WorkspaceID string
@@ -104,6 +101,7 @@ type taskRow struct {
 	Tries  int
 	Why    string   // what the last failed check said
 	Seen   []string // what Mr. Code saw of it beside its check
+	Mended []string // the faults it was repaired of, as /proof tells them
 }
 
 // Count is the short count every screen shows: built while the work runs,
@@ -160,6 +158,7 @@ type finalProof struct {
 	Workspace string   `json:"workspace"`
 	At        string   `json:"at"`
 	Failed    []string `json:"failed,omitempty"`
+	Same      int      `json:"same,omitempty"` // times in a row it failed alike on the same files
 	// ProofVersion is the rule this proof was earned under.
 	ProofVersion int `json:"proof_version,omitempty"`
 }
@@ -252,9 +251,9 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		// final proof only find breaks; they never spend a task's tries.
 		seen := map[string]bool{}
 		for _, run := range runs {
-			// Opened again because the design changed, not because it broke: it
+			// Opened again because the design changed or Main found it wrong: it
 			// has only its own files, and its tries begin here.
-			if run.By == "design" {
+			if run.By == "design" || run.By == "main" {
 				break
 			}
 			if passed(run) {
@@ -348,7 +347,11 @@ func (m *model) evaluateSpec(ctx context.Context, s spec.Spec) (taskBoard, error
 		board.Details += "Still open: " + board.Open + "\n"
 	}
 	for _, cause := range m.causes(s.ID) {
-		board.Details += "Task " + cause.Task + " · the fault was in " + strings.TrimSpace(faultPlaces[cause.Where].named+" "+cause.Line) + ": " + ansi.Strip(sentence(cause.Shown)) + "\n"
+		line := "Task " + cause.Task + " · the fault was in " + strings.TrimSpace(faultPlaces[cause.Where].named+" "+cause.Line) + ": " + ansi.Strip(sentence(cause.Shown)) + "\n"
+		board.Details += line
+		if i := slices.IndexFunc(board.Rows, func(row taskRow) bool { return row.ID == cause.Task && row.Passed }); i >= 0 {
+			board.Rows[i].Mended = append(board.Rows[i].Mended, line)
+		}
 	}
 	return board, nil
 }
@@ -359,10 +362,8 @@ func (m *model) readSpec() spec.Spec {
 	return plan
 }
 
-// refreshBoard re-evaluates the locked blueprint and stores the result. It is
-// called only at the moments proof can change — a check finished, a lock or
-// unlock, /proof — never from View(). Evaluating runs git and hashes files, so
-// doing it on every keystroke is what made the composer feel slow.
+// refreshBoard evaluates the locked plan and keeps the result. Call it when
+// proof can change, never from View: it runs git and hashes files.
 func (m *model) refreshBoard(ctx context.Context) {
 	if !m.blueprintLocked || m.project == nil {
 		return
@@ -379,14 +380,27 @@ func (m *model) refreshBoard(ctx context.Context) {
 // Receipts written before these checks were unified cannot establish proof.
 const currentProofVersion = 2
 
-// brief is the board a model works from: number, name and state of each task.
-// The check of the task at hand is told beside it.
+// brief is the board a model works from: number, name and state of each open
+// task, and the numbers of the finished ones, whose names are in the plan.
+// What they were repaired of stays in /proof. The check of the task at hand is
+// told beside it.
 func (b taskBoard) brief() string {
 	details := b.Details
+	var done []string
 	for _, row := range b.Rows {
+		if row.Passed {
+			done = append(done, row.ID)
+			for _, gone := range append(row.Mended, rowLine(row)+"\n") {
+				details = strings.Replace(details, gone, "", 1)
+			}
+			continue
+		}
 		short := row
 		short.Check, short.Seen = "", nil
 		details = strings.Replace(details, rowLine(row)+"\n", rowLine(short)+"\n", 1)
+	}
+	if len(done) > 0 {
+		details = "✓ Finished: " + strings.Join(done, ", ") + "\n" + details
 	}
 	return details
 }

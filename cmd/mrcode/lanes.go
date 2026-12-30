@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,13 +18,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// lane is one background worker (a Coder, an advisor batch, a check or a long
-// command) while Main stays free to read the owner's words and answer.
-//
-// A lane finished while a tool waits for it fills result and closes doneCh,
-// and that waiting tool returns the result: no note goes out, so the result
-// arrives exactly once. A lane that finishes with nobody waiting sends its
-// note to the main loop instead. claim and claimed keep those two paths apart.
+// bgLane is one background worker: a Coder, a batch of advisors, a check or a
+// long command. Its result arrives once: through the tool that waits for it
+// (result, doneCh) or, with nobody waiting, as a note to the main loop. claim
+// and claimed keep the two apart.
 type bgLane struct {
 	id      string
 	label   string
@@ -38,6 +34,7 @@ type bgLane struct {
 	tasks   []string // built here, each on its own files; none for one mended alone
 	rests   int      // of them, paused with their last step ended
 	stopped bool
+	byMain  atomic.Bool // Main ended it, and goes on without it
 	done    bool
 	result  agent.ToolResult
 	err     error
@@ -69,6 +66,7 @@ type laneSet struct {
 	lanes map[string]*bgLane
 	seq   int
 	turn  *laneTurn
+	team  []*teamMember // who works now, in a lane or not
 	kept  []laneDoneMsg // ended between two turns of a run with no screen
 	// unread counts the notes on their way to Main in this turn.
 	unread   atomic.Int32
@@ -573,10 +571,8 @@ func (msg laneDoneMsg) note() string {
 }
 
 // checkGate refuses a model's file-changing tool while Mr. Code's own check
-// runs, so the check sees stable files. The check's own command is marked
-// proof or plan check, and the owner's own command is theirs; neither is
-// refused. An owner command that changes files makes the running check not
-// count and it runs again, as assessCheck already records.
+// runs. The check's own command and the owner's are not refused; files the
+// owner changes make the check run again.
 func checkGate(ctx context.Context, m *model, call provider.ToolCall) error {
 	if atomic.LoadInt32(&m.ownChecks) == 0 && !m.checkLaneActive() || !changeTools[call.Name] {
 		return nil
@@ -647,7 +643,7 @@ func (m *model) endOwnChecks() {
 // markedForCheck says whether this context carries Mr. Code's own check mark,
 // the proof or the plan check mark the project puts on a check's command.
 func markedForCheck(ctx context.Context) bool {
-	return tools.IsProofCommand(ctx) || tools.IsPlanCheck(ctx)
+	return tools.IsProofCommand(ctx) || tools.IsPlanCheck(ctx) || tools.HasCheckAmong(ctx)
 }
 
 // coderLaneActive says whether a Coder is working in a lane now.
@@ -696,13 +692,11 @@ func (m *model) besideCommand(ctx context.Context, call provider.ToolCall) bool 
 	if call.Name != "run_command" || m.project == nil || tools.IsOwnerCommand(ctx) || markedForCheck(ctx) {
 		return false
 	}
-	var args struct{ Command string }
-	if json.Unmarshal(call.Arguments, &args) != nil {
-		return false
-	}
-	command := strings.TrimSpace(m.project.PlainCommand(args.Command))
-	plan := m.readSpec()
-	return command != "" && !slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.Check == command })
+	commands, plan := commandsFromArgs(call.Arguments), m.readSpec()
+	return len(commands) > 0 && !slices.ContainsFunc(commands, func(command string) bool {
+		command = strings.TrimSpace(m.project.PlainCommand(command))
+		return slices.ContainsFunc(plan.Tasks, func(t spec.Task) bool { return t.Check == command })
+	})
 }
 
 // mendWaits says which command of Main's still runs: a mend starts, or goes

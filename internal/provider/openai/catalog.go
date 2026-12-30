@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,9 +27,11 @@ func decodeModels(data []byte) ([]Model, error) {
 	}
 	// A provider that names each model's kind (Together) lists base, image,
 	// embedding and other models that cannot chat: only chat models are kept.
+	// Where no kind is called chat, language is the one that chats (Vercel).
+	named := slices.ContainsFunc(list.Data, func(m Model) bool { return m.Type == "chat" })
 	chat := list.Data[:0]
 	for _, entry := range list.Data {
-		if !notChat[entry.Type] {
+		if !notChat[entry.Type] || entry.Type == "language" && !named {
 			chat = append(chat, entry)
 		}
 	}
@@ -52,13 +55,18 @@ func (m Model) Efforts() (levels []string, listed bool) {
 		if m.Reasoning.Efforts == nil {
 			return AllEfforts, true
 		}
-		for _, level := range AllEfforts {
-			for _, own := range m.Reasoning.Efforts {
-				if own == level {
-					levels = append(levels, level)
-				}
+		// Every level it names, in its own words; one no other names goes last.
+		place := func(level string) int {
+			if level == "min" {
+				level = "minimal"
 			}
+			if at := slices.Index(AllEfforts, level); at >= 0 {
+				return at
+			}
+			return len(AllEfforts)
 		}
+		levels = slices.Clone(m.Reasoning.Efforts)
+		slices.SortStableFunc(levels, func(a, b string) int { return place(a) - place(b) })
 		return levels, true
 	}
 	if len(m.Supports) != 0 {
@@ -87,13 +95,14 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 			_ = json.Unmarshal(list, &m.Reasoning.Efforts)
 		}
 	}
+	m.efforts(raw)
 	_ = json.Unmarshal(raw["name"], &m.Name)
 	_ = json.Unmarshal(raw["display_name"], &m.DisplayName)
 	_ = json.Unmarshal(raw["architecture"], &m.Architecture)
 	_ = json.Unmarshal(raw["supported_parameters"], &m.Supports)
 	var top map[string]json.RawMessage
 	_ = json.Unmarshal(raw["top_provider"], &top)
-	for _, said := range []json.RawMessage{top["max_completion_tokens"], raw["max_completion_tokens"], raw["max_output_tokens"]} {
+	for _, said := range []json.RawMessage{top["max_completion_tokens"], raw["max_completion_tokens"], raw["max_output_tokens"], raw["max_tokens"]} {
 		if n, ok := number(said); ok && n > 0 && m.MaxOutput == 0 {
 			m.MaxOutput = int(n)
 		}
@@ -101,7 +110,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	var metadata map[string]json.RawMessage
 	_ = json.Unmarshal(raw["metadata"], &metadata)
 	for _, fields := range []map[string]json.RawMessage{raw, metadata} {
-		for _, name := range []string{"context_length", "context_window", "max_context_length", "max_model_len"} {
+		for _, name := range []string{"context_length", "context_window", "max_context_length", "max_model_len", "max_input_tokens"} {
 			if n, ok := number(fields[name]); ok && n > 0 && m.ContextLength == 0 {
 				m.ContextLength = int(n)
 			}
@@ -112,6 +121,9 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		if m.Pricing.Prompt == "" && inSaid && outSaid && inEach < 0.001 && outEach < 0.001 {
 			m.Pricing.Prompt = json.Number(strconv.FormatFloat(inEach, 'g', -1, 64))
 			m.Pricing.Completion = json.Number(strconv.FormatFloat(outEach, 'g', -1, 64))
+			if cached, ok := number(fields["cached_price"]); ok && cached < 0.001 {
+				m.Pricing.Cached = json.Number(strconv.FormatFloat(cached, 'g', -1, 64))
+			}
 		}
 		var pricing map[string]json.RawMessage
 		if json.Unmarshal(fields["pricing"], &pricing) != nil || m.Pricing.Prompt != "" {
@@ -126,12 +138,123 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		out, outOK := tokenPrice(pricing, "completion", outName)
 		if inOK && outOK {
 			m.Pricing.Prompt, m.Pricing.Completion = in, out
+			// Remembered text: OpenRouter's name for it, and Together's.
+			for _, name := range []string{"input_cache_read", "cached_input"} {
+				if cached, ok := number(pricing[name]); ok && m.Pricing.Cached == "" {
+					if name == "cached_input" {
+						cached /= 1e6
+					}
+					m.Pricing.Cached = json.Number(strconv.FormatFloat(cached, 'g', -1, 64))
+				}
+			}
 			if each, ok := number(pricing["request"]); ok && each > 0 {
 				m.Pricing.Request = json.Number(strconv.FormatFloat(each, 'g', -1, 64))
 			}
 		}
 	}
+	// OpenRouter: the company that serves it can give less room than the model has.
+	if n, ok := number(top["context_length"]); ok && n > 0 && int(n) < m.ContextLength {
+		m.ContextLength = int(n)
+	}
+	m.steps(raw["pricing"])
+	m.takes(raw)
 	return nil
+}
+
+// efforts reads the levels where a list writes them its own way: Anthropic,
+// each level with yes or no; DeepSeek; Mistral.
+func (m *Model) efforts(raw map[string]json.RawMessage) {
+	if m.Reasoning != nil {
+		return
+	}
+	var able struct {
+		Effort map[string]json.RawMessage
+	}
+	if json.Unmarshal(raw["capabilities"], &able) == nil && able.Effort != nil {
+		m.Reasoning = &Reasoning{}
+		for level, data := range able.Effort {
+			var one struct{ Supported bool }
+			if json.Unmarshal(data, &one) == nil && one.Supported {
+				m.Reasoning.Listed = true
+				m.Reasoning.Efforts = append(m.Reasoning.Efforts, level)
+			}
+		}
+		slices.Sort(m.Reasoning.Efforts)
+		return
+	}
+	var own struct {
+		Levels  []string `json:"supported_levels"`
+		Default string   `json:"default_level"`
+	}
+	_ = json.Unmarshal(raw["effort"], &own)
+	if len(own.Levels) == 0 {
+		_ = json.Unmarshal(raw["reasoning_efforts"], &own.Levels)
+	}
+	if len(own.Levels) > 0 {
+		m.Reasoning = &Reasoning{Efforts: own.Levels, Listed: true, Default: own.Default}
+	}
+}
+
+// steps reads the prices of longer requests: Requesty's list of thresholds,
+// OpenRouter's overrides.
+func (m *Model) steps(data json.RawMessage) {
+	var list []map[string]json.RawMessage
+	var one struct{ Overrides []map[string]json.RawMessage }
+	from, in, out, cached := "prompt_tokens_threshold", "input_price", "output_price", "cached_price"
+	if json.Unmarshal(data, &list) != nil {
+		if json.Unmarshal(data, &one) != nil {
+			return
+		}
+		list = one.Overrides
+		from, in, out, cached = "min_prompt_tokens", "prompt", "completion", "input_cache_read"
+	}
+	for _, step := range list {
+		var p Price
+		over, ok := number(step[from])
+		for name, into := range map[string]*json.Number{in: &p.Prompt, out: &p.Completion, cached: &p.Cached} {
+			if each, said := number(step[name]); said && each >= 0 && each < 0.001 {
+				*into = json.Number(strconv.FormatFloat(each, 'g', -1, 64))
+			}
+		}
+		switch {
+		case !ok || p.Prompt == "" || p.Completion == "":
+		case over == 0:
+			m.Pricing.Price = p
+		default:
+			m.Pricing.Above = append(m.Pricing.Above, PriceAbove{p, int(over)})
+		}
+	}
+}
+
+// takes reads whether a model sees pictures and calls tools, where the list
+// says so in words of its own: Mistral, Moonshot, Requesty and Anthropic.
+func (m *Model) takes(raw map[string]json.RawMessage) {
+	yes := func(data json.RawMessage) (is, said bool) {
+		var one struct{ Supported *bool }
+		if json.Unmarshal(data, &is) == nil && len(data) > 0 && string(data) != "null" {
+			return is, true
+		}
+		if json.Unmarshal(data, &one) == nil && one.Supported != nil {
+			return *one.Supported, true
+		}
+		return false, false
+	}
+	var able map[string]json.RawMessage
+	_ = json.Unmarshal(raw["capabilities"], &able)
+	if len(m.Architecture.InputModalities) == 0 {
+		for _, data := range []json.RawMessage{able["vision"], able["image_input"], raw["supports_image_in"], raw["supports_vision"]} {
+			if sees, said := yes(data); said {
+				m.Architecture.InputModalities = []string{"text"}
+				if sees {
+					m.Architecture.InputModalities = []string{"text", "image"}
+				}
+				break
+			}
+		}
+	}
+	if chats, said := yes(able["completion_chat"]); said && !chats && m.Type == "" {
+		m.Type = "embedding" // it holds no chat
+	}
 }
 
 // tokenPrice is the price of one token in dollars, only where the provider's

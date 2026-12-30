@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,11 +12,9 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
 )
 
-// A design is shaped by what is being made. Screens, looks and languages are
-// asked for only where people meet screens; everything else is designed from
-// what goes in to what comes out. Every design says what must stay true and
-// what it rests on, so the plan can be held to it and a wrong decision can be
-// named.
+// A design is shaped by what is made: screens, looks and languages only where
+// people meet screens. Every design says what must stay true and what it rests
+// on, so the plan is held to it.
 
 const (
 	mustStay = "What must stay true"
@@ -90,7 +89,7 @@ func designShape(kind string) string {
 	return b.String()
 }
 
-var designLine = regexp.MustCompile(`(?m)^\s*[-*]\s+\*\*([SKFD]\d+)\*\*`)
+var designLine = regexp.MustCompile(`(?m)^\s*[-*]\s+\*\*([SKFD]\d+)(?:\s*[—–:-]\s*([^*\n]+))?\*\*`)
 
 // designLines are the numbered lines of a design, by name, each with all that
 // stands under it.
@@ -125,11 +124,14 @@ func apartFromStudy(study, design string) string {
 		return ""
 	}
 	lower := strings.ToLower(design)
-	var apart []string
+	var apart, unnamed []string
 	for _, name := range findings {
 		if !strings.Contains(lower, strings.ToLower(name)) {
-			apart = append(apart, "nothing in the design names what the study found on \""+name+"\"")
+			unnamed = append(unnamed, "\""+name+"\"")
 		}
+	}
+	if len(unnamed) > 0 {
+		apart = append(apart, "findings of the study not named here by their title: "+strings.Join(unnamed, ", ")+". Covered in other words is fine")
 	}
 	names, body := designLines(design)
 	for _, name := range names {
@@ -185,7 +187,7 @@ func (p beginPart) complete(text, kind string) error {
 	}
 	for _, fault := range faults {
 		if fault != nil {
-			return fault
+			return noted{fault}
 		}
 	}
 	return nil
@@ -199,7 +201,7 @@ var (
 // designSays is a K or F line as the plan carries it: the approved words, and
 // how the design says it is shown.
 func designSays(line string) (text, shown string) {
-	line = strings.TrimSpace(designLine.ReplaceAllString(line, ""))
+	line = strings.TrimSpace(designLine.ReplaceAllString(line, "$2"))
 	if at := testField.FindStringIndex(line); at != nil {
 		line, shown = line[:at[0]], strings.TrimSpace(line[at[1]:])
 	}
@@ -253,10 +255,9 @@ func (m *model) fromDesign(plan string) string {
 var designName = regexp.MustCompile(`\b[SKFD]\d+\b`)
 
 // lockFault says why a plan cannot be locked: something of the approved
-// design or of the plan before it is gone without a word, or a condition has
-// nothing that shows it.
+// design or of the plan before it is gone without a word.
 func (m *model) lockFault(body, before string) string {
-	b, plan := spec.ReadBlueprint(body), spec.Parse(body)
+	b := spec.ReadBlueprint(body)
 	has := map[string]bool{}
 	for _, c := range b.Conditions() {
 		has[c.ID] = true
@@ -283,13 +284,6 @@ func (m *model) lockFault(body, before string) string {
 		if m.fromDesign(body) != body {
 			gaps = append(gaps, "it words a line of the approved design differently. Send it with propose_plan; the approved words are filled in")
 		}
-		for _, c := range b.Conditions() {
-			for _, name := range designName.FindAllString(c.Because, -1) {
-				if !slices.Contains(names, name) {
-					gaps = append(gaps, c.ID+" rests on "+name+", which the approved design does not have")
-				}
-			}
-		}
 	}
 	left := strings.Join(b.NotInPlan, "\n")
 	accepted := spec.ReadBlueprint(before).Conditions()
@@ -309,10 +303,26 @@ func (m *model) lockFault(body, before string) string {
 	if len(dropped) > 0 {
 		gaps = append(gaps, "it drops "+strings.Join(dropped, "; ")+". Keep each one. One the owner agreed to drop goes under \"Not in this plan\" with the reason")
 	}
-	if unproven := spec.Unproven(b, plan); len(unproven) > 0 {
-		gaps = append(gaps, "it is missing "+strings.Join(unproven, "; "))
-	}
 	return strings.Join(gaps, ". Also, ")
+}
+
+// restsOnNothing names the conditions that rest on a line the approved design
+// does not have.
+func (m *model) restsOnNothing(body string) string {
+	design := m.heldDesign()
+	if design == "" {
+		return ""
+	}
+	names, _ := designLines(design)
+	var gaps []string
+	for _, c := range spec.ReadBlueprint(body).Conditions() {
+		for _, name := range designName.FindAllString(c.Because, -1) {
+			if !slices.Contains(names, name) {
+				gaps = append(gaps, c.ID+" rests on "+name+", which the approved design does not have")
+			}
+		}
+	}
+	return strings.Join(gaps, "; ")
 }
 
 // conditionChanges are the conditions a new plan drops or changes.
@@ -336,7 +346,6 @@ func conditionChanges(old, text string) string {
 // redesignFault holds a design that replaces an approved one, while its plan
 // is open, to its reason: which decision fell, and what stands there now.
 func (m *model) redesignFault(text, why string) error {
-	// After a corrected study there is none: the study is the reason.
 	old := m.beginText("design.md")
 	if _, _, _, open := m.openPlan(); !open || old == "" {
 		return nil
@@ -371,7 +380,7 @@ func designChanges(old, text string) string {
 // lineChanges lists numbered lines that are gone, changed or new.
 func lineChanges(names []string, was map[string]string, added []string, now map[string]string) string {
 	plain := func(line string) string {
-		return strings.TrimSpace(designLine.ReplaceAllString(line, ""))
+		return strings.TrimSpace(designLine.ReplaceAllString(line, "$2"))
 	}
 	var out []string
 	for _, name := range names {
@@ -412,13 +421,9 @@ func namesToPlan(design string) string {
 	return said
 }
 
-// designOfPlan is the design the owner approved last, also after a corrected
-// study took it away from an open plan.
+// designOfPlan is the design the open plan or the next one is made for.
 func (m *model) designOfPlan() string {
-	if text := m.beginText("design.md"); text != "" {
-		return text
-	}
-	return m.beginText("design.kept.md")
+	return cmp.Or(m.beginText("design.md"), m.beginText("design.kept.md"))
 }
 
 // holdForDesign holds the open plan while the owner's new design has no plan

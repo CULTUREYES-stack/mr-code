@@ -63,7 +63,7 @@ func TestSelfCheckEvidence(t *testing.T) {
 			t.Error("a build nobody checked says nothing")
 		}
 		out := captureOutput(t, func() {
-			if err := report([]verifyResult{{Name: "starts", State: checkPassed}, checkSandboxOn("windows")}); err != nil {
+			if err := report([]verifyResult{{Name: "starts", State: checkPassed}, {Name: "sandbox", State: checkSkipped, Detail: "skipped: not here"}}); err != nil {
 				t.Errorf("a skipped check failed the run: %v", err)
 			}
 		})
@@ -91,7 +91,7 @@ func TestSelfCheckEvidence(t *testing.T) {
 	if err := checkDaily(); err != nil {
 		t.Error(err)
 	}
-	if tools.SandboxAvailable() != tools.SandboxNone {
+	if held := tools.HeldHere(); held != tools.SandboxNone && held != tools.SandboxOpenNet {
 		if r := checkSandboxOn(runtime.GOOS); r.State != checkPassed || !strings.Contains(r.Detail, "network closed") {
 			t.Errorf("a working sandbox: %+v", r)
 		}
@@ -101,6 +101,9 @@ func TestSelfCheckEvidence(t *testing.T) {
 		// The same system without its sandbox program fails, it is not skipped.
 		curl, _ := exec.LookPath("curl")
 		t.Run("missing", func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("the sandbox there is Windows itself")
+			}
 			bin := t.TempDir()
 			if err := os.Symlink(curl, filepath.Join(bin, "curl")); err != nil {
 				t.Fatal(err)

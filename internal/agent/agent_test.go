@@ -430,8 +430,9 @@ func TestMidWorkReplyStaysAndTheReasonIsPlain(t *testing.T) {
 	}
 }
 
-// The same failing step with the same result, round after round, pauses the
-// turn for the owner at same_step_pause; 0 never pauses.
+// The same failing step with the same result, round after round: the model is
+// told at same_step_pause and takes another way; as many again pause the turn
+// for the owner. 0 does neither.
 func TestTheSameFailingStepPausesForTheOwner(t *testing.T) {
 	before := Limits.SameStepPause
 	defer func() { Limits.SameStepPause = before }()
@@ -458,8 +459,8 @@ func TestTheSameFailingStepPausesForTheOwner(t *testing.T) {
 	if last.Role != "assistant" || !strings.Contains(last.Content, "Paused") || strings.Contains(last.Content, "/settings") {
 		t.Fatalf("the pause is not in the conversation: %+v", last)
 	}
-	if err != nil || !turn.NeedsOwner || !strings.Contains(turn.AssistantText, "same_step_pause") || len(p.requests) != 3 {
-		t.Fatalf("did not pause after 3 same rounds: requests=%d needsOwner=%v text=%q err=%v", len(p.requests), turn.NeedsOwner, turn.AssistantText, err)
+	if err != nil || !turn.NeedsOwner || !strings.Contains(turn.AssistantText, "same_step_pause") || len(p.requests) != 6 || strings.Count(requestsText(p.requests[5]), "nothing changing.\n- Another way") != 1 {
+		t.Fatalf("Main is told at 3 same rounds, once, and the owner asked at 6: requests=%d needsOwner=%v text=%q err=%v", len(p.requests), turn.NeedsOwner, turn.AssistantText, err)
 	}
 	Limits.SameStepPause = 0
 	p = &eventProvider{responses: responses(10)}
@@ -592,6 +593,76 @@ func TestLooksRunTogetherAndEditsInOrder(t *testing.T) {
 	for i, m := range sent[len(sent)-4:] {
 		if room, _ := strconv.Atoi(m.Content); m.ToolCallID != fmt.Sprint(i) || i != 2 && room < 900<<10 {
 			t.Errorf("result %d: %+v", i, m)
+		}
+	}
+}
+
+// A step that waited for something new never ran: it is no repeat, and the
+// turn does not pause for it.
+func TestAStepThatNeverRanIsNoRepeat(t *testing.T) {
+	defer func(before int) { Limits.SameStepPause = before }(Limits.SameStepPause)
+	Limits.SameStepPause = 3
+	steer, asked := make(chan string, 1), 0
+	tool := ToolFunc{ToolSpec: provider.ToolSpec{Name: "run", Parameters: map[string]any{"type": "object"}}, Run: func(context.Context, json.RawMessage) (ToolResult, error) {
+		return ToolResult{Content: "ran"}, nil
+	}}
+	registry, err := NewToolRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := (&Agent{Tools: registry, Steer: steer, Provider: eachAsk(func() provider.Event {
+		if asked++; asked > 9 {
+			return provider.Event{TextDelta: "Done."}
+		}
+		steer <- "something new"
+		return provider.Event{ToolCalls: []provider.ToolCall{{ID: "c", Name: "run", Arguments: json.RawMessage(`{}`)}}}
+	})}).RunTurn(context.Background(), nil, "go")
+	if err != nil || turn.Paused || turn.AssistantText != "Done." {
+		t.Fatalf("paused for a step that never ran: %+v %v", turn.AssistantText, err)
+	}
+}
+
+type eachAsk func() provider.Event
+
+func (f eachAsk) Stream(context.Context, provider.Request) (provider.Stream, error) {
+	return &eventStream{events: []provider.Event{f()}}, nil
+}
+
+func requestsText(r provider.Request) string {
+	var out strings.Builder
+	for _, m := range r.Messages {
+		out.WriteString(m.Content + "\n")
+	}
+	return out.String()
+}
+
+// Step after step for one thing each is said, with the ways this role has; a
+// step that asks for several starts the count again.
+func TestOneThingAtATimeIsSaid(t *testing.T) {
+	tool := func(name string) Tool {
+		return ToolFunc{ToolSpec: provider.ToolSpec{Name: name, Parameters: map[string]any{"type": "object"}}, Run: func(context.Context, json.RawMessage) (ToolResult, error) { return ToolResult{}, nil }}
+	}
+	registry, err := NewToolRegistry(tool("read_file"), tool("batch_read"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{Tools: registry}
+	call := func(name, args string) provider.ToolCall {
+		return provider.ToolCall{Name: name, Arguments: json.RawMessage(args)}
+	}
+	one := []provider.ToolCall{call("read_file", `{"path":"a"}`)}
+	for i := 1; i < oneAtATime; i++ {
+		if said := a.oneThing(one); said != "" {
+			t.Fatalf("step %d: %s", i, said)
+		}
+	}
+	if said := a.oneThing(one); !strings.Contains(said, "last 5 steps") || !strings.Contains(said, "batch_read") || strings.Contains(said, "run_command") {
+		t.Fatal(said)
+	}
+	for _, several := range [][]provider.ToolCall{append(one, one...), {call("batch_read", `{"paths":["a","b"]}`)}, {call("run_command", `{"commands":["a","b"]}`)}, {call("write_file", `{}`)}} {
+		a.alone = oneAtATime - 1
+		if said := a.oneThing(several); said != "" || a.alone != 0 {
+			t.Fatalf("%v: %s", several, said)
 		}
 	}
 }

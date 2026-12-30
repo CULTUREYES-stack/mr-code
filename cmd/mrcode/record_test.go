@@ -33,7 +33,7 @@ func TestTheProjectKeepsItsRecordInMRCODE(t *testing.T) {
 	before := project.Workspace(context.Background())
 
 	plan := "# Days\n- [ ] **1** list days\n      check: true\n"
-	record, err := m.lockPlan([]byte(plan))
+	record, err := m.lockPlan([]byte(plan), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestTheFirstRecordKeepsTheProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := project.Workspace(context.Background())
-	if _, err := m.lockPlan([]byte("# Days\n- [ ] **1** list days\n      check: true\n")); err != nil {
+	if _, err := m.lockPlan([]byte("# Days\n- [ ] **1** list days\n      check: true\n"), ""); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(m.root, tools.OwnRules)); err != nil || !strings.HasPrefix(string(data), tools.RecordStart) {
@@ -255,7 +255,7 @@ func TestARecordThatQuotesItsMarksStaysOneCopy(t *testing.T) {
 	}
 	stacked := rules + "\n" + copyOf("- 2026-12-19 · Plan approved: Days (2 tasks)") + "')<0)throw 1\"\n- [ ] **2** show days\n" + tools.RecordEnd + "\n\n" +
 		copyOf("- 2026-12-19 · Plan approved: Days (2 tasks)", "- 2026-12-19 · Task 1 proven: list days")
-	if _, err := m.lockPlan([]byte(plan)); err != nil {
+	if _, err := m.lockPlan([]byte(plan), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(file, []byte(stacked), 0644); err != nil {
@@ -285,5 +285,40 @@ func TestARecordThatQuotesItsMarksStaysOneCopy(t *testing.T) {
 	}
 	if strings.Count(text, "Task 2 proven: show days") != 3 {
 		t.Fatalf("the log lost or merged lines it had to keep:\n%s", text)
+	}
+}
+
+// Where the project stands on its way to live is one line, read in every
+// conversation, beside the owner's own notes.
+func TestTheWayToLiveIsKeptWithTheProject(t *testing.T) {
+	m := testModel()
+	m.root, m.stateDir = t.TempDir(), t.TempDir()
+	if err := m.saveRecord("", "Use tabs."); err != nil {
+		t.Fatal(err)
+	}
+	keep := m.keepNoteTool()
+	for _, at := range []string{"Preview seen. Next: push.", "Pushed. Deploy put off by the owner."} {
+		if got := callTool(t, keep, map[string]string{"way_to_live": at}); got.IsError {
+			t.Fatal(got.Content)
+		}
+	}
+	notes := m.projectNotes()
+	if strings.Contains(notes, "Next: push") || !strings.Contains(notes, liveNote+"Pushed. Deploy put off") || !strings.Contains(notes, "Use tabs.") {
+		t.Fatal(notes)
+	}
+}
+
+// A key he found and wrote in his notes is not readable in MRCODE.md, and the
+// owner's own rules above the record are left as they are.
+func TestTheRecordHoldsNoKey(t *testing.T) {
+	m, root := workerModel(t, "")
+	key, rules := "sk-proj-"+strings.Repeat("Ab3dE9", 8), "# Rules\n\n- Calm colours.\n"
+	putFile(t, root, tools.OwnRules, rules)
+	if err := m.saveRecord("Built with "+key, "the page sends "+key); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, tools.OwnRules))
+	if text := string(data); strings.Contains(text, key) || !strings.HasPrefix(text, rules) || !strings.Contains(text, "the page sends ") {
+		t.Fatal(text)
 	}
 }

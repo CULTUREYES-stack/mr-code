@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,17 @@ func roleRequests(t *testing.T, m *model, act string, replies ...provider.Event)
 		return len(e.ToolCalls) > 0 && e.ToolCalls[0].Name == "delegate_task"
 	})
 	m.agent = &agent.Agent{Model: m.modelName, Tools: tools, Connected: m.connectedTools, Provider: orchestraScript(func(r provider.Request) (provider.Stream, error) {
+		// A step put off by an answer that came in first is taken again.
+		if r.Model == m.modelName {
+			for i := len(r.Messages) - 1; i >= 0 && r.Messages[i].Role != "assistant"; i-- {
+				if strings.HasPrefix(r.Messages[i].Content, "Not run: something new came in first") {
+					mu.Lock()
+					n--
+					mu.Unlock()
+					break
+				}
+			}
+		}
 		// The turn ends only once the Coder it handed the task to was asked.
 		for range 2000 {
 			mu.Lock()

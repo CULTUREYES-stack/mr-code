@@ -470,7 +470,7 @@ func TestAStudiedDataPlanCarriesItsLines(t *testing.T) {
 	if out.code != 4 || !told || sent != 2 || !strings.Contains(out.stdout, "**Approved data:** `rows/`") || !strings.Contains(out.stdout, "used by `git hash-object a.txt`") {
 		t.Fatalf("told %t, sent %d: %+v", told, sent, out)
 	}
-	if kept, found := readApprovedData(m.waitingDataPath()); !found || len(kept.Files) != 1 {
+	if kept, found := readApprovedData(m.beginPath("approved-data")); !found || len(kept.Files) != 1 {
 		t.Errorf("the card's data: %+v", kept)
 	}
 }

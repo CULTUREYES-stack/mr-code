@@ -51,12 +51,10 @@ func (m *model) View() (frame string) {
 	if width < 24 || m.height < 12 {
 		return ansi.Truncate("Resize terminal to continue", width, "…")
 	}
-	// The board is kept current by refreshBoard, called when proof can change.
-	// It is never re-evaluated here: doing that on every frame ran git on every
-	// keystroke, which made typing feel slow.
-	// ---- Header: brand + workspace left, live status right ----
-	// On a narrow screen the name still leads, but the folder gives way first:
-	// the owner needs to know what is running more than where it is.
+	// refreshBoard keeps the board current; evaluated here it would run git on
+	// every key.
+	// Header: name and folder left, status right. On a narrow screen the folder
+	// gives way first.
 	brand := brandBlue.Render("C") + brandViolet.Render("✓") + " " + assistantStyle.Render("Mr. Code")
 	apiStatus := m.apiStatus
 	if m.checking {
@@ -153,10 +151,7 @@ func (m *model) View() (frame string) {
 		tags = append(tags, barItem{accentBold.Render(link.label), 0})
 	}
 	var model, notices []barItem
-	activeModel := m.modelName
-	if m.coderModel != "" || m.orchestraRole != "" {
-		_, activeModel = m.activeOrchestraRole()
-	}
+	_, activeModel := m.activeOrchestraRole()
 	if activeModel != "" {
 		shown := m.servingModel(activeModel)
 		_, name, namespaced := strings.Cut(shown, "/")
@@ -168,8 +163,8 @@ func (m *model) View() (frame string) {
 		}
 		model = []barItem{{dimStyle.Render(ansi.Truncate(name, min(40, max(8, width/3)), "…")), 0}}
 	}
-	if limit := m.contextLimits[activeModel]; limit > 0 && m.lastPromptTokens > 0 && footerShows("context") {
-		pct := int(float64(m.lastPromptTokens) / float64(limit) * 100)
+	if limit := m.contextLimits[activeModel]; limit > 0 && m.promptUsed() > 0 && footerShows("context") {
+		pct := int(float64(m.promptUsed()) / float64(limit) * 100)
 		usage := fmt.Sprintf("%d%% ctx", pct)
 		if pct == 0 {
 			usage = "<1% ctx"
@@ -349,12 +344,12 @@ type footerLink struct {
 	open  func(*model)
 }
 
-// footerLinks are the plan waiting for the owner and the commands running in
+// footerLinks are the card waiting for the owner and the commands running in
 // the background, first in the footer.
 func (m *model) footerLinks() []footerLink {
 	var links []footerLink
 	if m.planReviewReady() && !m.planReviewOpen() && m.pending == nil {
-		links = append(links, footerLink{"Plan ready", func(m *model) {
+		links = append(links, footerLink{m.specCard.ready(), func(m *model) {
 			m.specReview, m.specSelfOpened = true, time.Time{}
 			m.approvalOffset = 0
 		}})
@@ -681,11 +676,9 @@ func cutLongWords(body string, width int) string {
 
 var longWord = regexp.MustCompile(`\S{1000}\S*`)
 
-// The markdown library's line wrapping splits text wrongly in two cases: a
-// space inside `inline code`, and a hyphen inside a word or flag (it counts
-// the hyphen wrong, so a line runs one character long and a word lands alone
-// on the next line). Both stand in as private characters while the text is
-// laid out, and are restored after.
+// The markdown library wraps wrongly at a space inside `inline code` and at a
+// hyphen inside a word or flag. Private characters stand in for both while the
+// text is laid out.
 const (
 	codeSpace = "\uE000"
 	wordDash  = "\uE001"
@@ -1048,11 +1041,8 @@ func (m *model) drawChat() {
 		if diff {
 			body = colorizeDiff(body)
 		}
-		// A card with a QR block (the /remote-control guide card) is printed
-		// literally: every line of the body verbatim, in order, with the
-		// sentinel line left out. No markdown and no wrapping, so the QR
-		// modules stay square and the accent colours stay on the address and
-		// code.
+		// A card with a QR block is printed line by line, without markdown or wrapping,
+		// so its modules stay square.
 		hasQR := false
 		if b.kind == "notice" && !diff {
 			if _, _, _, ok := splitQRBody(body); ok {
@@ -1079,10 +1069,14 @@ func (m *model) drawChat() {
 			}
 			m.blocks[i].cacheBody, m.blocks[i].cacheWidth, m.blocks[i].cacheRender, m.blocks[i].cacheOK = body, bw, rendered, true
 		}
-		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && total > foldedLines+1 {
+		if total := strings.Count(rendered, "\n") + 1; b.folds && !m.toolOutputOpen(b) && (b.toMain || total > foldedLines+1) {
 			first := strings.TrimLeft(rendered, "\n")
 			lines := strings.Split(first, "\n")
-			for _, bl := range lines[:min(foldedLines, len(lines))] {
+			shown := foldedLines
+			if b.toMain {
+				shown = 1
+			}
+			for _, bl := range lines[:min(shown, len(lines))] {
 				rows = append(rows, "    "+bl)
 				row++
 			}
@@ -1393,9 +1387,12 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 	if since.IsZero() {
 		since = m.turnStarted
 	}
-	if verifying && !m.checkStarted.IsZero() {
-		// A task's check has its own clock.
-		since = m.checkStarted
+	if check := m.checkWaitedFor(); check != nil {
+		since = check.started // a check has its own clock
+	}
+	member := m.memberWaitedFor()
+	if member != nil && label == "Running tool" && member.steps.Load() == 0 {
+		label, warn = "Thinking", false // what runs is Main's waiting for it
 	}
 	if label == "Running tool" {
 		for i := len(m.blocks) - 1; i >= 0; i-- {
@@ -1407,7 +1404,9 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 	}
 	role, active := m.activeOrchestraRole()
 	heard := since
-	if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
+	if member != nil {
+		heard = time.Unix(0, member.heard.Load())
+	} else if at := time.Unix(0, atomic.LoadInt64(&m.heardAt)); at.After(heard) {
 		heard = at
 	}
 	if label == "Thinking" && !since.IsZero() && time.Since(heard) >= time.Minute {
@@ -1416,7 +1415,7 @@ func (m *model) turnFact() (label string, warn bool, since time.Time, silent boo
 		}
 		label, warn, since, silent = "No response from "+active, true, heard, true
 	}
-	if (m.coderModel != "" || m.orchestraRole != "") && m.pending == nil {
+	if (m.coderModel != "" || m.orchestraRole != "" || member != nil) && m.pending == nil {
 		if verifying {
 			// Mr. Code runs the check, not the Coder.
 			role = "Mr. Code"

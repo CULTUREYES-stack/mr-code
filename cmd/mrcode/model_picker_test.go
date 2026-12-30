@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,9 +26,10 @@ func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
 	m.stateDir = t.TempDir()
 	m.input.SetValue("/model")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if screen := m.View(); !strings.Contains(screen, "OpenRouter") || !strings.Contains(screen, "Groq") {
+	if screen := m.View(); !strings.Contains(screen, "Alibaba Cloud") || !strings.Contains(screen, "Groq") {
 		t.Fatalf("missing providers: %s", screen)
 	}
+	m.modelPickerIndex = slices.IndexFunc(pickerProviders, func(p pickerProvider) bool { return p.id == "openrouter" })
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.connectionStep != 3 || m.connectionDraft.BaseURL != openRouterURL {
 		t.Fatal("OpenRouter should ask for a key on first connection")
@@ -52,6 +54,7 @@ func TestModelPickerConnectsFirstThenShowsPricesAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.modelCatalog = append(m.modelCatalog, priced)
+	m.modelPickerIndex = m.activePickerProvider() // as the list opens once connected
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.modelPickerStage != 2 {
 		t.Fatal("a connected provider did not go directly to its catalog")

@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -15,7 +16,10 @@ import (
 // wrapNative applies Linux's own sandbox. The project is writable, everything
 // else is read-only and the network is closed, so an approved command cannot
 // reach out or rewrite the system even though the owner said yes to a build.
-func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, writable []string) SandboxMode {
+func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSettings bool, writable []string) SandboxMode {
+	// The project's own state and private files follow the real project, even
+	// when the box is around a copy.
+	stateRoot := cmp.Or(hiddenRoot, projectRoot)
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil || !fullBoxStarts() {
 		return SandboxNone
@@ -27,7 +31,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 		"--setenv", "TMPDIR", "/tmp"}
 	// /tmp is the project's own and stays between its commands, as on a Mac.
 	// It lives in the project's own box, which other projects never see.
-	if _, own := otherProjects(projectRoot); own != "" && projectRoot != "" {
+	if _, own := otherProjects(stateRoot); own != "" && projectRoot != "" {
 		tmp := filepath.Join(own, "tmp")
 		if os.MkdirAll(tmp, 0o700) == nil {
 			args = append(args, "--bind", tmp, "/tmp")
@@ -113,7 +117,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 			hide(place)
 		}
 		// One project never reads another's chats: only its own stay open.
-		hidden, own := otherProjects(projectRoot)
+		hidden, own := otherProjects(stateRoot)
 		for _, place := range hidden {
 			hide(place)
 		}
@@ -123,7 +127,7 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 				hide(filepath.Join(own, name))
 			}
 		}
-		for _, path := range closedChats(projectRoot) {
+		for _, path := range closedChats(stateRoot) {
 			hide(path)
 		}
 	}
@@ -147,6 +151,21 @@ func wrapNative(cmd *exec.Cmd, projectRoot string, network, keepSettings bool, w
 	for _, place := range guarded {
 		if _, err := os.Stat(place); err == nil {
 			args = append(args, "--ro-bind", place, place)
+		}
+	}
+	// A trial's box is the copy: the real project's private files are hidden too.
+	if hiddenRoot != "" && hiddenRoot != projectRoot {
+		for _, rel := range IgnoredPaths(hiddenRoot) {
+			path := filepath.Join(hiddenRoot, filepath.FromSlash(rel))
+			info, err := os.Lstat(path)
+			if err != nil || info.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			if info.IsDir() {
+				args = append(args, "--tmpfs", path)
+			} else {
+				args = append(args, "--ro-bind", "/dev/null", path)
+			}
 		}
 	}
 	// What the owner keeps private is hidden: an empty folder or file in its place.

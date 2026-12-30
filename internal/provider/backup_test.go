@@ -104,6 +104,30 @@ func TestTheNextModelGoesOnWhenOneRunsOut(t *testing.T) {
 	}
 }
 
+// A refusal that may be about the request rests the model a little only.
+func TestARefusedRequestRestsALittle(t *testing.T) {
+	own := Backup{Place: "a", Model: "x"}
+	for request, most := range map[bool]time.Duration{true: restFirst, false: restMost} {
+		b := &Backups{}
+		b.Set([]Backup{{Place: "b", Model: "z"}})
+		if !b.failed(own, own, &Out{Request: request, Err: errors.New("provider returned HTTP 403: flagged")}) {
+			t.Error("the backup did not go on")
+		}
+		if rests := b.until(own); rests > most || rests < most-time.Minute {
+			t.Errorf("request %v: it rests %v", request, rests)
+		}
+	}
+	// So does a backup that refuses it; a wrong key is no matter of the request.
+	for status, most := range map[string]time.Duration{"403": restFirst, "404": restFirst, "401": restMost} {
+		b, spare := &Backups{}, Backup{Place: "b", Model: "z"}
+		b.Set([]Backup{spare})
+		b.failed(own, spare, errors.New("provider returned HTTP "+status+": no"))
+		if rests := b.until(spare); rests > most || rests < most-time.Minute {
+			t.Errorf("HTTP %s: the backup rests %v", status, rests)
+		}
+	}
+}
+
 func TestTheFirstModelComesBack(t *testing.T) {
 	var asked, moves []string
 	first := &script{name: "a", asked: &asked, fails: []error{&Busy{Wait: time.Hour, Err: errors.New("HTTP 429")}}}
@@ -304,8 +328,10 @@ func TestABackupsRoomAndRefusals(t *testing.T) {
 	b := &Backups{}
 	b.Set([]Backup{{Place: "bad", Model: "w", Open: func() (Provider, error) { return bad, nil }}, {Place: "b", Model: "z", Room: 100, Open: func() (Provider, error) { return &script{name: "b", asked: &asked}, nil }}})
 	p := b.Through(first, "a")
-	room := p.(interface{ Room(string, int) int })
-	if got := room.Room("x", 900); got != 900 {
+	room := p.(interface {
+		Room(string, int) (string, int)
+	})
+	if who, got := room.Room("x", 900); who != "x" || got != 900 {
 		t.Errorf("its own room is %d", got)
 	}
 	long := Request{Model: "x", Messages: []Message{{Role: "user", Content: strings.Repeat("word ", 100)}}}
@@ -314,7 +340,7 @@ func TestABackupsRoomAndRefusals(t *testing.T) {
 	if !errors.As(err, &busy) || !busy.Next || slices.Contains(asked, "b:z") {
 		t.Fatalf("a conversation too long was sent: %v, asked %v", err, asked)
 	}
-	if got := room.Room("x", 900); got != 100 {
+	if who, got := room.Room("x", 900); who != "z" || got != 100 {
 		t.Errorf("the room told is %d", got)
 	}
 	if err := ask(t, p, "x"); err != nil || !slices.Equal(asked, []string{"a:x", "bad:w", "b:z"}) {

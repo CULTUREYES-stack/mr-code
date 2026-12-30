@@ -10,8 +10,8 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 )
 
-// Where every step is trusted, weaker tests go back to the model first and to
-// the owner when they come back the same; a run nobody watches never takes
+// Weaker tests go back to Main first, at trusted too, and to the owner when
+// they come back the same; a run nobody watches never takes
 // them as accepted.
 func TestTrustedNeverAcceptsWeakerTests(t *testing.T) {
 	for _, headless := range []bool{false, true} {

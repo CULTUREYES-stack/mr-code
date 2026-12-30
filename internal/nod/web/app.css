@@ -1380,7 +1380,7 @@ button:disabled { cursor: not-allowed; }
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  max-height: 4.2rem;
+  max-height: calc(var(--lines, 3) * 1.4rem);
   overflow: hidden;
   color: #464955;
   font-size: 0.875rem;
@@ -1392,7 +1392,7 @@ button:disabled { cursor: not-allowed; }
 .think--step { background: #EEF2FF; }
 .think--step .think__title { color: #2F4BD8; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .think--step .think__words { font-family: var(--mono); font-size: 0.8125rem; }
-.think--step:not(.think--running) .think__body { max-height: 8.4rem; }
+.think--step:not(.think--running) .think__body { max-height: calc(var(--lines, 3) * 2.8rem); }
 .think--failed { background: #FFF1F1; }
 .think--failed .think__title { color: #CF222E; }
 .line--in { color: #1A7F37; }

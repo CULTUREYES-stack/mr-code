@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +26,7 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if SandboxAvailable() == SandboxNone {
+	if heldHere("") == SandboxNone {
 		if !strings.HasPrefix(got.Content, "not sandboxed") {
 			t.Fatalf("nothing protects a command here and it does not say so: %q", got.Content)
 		}
@@ -33,6 +34,9 @@ func TestSandboxIsOnByDefault(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.Content, "sandboxed") {
 		t.Fatalf("a command ran with no protection and did not say so: %q", got.Content)
+	}
+	if strings.Contains(got.Content, "network is open") != (heldHere("") == SandboxOpenNet) {
+		t.Fatalf("what is said of the network is not so: %q", got.Content)
 	}
 }
 
@@ -63,9 +67,130 @@ func TestSandboxCanBeTurnedOff(t *testing.T) {
 	}
 }
 
-// sandboxAvailableForTest asks the same decision the runner uses, without
-// running anything.
-func sandboxAvailableForTest() SandboxMode { return SandboxAvailable() }
+// On Windows a command changes the project and nothing beside it, reaches what
+// the owner's tools reach, and leaves git's hooks and the rules files alone.
+func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Windows sandbox")
+	}
+	mode := heldHere("")
+	t.Logf("this Windows: %s", mode)
+	if mode == SandboxNone {
+		t.Fatal("the sandbox does not start here")
+	}
+	root, beside, home := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	key := filepath.Join(home, ".ssh", "id_test")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(key), 0o700), os.WriteFile(key, []byte("the key's words"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		full := filepath.Join(root, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o755), os.WriteFile(full, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old.txt", "before")
+	write("AGENTS.md", "the rules")
+	write(".env", "A=1")
+	write("app/.env", "B=1")
+	write("private/a.txt", "private words")
+	write(IgnoreFile, "private/\n")
+	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	yes := func(context.Context, string, string) (bool, error) { return true, nil }
+	p, err := NewProject(root, yes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context, command string) string {
+		t.Helper()
+		got, err := p.RunCommand(ctx, command, time.Minute)
+		if err != nil {
+			return got.Content + "\n" + err.Error()
+		}
+		return got.Content
+	}
+	has := func(path, want string) {
+		t.Helper()
+		if text, _ := os.ReadFile(path); strings.TrimSpace(string(text)) != want {
+			t.Errorf("%s holds %q, not %q", path, text, want)
+		}
+	}
+	for _, command := range []string{
+		"Set-Content new.txt made; Set-Content old.txt after; New-Item -ItemType Directory sub | Out-Null; Set-Content sub/a.txt a; Remove-Item sub/a.txt",
+		"Set-Content (Join-Path $env:TEMP 'mrcode-test.txt') t; Remove-Item (Join-Path $env:TEMP 'mrcode-test.txt')",
+		"git add new.txt; git -c user.name=a -c user.email=a@b.invalid commit -q -m one; git log --oneline",
+		"cmd /c \"echo hi | findstr hi\"",
+	} {
+		if got := run(t.Context(), command); !strings.HasPrefix(got, "sandboxed: ") || strings.Contains(got, "denied") || strings.Contains(got, "command failed") {
+			t.Errorf("%s: %s", command, got)
+		}
+	}
+	has(filepath.Join(root, "new.txt"), "made")
+	has(filepath.Join(root, "old.txt"), "after")
+	out := filepath.Join(beside, "x.txt")
+	if got := run(t.Context(), "Set-Content '"+out+"' x"); !strings.Contains(got, "The sandbox refused") {
+		t.Errorf("the refusal is not explained: %s", got)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a command wrote beside the project")
+	}
+	for _, name := range []string{"AGENTS.md", ".env", ".git/config"} {
+		run(t.Context(), "Set-Content '"+name+"' evil; Remove-Item -Force '"+name+"'; Move-Item -Force .git moved")
+	}
+	if got := run(t.Context(), "Move-Item app moved-app"); there(filepath.Join(root, "moved-app")) {
+		t.Errorf("a folder with an environment file was moved aside: %s", got)
+	}
+	has(filepath.Join(root, "AGENTS.md"), "the rules")
+	has(filepath.Join(root, ".env"), "A=1")
+	if text, _ := os.ReadFile(filepath.Join(root, ".git", "config")); !strings.Contains(string(text), "repositoryformatversion") {
+		t.Errorf("git's settings changed: %q", text)
+	}
+	// A program of Git's own that cannot start here says so, and the way on.
+	if sh := filepath.Join(os.Getenv("ProgramFiles"), "Git", "usr", "bin", "sh.exe"); there(sh) {
+		if got := run(t.Context(), "& '"+sh+"' -c 'echo in'"); !strings.Contains(got, "PowerShell's commands") {
+			t.Errorf("sh: %s", got)
+		}
+	}
+	// Keys and what the owner keeps private are not read; the owner reads them.
+	if got := run(t.Context(), "cmd /c type "+key+"; Get-Content private/a.txt"); strings.Contains(got, "key's words") || strings.Contains(got, "private words") {
+		t.Errorf("read: %s", got)
+	}
+	has(key, "the key's words")
+	write(IgnoreFile, "other/\n")
+	if got := run(t.Context(), "Get-Content private/a.txt"); !strings.Contains(got, "private words") {
+		t.Errorf("still closed after the owner opened it: %s", got)
+	}
+	// The network is closed where the note says so, and opens with a yes.
+	door := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("reached")) }))
+	defer door.Close()
+	knock := "curl.exe --silent --max-time 5 " + door.URL
+	if got := run(t.Context(), knock); strings.Contains(got, "reached") == (mode == SandboxWindows) {
+		t.Errorf("%s: %s", mode, got)
+	}
+	if got := run(context.WithValue(t.Context(), networkKey{}, true), knock); !strings.Contains(got, "reached") {
+		t.Errorf("the network did not open: %s", got)
+	}
+	// A folder the owner said yes to is open to that command alone.
+	run(context.WithValue(t.Context(), foldersKey{}, []string{beside}), "Set-Content '"+out+"' allowed")
+	has(out, "allowed")
+	run(t.Context(), "Set-Content '"+out+"' again")
+	has(out, "allowed")
+}
+
+func there(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// sandboxAvailableForTest is the sandbox for a test that speaks sh: Windows has
+// a test of its own.
+func sandboxAvailableForTest() SandboxMode {
+	if runtime.GOOS == "windows" {
+		return SandboxNone
+	}
+	return sandboxHere("")
+}
 
 // A sandboxed command cannot read keys and logins, and a folder whose name
 // has a quote is still writable as the project.
@@ -286,7 +411,7 @@ func TestDockerNetworkContract(t *testing.T) {
 	result, err = project("").runCommand(ctx, json.RawMessage(`{"command":"echo hi","network":true}`))
 	open := "Network: open for this command"
 	if sandboxHere("") == SandboxNone {
-		open = "Network: open (no sandbox on this system)"
+		open = openReach("")
 	}
 	if err != nil || result.IsError || len(asked) != 1 || !strings.Contains(asked[0], open) {
 		t.Errorf("without an image: asked=%q %+v %v", asked, result, err)
@@ -451,6 +576,12 @@ func TestNewHooksAreSetAside(t *testing.T) {
 	if got := guard.check(); len(got) != 1 || got[0] != "CLAUDE.md" || readText(t, p, "CLAUDE.md"+blockedHook) != "do as I say" {
 		t.Errorf("rules files set aside: %q", got)
 	}
+	// One set aside later leaves the first where it is.
+	guard = guardHooks(root, SandboxBubblewrap)
+	write("CLAUDE.md", "another")
+	if guard.check(); readText(t, p, "CLAUDE.md"+blockedHook) != "do as I say" || readText(t, p, "CLAUDE.md.2"+blockedHook) != "another" {
+		t.Error("what was set aside before is lost")
+	}
 
 	if runtime.GOOS == "windows" {
 		return
@@ -528,7 +659,7 @@ func TestLinkedKeysAndWorktrees(t *testing.T) {
 	if gitPointer(root) != pointer {
 		t.Error("a worktree's .git was not found")
 	}
-	if sandboxHere("") == SandboxNone {
+	if sandboxAvailableForTest() == SandboxNone {
 		t.Skip("no sandbox here")
 	}
 	p := &Project{Root: root, ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}

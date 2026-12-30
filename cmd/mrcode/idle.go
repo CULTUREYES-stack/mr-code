@@ -31,8 +31,15 @@ func (m *model) idleWatch(ctx context.Context, who string, about ...string) func
 			since, commands, base, last = 0, false, "", nil
 			return
 		}
+		if !readTools[call.Name] {
+			// What the first command changed cannot be told: the count starts
+			// at the files as it left them.
+			if commands = true; base == "" {
+				since, base, last = 0, files(), nil
+				return
+			}
+		}
 		since++
-		commands = commands || !readTools[call.Name]
 		last = append(last, call.Name)
 		if since%idleSteps != 0 {
 			return

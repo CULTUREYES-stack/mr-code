@@ -37,10 +37,9 @@ type faultCause struct {
 // faultPlaces are the steps a fault can be in, with what comes next.
 var faultPlaces = map[string]struct{ named, next string }{
 	"code":   {"the code", ""},
-	"check":  {"the check", "Correct only that check: propose_plan with changes."},
+	"check":  {"the check", "A mistake in the test file: repair it in this task, the plan stays. Only when the plan names the wrong command: propose_plan with changes."},
 	"plan":   {"the plan", "Correct only the plan's wrong lines: propose_plan with changes."},
 	"design": {"the design", "Correct only the design's wrong lines: propose_design with changes; the plan follows the owner's yes."},
-	"study":  {"the study", "Correct only the study's wrong lines: propose_study with changes; the design and the plan follow the owner's yes."},
 	"owner":  {"a decision for the owner", "Begin your reply with NEEDS_OWNER: and that one question."},
 }
 
@@ -53,6 +52,11 @@ func (m *model) causes(planID string) []faultCause {
 	var all []faultCause
 	if data, err := os.ReadFile(m.causesPath(planID)); err == nil {
 		_ = json.Unmarshal(data, &all)
+	}
+	for i := range all {
+		if all[i].Where == "study" { // 1.7.0 named it; what was found is in the plan
+			all[i].Where = "plan"
+		}
 	}
 	return all
 }
@@ -83,7 +87,7 @@ func (m *model) settleCauses(from, to string) error {
 	return m.saveCauses(to, all)
 }
 
-// openCause is the last fault named outside the code, until the owner answers
+// openCause is the last fault named outside the code and its tests, until the owner answers
 // what it opened or the same task shows another place. A question is answered by their next words, which begin a turn.
 func (m *model) openCause(planID string, turnBegan time.Time) (faultCause, bool) {
 	all := m.causes(planID)
@@ -98,7 +102,7 @@ func (m *model) openCause(planID string, turnBegan time.Time) (faultCause, bool)
 		}
 		later[last.Task] = true
 		at, _ := time.Parse(time.RFC3339Nano, last.At)
-		if !last.Settled && last.Where != "code" && (last.Where != "owner" || at.After(turnBegan)) {
+		if !last.Settled && last.Where != "code" && last.Where != "check" && (last.Where != "owner" || at.After(turnBegan)) {
 			return last, true
 		}
 	}
@@ -148,13 +152,6 @@ var wrongIf = regexp.MustCompile(`(?i)\bwrong if:\s*(.+)$`)
 func (m *model) causeDue(plan spec.Spec, tasks []string, turnBegan time.Time) (string, error) {
 	if open, found := m.openCause(plan.ID, turnBegan); found {
 		next := faultPlaces[open.Where].next
-		if m.studyCorrected(open) {
-			next = faultPlaces["plan"].next
-			if m.beginText("design.md") == "" && m.beginText("design.kept.md") != "" {
-				next = faultPlaces["design"].next
-			}
-			next = "The owner approved the corrected study. " + next
-		}
 		return fmt.Sprintf("Task %s showed that the fault is in %s: %s Nothing more is built on it. %s", open.Task, faultPlaces[open.Where].named, sentence(open.Shown), next), nil
 	}
 	for _, id := range tasks {
@@ -170,7 +167,7 @@ func (m *model) causeDue(plan spec.Spec, tasks []string, turnBegan time.Time) (s
 			continue
 		}
 		var out strings.Builder
-		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Say where the fault is with %s before it is built again: code, check, plan, design, study or owner. On record:", task.ID, times, causeTool)
+		fmt.Fprintf(&out, "Task %s failed its proof %d times, each time on changed files. Say where the fault is with %s before it is built again: code, check, plan, design or owner. On record:", task.ID, times, causeTool)
 		run, why := m.lastFailure(plan.ID, task)
 		if why != "" {
 			out.WriteString("\n- It last said: " + tail(why, 600))
@@ -220,13 +217,6 @@ func (m *model) heldForCause(offered *agent.ToolRegistry, plan spec.Spec, call p
 		err = errors.New(due)
 	}
 	return err
-}
-
-// studyCorrected reports a study the owner approved after the fault was found in it.
-func (m *model) studyCorrected(cause faultCause) bool {
-	at, _ := time.Parse(time.RFC3339Nano, cause.At)
-	file, err := os.Stat(m.beginPath("study.md"))
-	return cause.Where == "study" && err == nil && file.ModTime().After(at)
 }
 
 // sentence ends words with one full stop.
@@ -309,7 +299,7 @@ func (m *model) nameCauseTool() agent.Tool {
 		ToolSpec: provider.ToolSpec{
 			Name:        causeTool,
 			Description: "Say where the fault is: the earliest step that is wrong. It opens again; what does not rest on it stays finished.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"string"},"fault":{"type":"string","enum":["code","check","plan","design","study","owner"],"description":"owner: only their decision settles it"},"line":{"type":"string","description":"For the design: the line that does not hold, such as D1"},"shown":{"type":"string","description":"What showed it, in one or two plain sentences the owner reads"}},"required":["task_id","fault","shown"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"string"},"fault":{"type":"string","enum":["code","check","plan","design","owner"],"description":"code: also a mistake in a test file, repaired in its task. check: the plan names the wrong command. owner: only their decision settles it"},"line":{"type":"string","description":"For the design: the line that does not hold, such as D1"},"shown":{"type":"string","description":"What showed it, in one or two plain sentences the owner reads"}},"required":["task_id","fault","shown"],"additionalProperties":false}`),
 		},
 		Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 			refuse := func(why string) (agent.ToolResult, error) {
@@ -332,11 +322,9 @@ func (m *model) nameCauseTool() agent.Tool {
 			case !found:
 				return refuse("the open plan has no task " + cause.Task + ".")
 			case !known:
-				return refuse("the fault is in one of: code, check, plan, design, study, owner.")
+				return refuse("the fault is in one of: code, check, plan, design, owner.")
 			case cause.Shown == "":
 				return refuse("say in \"shown\" what showed it.")
-			case cause.Where == "study" && m.beginText("study.md") == "":
-				return refuse("no study of its own was approved for this plan; what was found is in the plan. Name the plan.")
 			case cause.Where == "design":
 				if m.beginText("design.md") == "" {
 					return refuse("no design was approved for this plan; what was decided is in the plan. Name the plan.")
@@ -397,7 +385,7 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 			stay = append(stay, row.ID)
 		}
 	}
-	said := map[string]string{"check": "The plan is opened again.", "plan": "The plan is opened again.", "design": "The design is opened again.", "study": "The study is opened again.", "owner": "The work waits for you."}[cause.Where]
+	said := map[string]string{"check": "The plan is opened again.", "plan": "The plan is opened again.", "design": "The design is opened again.", "owner": "The work waits for you."}[cause.Where]
 	if cause.Where != "owner" {
 		said += " /plan cancel goes on with the plan as it is."
 	}
@@ -407,29 +395,4 @@ func (m *model) staysAfter(ctx context.Context, plan spec.Spec, cause faultCause
 		said += " Not touched by it: " + strings.Join(stay, ", ") + "."
 	}
 	return said
-}
-
-// restudyTool lets the work send a corrected study once the fault was found
-// there. Any other study belongs to the talk with the owner.
-func (m *model) restudyTool() agent.Tool {
-	send := m.proposeBeginTools(nil, func(string) {})[0]
-	return agent.ToolFunc{ToolSpec: send.Spec(), Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-		open, found := m.openCause(m.readSpec().ID, time.Time{})
-		if !found || open.Where != "study" {
-			return agent.ToolResult{Content: "The study was not saved: in the work it is corrected only when the fault is in it. Say so first with " + causeTool + ".", IsError: true}, nil
-		}
-		if m.beginText("size") == "" {
-			// Judged before the plan was approved; the card shows it again.
-			if judged, found := m.judgedChange(); found {
-				if err := writeState(m.sizePath(), []byte(m.sizeText(judged)), false); err != nil {
-					return agent.ToolResult{}, err
-				}
-			}
-		}
-		result, err := send.Call(ctx, raw)
-		if err == nil && !result.IsError && !result.NotRun {
-			err = writeState(m.beginPath("study.why"), []byte("Task "+open.Task+" showed it: "+open.Shown), false)
-		}
-		return result, err
-	}}
 }

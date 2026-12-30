@@ -32,7 +32,14 @@ func TestRecoveryReviewCannotOutliveFiles(t *testing.T) {
 	ctx := context.WithValue(t.Context(), wholeReviewKey{}, func(context.Context, string, string) agent.Reading {
 		return agent.Reading{Said: "advisor: OPEN: Missing word.\nTEST: git grep --no-index -q corrected a.txt", Read: 1}
 	})
+	if out, err := m.finalProof(ctx, plan); err != nil {
+		t.Fatal(out, err)
+	}
 	m.closing(ctx, plan)
+	if gap, _ := m.reviewEvidence(plan, m.project.Workspace(ctx)); !strings.Contains(gap, "A1 (Missing word.)") {
+		t.Fatalf("their test ran without Main: %q", gap)
+	}
+	callTool(t, m.tryToBreakTool(), map[string]any{"requirement": "A1"})
 	if gap, _ := m.reviewEvidence(plan, m.project.Workspace(ctx)); gap != "" {
 		t.Fatal(gap)
 	}

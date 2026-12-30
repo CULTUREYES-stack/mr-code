@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/CULTUREYES-stack/mr-code/internal/spec"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -442,5 +443,66 @@ func TestHelpersAtOncePassALimitByOneCallAtMost(t *testing.T) {
 	first()
 	if m.spend.flying != 0 {
 		t.Errorf("%d calls are still counted as under way", m.spend.flying)
+	}
+}
+
+// What the provider remembers from the request before counts at its own price,
+// and a long request at the price of its length.
+func TestRereadTextCountsAtItsOwnPrice(t *testing.T) {
+	price := func(in, out, cached string) openai.Price {
+		return openai.Price{Prompt: json.Number(in), Completion: json.Number(out), Cached: json.Number(cached)}
+	}
+	entry := openai.Model{ID: "deepseek"}
+	entry.Pricing.Price = price("3e-07", "1.2e-06", "6e-09")
+	long := openai.Model{ID: "coder"}
+	long.Pricing.Price = price("3e-07", "1.5e-06", "")
+	long.Pricing.Above = []openai.PriceAbove{{Price: price("5e-07", "2.5e-06", ""), Over: 32000}, {Price: price("1.6e-06", "9.6e-06", ""), Over: 256000}}
+	for name, c := range map[string]struct {
+		model string
+		use   provider.Usage
+		want  float64
+	}{
+		"mostly reread":           {"deepseek", provider.Usage{PromptTokens: 1000000, CachedTokens: 900000, CompletionTokens: 1000}, 0.03 + 0.0054 + 0.0012},
+		"no price for the reread": {"coder", provider.Usage{PromptTokens: 10000, CachedTokens: 9000}, 0.003},
+		"a longer request":        {"coder", provider.Usage{PromptTokens: 100000}, 0.05},
+		"the longest":             {"coder", provider.Usage{PromptTokens: 300000}, 0.48},
+	} {
+		s := &spendMeter{}
+		s.setPrices([]openai.Model{entry, long})
+		s.charge("", "", c.model, c.use)
+		if math.Abs(s.chatSpent-c.want) > 1e-9 {
+			t.Errorf("%s: %v, want %v", name, s.chatSpent, c.want)
+		}
+	}
+}
+
+// The makers and clouds come first, the services that pass requests on last.
+func TestTheProvidersOrder(t *testing.T) {
+	at := map[string]int{}
+	for i, item := range pickerProviders {
+		at[item.id] = i
+	}
+	for _, maker := range []string{"openai", "anthropic", "alibaba", "groq", "bedrock", "azure", "ollama"} {
+		for _, passes := range []string{"together", "requesty", "openrouter"} {
+			if at[maker] >= at[passes] {
+				t.Errorf("%s stands below %s", maker, passes)
+			}
+		}
+	}
+	m := testModel()
+	m.baseURL = "https://ws-abc.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+	if got := pickerProviders[m.activePickerProvider()].id; got != "alibaba" {
+		t.Errorf("a workspace's own address is shown as %s", got)
+	}
+}
+
+// A long request costs its own price also at another provider.
+func TestABackupsLongRequestCostsItsOwnPrice(t *testing.T) {
+	s := newSpendMeter()
+	s.backupPrices([]backupModel{{Model: "z", In: "1", Out: "0", Above: []openai.PriceAbove{{Price: openai.Price{Prompt: "3", Completion: "0"}, Over: 100}}}})
+	for tokens, cost := range map[int]float64{100: 100, 101: 303} {
+		if got := s.backups["z"].of(provider.Usage{PromptTokens: tokens}); got != cost {
+			t.Errorf("%d tokens cost %v, not %v", tokens, got, cost)
+		}
 	}
 }

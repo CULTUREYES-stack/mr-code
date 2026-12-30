@@ -179,7 +179,11 @@ func (m *model) taskBrief(plan spec.Spec, board taskBoard, task spec.Task) strin
 	failed := ""
 	if run, _, _ := m.lastCheck(plan.ID, task.ID); run.Said != "" && run.Status != "passed" {
 		failed = lastSaid(run.Said)
-		b.WriteString("Its last check did not pass. The end of what it printed:\n" + forTheCoder.Replace(run.Said) + "\n")
+		told := "Its last check did not pass. The end of what it printed:\n"
+		if run.Status == reopenedStatus {
+			failed, told = "", "What was found:\n"
+		}
+		b.WriteString(told + forTheCoder.Replace(run.Said) + "\n")
 	}
 	b.WriteString(m.learnedFor(task.Touches, failed, false))
 	return b.String()

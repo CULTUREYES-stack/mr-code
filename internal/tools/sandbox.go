@@ -17,9 +17,7 @@ import (
 	"time"
 )
 
-// SandboxMode says what protection a command actually had. It is reported to the
-// owner rather than guessed at: "we have a sandbox" is worthless if nobody can
-// say which kind is running.
+// SandboxMode is the protection a command had, as told to the owner.
 type SandboxMode string
 
 const (
@@ -27,28 +25,33 @@ const (
 	SandboxSeatbelt   SandboxMode = "seatbelt"
 	SandboxBubblewrap SandboxMode = "bubblewrap"
 	SandboxContainer  SandboxMode = "container"
+	SandboxWindows    SandboxMode = "windows"
+	// SandboxOpenNet is the same where Windows could not close the network.
+	SandboxOpenNet SandboxMode = "windows, network open"
 )
 
-// sandbox wraps an approved command in the strongest protection this machine can
-// give, and reports which one ran. One function, one decision: what is actually
-// available here, used on what actually ran.
-//
-// On by default. An approved command should not be able to rewrite the home
-// folder or reach the network merely because the owner pressed Y on something
-// else. `MRCODE_SANDBOX=off` is the owner's explicit way out, and the note then
-// says so plainly instead of implying protection that is not there.
+// sandbox wraps a command in the strongest protection available here and
+// reports which one ran. It is on by default; MRCODE_SANDBOX=off turns it off,
+// and the note then says so.
 func sandbox(cmd *exec.Cmd, projectRoot, image string, network bool, writable ...string) (SandboxMode, string) {
-	return sandboxWith(cmd, projectRoot, image, network, true, writable)
+	return sandboxWith(cmd, projectRoot, "", image, network, true, writable)
+}
+
+// sandboxHidden is sandbox with a second root whose private files stay out of
+// reach: a trial is boxed around its copy, while the project's own private
+// files are still the project's.
+func sandboxHidden(cmd *exec.Cmd, projectRoot, hiddenRoot, image string, network bool, writable ...string) (SandboxMode, string) {
+	return sandboxWith(cmd, projectRoot, hiddenRoot, image, network, true, writable)
 }
 
 // sandboxGit protects a step of the git tool: a step the owner approved may
 // change git's settings (a remote, a branch's upstream); hooks stay closed.
 func sandboxGit(cmd *exec.Cmd, projectRoot string, approved bool, writable ...string) SandboxMode {
-	mode, _ := sandboxWith(cmd, projectRoot, "", false, !approved, writable)
+	mode, _ := sandboxWith(cmd, projectRoot, "", "", false, !approved, writable)
 	return mode
 }
 
-func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings bool, writable []string) (SandboxMode, string) {
+func sandboxWith(cmd *exec.Cmd, projectRoot, hiddenRoot, image string, network, keepSettings bool, writable []string) (SandboxMode, string) {
 	if cmd == nil {
 		return SandboxNone, ""
 	}
@@ -78,7 +81,7 @@ func sandboxWith(cmd *exec.Cmd, projectRoot, image string, network, keepSettings
 		}
 	}
 	// Otherwise the platform's own tool, if it is installed.
-	return wrapNative(cmd, projectRoot, network, keepSettings, writable), ""
+	return wrapNative(cmd, projectRoot, hiddenRoot, network, keepSettings, writable), ""
 }
 
 // secretPlaces are the folders and files under the home folder that hold
@@ -93,6 +96,10 @@ var secretPlaces = append([]string{".ssh", ".gnupg", ".aws", ".azure", ".kube", 
 	// the shell files where keys are often exported.
 	".codex/auth.json", ".claude/.credentials.json", ".hermes/auth.json", ".hermes/.env", ".config/github-copilot", ".cache/huggingface/token", ".huggingface/token", ".vault-token", ".config/op",
 	".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".config/fish/config.fish", ".config/fish/conf.d",
+	// The same on Windows.
+	"_netrc", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gcloud", "AppData/Local/github-copilot", "AppData/Local/1Password",
+	"AppData/Local/Google/Chrome/User Data", "AppData/Local/Microsoft/Edge/User Data", "AppData/Local/BraveSoftware", "AppData/Local/Chromium/User Data", "AppData/Roaming/Mozilla/Firefox",
+	"AppData/Roaming/Microsoft/Credentials", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Protect", "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
 	// The connected servers, and the phone link with its way in.
 	".mrcode/mcp.json", ".agent-phone"}, browserPlace()...)
 
@@ -250,6 +257,10 @@ func sandboxNote(mode SandboxMode, network bool) string {
 		return "sandboxed: project writable, the rest read-only, keys and logins hidden, " + net
 	case SandboxContainer:
 		return "in a container: only the project mounted, " + net
+	case SandboxWindows:
+		return "sandboxed: writes limited to the project, a temp folder and build caches, keys and logins unreadable, " + net
+	case SandboxOpenNet:
+		return "sandboxed: writes limited to the project, a temp folder and build caches, keys and logins unreadable; the network is open"
 	}
 	return "not sandboxed: this ran with your account's full access"
 }
@@ -388,7 +399,7 @@ func ownersFiles(root string) map[string]bool {
 
 func guardHooks(root string, mode SandboxMode) hookGuard {
 	// A quote in the path is one the Mac's rules cannot hold.
-	if mode != SandboxBubblewrap && mode != SandboxContainer && (mode != SandboxSeatbelt || !strings.Contains(root, `"`)) {
+	if mode != SandboxBubblewrap && mode != SandboxContainer && mode != SandboxWindows && mode != SandboxOpenNet && (mode != SandboxSeatbelt || !strings.Contains(root, `"`)) {
 		return hookGuard{}
 	}
 	g := hookGuard{root: root, before: map[string]string{}, rules: ownersFiles(root)}
@@ -449,13 +460,23 @@ func hookText(folder *os.Root, rel string) string {
 	return fmt.Sprintf("%v %x", info.Mode(), sha256.Sum256(data))
 }
 
+// freeAside is the first free name with the ending blockedHook, so nothing set
+// aside before is lost.
+func freeAside(name string, taken func(string) bool) string {
+	free := name + blockedHook
+	for i := 2; taken(free); i++ {
+		free = fmt.Sprintf("%s.%d%s", name, i, blockedHook)
+	}
+	return free
+}
+
 // check sets aside each hook the command added or changed and names them.
 func (g hookGuard) check() (blocked []string) {
 	g.each(func(folder *os.Root, rel string) {
 		if text, known := g.before[rel]; known && text == hookText(folder, rel) {
 			return
 		}
-		if err := folder.Rename(rel, rel+blockedHook); err != nil {
+		if err := folder.Rename(rel, freeAside(rel, func(name string) bool { _, err := folder.Lstat(name); return err == nil })); err != nil {
 			blocked = append(blocked, filepath.ToSlash(rel)+" (still there: "+err.Error()+")")
 			return
 		}
@@ -469,7 +490,7 @@ func (g hookGuard) check() (blocked []string) {
 		if _, own := ownWrites.Load(realPath(full)); own || g.rules[rel] {
 			continue
 		}
-		if err := os.Rename(full, full+blockedHook); err != nil {
+		if err := os.Rename(full, freeAside(full, func(name string) bool { _, err := os.Lstat(name); return err == nil })); err != nil {
 			rel += " (still there: " + err.Error() + ")"
 		}
 		blocked = append(blocked, filepath.ToSlash(rel))
@@ -477,12 +498,30 @@ func (g hookGuard) check() (blocked []string) {
 	return blocked
 }
 
-// sandboxHere is the protection a command would get on this machine now,
-// decided the same way, without running anything.
-func sandboxHere(image string) SandboxMode {
+// heldHere is the protection a command would get on this machine now,
+// decided the same way, without running it.
+func heldHere(image string) SandboxMode {
 	mode, _ := sandbox(exec.Command("/bin/sh", "-c", "true"), "", image, false)
 	return mode
 }
 
-// SandboxAvailable is the protection a command gets on this machine.
-func SandboxAvailable() SandboxMode { return sandboxHere("") }
+// sandboxHere is the same where it also closes the network, and SandboxNone
+// where it does not.
+func sandboxHere(image string) SandboxMode {
+	if mode := heldHere(image); mode != SandboxOpenNet {
+		return mode
+	}
+	return SandboxNone
+}
+
+// openReach is the card's line for a command nothing keeps from the network.
+func openReach(image string) string {
+	if heldHere(image) == SandboxOpenNet {
+		return "Network: open (the sandbox here cannot close it)"
+	}
+	return "Network: open (no sandbox on this system)"
+}
+
+// HeldHere is the protection a command gets here, also one that leaves the
+// network open.
+func HeldHere() SandboxMode { return heldHere("") }

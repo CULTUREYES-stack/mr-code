@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,11 +16,10 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
-// Each project keeps its record in its own root MRCODE.md, after the owner's
-// rules: the owner's notes, a log of what was approved, proven and closed, and
-// the open plan. Mr. Code writes it at those moments and never on opening a
-// project. The approved plan is also sealed in Mr. Code's folder: that sealed
-// copy is what every model follows, so editing the file never changes the plan.
+// A project's MRCODE.md holds the owner's rules and notes, a log of approved,
+// proven and closed plans, and the open plan. It is written at those moments,
+// never on opening. Models follow the sealed copy in Mr. Code's folder, so
+// editing the file never changes the plan.
 
 var recordMu sync.Mutex
 
@@ -96,6 +96,10 @@ func once(lines []string) []string {
 	return kept
 }
 
+// liveNote begins the one note that says where the project stands on its way
+// to the people who use it.
+const liveNote = "Way to live: "
+
 // writeRecord adds a log line or a note to the record and writes the open
 // plan as approved. The owner's rules above the record stay byte for byte.
 func (m *model) writeRecord(logLine, note string) {
@@ -127,6 +131,9 @@ func (m *model) saveRecord(logLine, note string) error {
 	rules, record := tools.SplitRecord(string(data))
 	notes, log, _ := recordParts(record)
 	if note = strings.Join(strings.Fields(note), " "); note != "" {
+		if strings.HasPrefix(note, liveNote) { // where it stands now, not where it stood
+			notes = slices.DeleteFunc(notes, func(old string) bool { return strings.HasPrefix(old, "- "+liveNote) })
+		}
 		notes = append(notes, "- "+note)
 	}
 	if logLine = strings.Join(strings.Fields(logLine), " "); logLine != "" {
@@ -148,12 +155,18 @@ func (m *model) saveRecord(logLine, note string) error {
 		b.WriteString("\n" + recordLog + "\n" + strings.Join(log, "\n") + "\n")
 	}
 	b.WriteString("\n" + recordPlan + "\n" + plan + "\n" + tools.RecordEnd + "\n")
+	text := b.String()
+	if rules != "" {
+		rules += "\n\n"
+	}
+	// The owner's rules stay as they wrote them; the record holds no key.
+	text = rules + m.project.Hide(strings.TrimPrefix(text, rules))
 	tmp, err := os.CreateTemp(m.root, ".mrcode-record-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.WriteString(b.String()); err == nil {
+	if _, err = tmp.WriteString(text); err == nil {
 		err = tmp.Chmod(mode)
 	}
 	if closeErr := tmp.Close(); err == nil {
@@ -175,7 +188,7 @@ func (m *model) recordDrift() string {
 		return ""
 	}
 	_, _, written := recordParts(record)
-	if written == strings.TrimSpace(text) || written == m.recordWarned {
+	if written == strings.TrimSpace(m.project.Hide(text)) || written == m.recordWarned {
 		return ""
 	}
 	m.recordWarned = written

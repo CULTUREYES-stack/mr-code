@@ -46,6 +46,8 @@ type ShellView struct {
 	Exit    int
 	// Failed says why it ended without an exit code of its own.
 	Failed string
+	// Asked: someone stopped it.
+	Asked  bool
 	Output string
 	// Input: a line can be typed into it.
 	Input bool
@@ -107,15 +109,29 @@ func Background(ctx context.Context) context.Context {
 	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
+// leftRunning is said of a command that ended while a program it started goes on.
+const leftRunning = "[Mr. Code] A program this command started is still running. It is not in /shells, and is not stopped with Mr. Code. What has to keep running goes in a background command of its own."
+
 // follow runs the command. One asked for the background returns at once; one
 // in the turn is waited for, until it ends, the turn stops, or the owner moves
 // it to the background.
 func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.CancelFunc, command string, output *limitedBuffer, tail *tailBuffer, input io.WriteCloser, done func(error)) (int, error) {
+	release := stayInPlace(cmd)
 	if err := cmd.Start(); err != nil {
+		release()
 		return 0, err
 	}
 	finished := make(chan error, 1)
-	go func() { finished <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		release()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// It ended well; a program it left running holds its output open.
+			err = nil
+			fmt.Fprint(cmd.Stdout, "\n"+leftRunning)
+		}
+		finished <- err
+	}()
 	strict, _ := ctx.Value(proofCommandKey{}).(bool)
 	check, _ := ctx.Value(planCheckKey{}).(bool)
 	if strict || check {
@@ -170,7 +186,13 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 	p.shells.all = append(p.shells.all, s)
 	p.shells.mu.Unlock()
 	go func() {
-		err := <-finished
+		told := false
+		err := whileQuiet(cmd, output, finished, func(time.Duration, bool) {
+			if view, _ := p.Shell(s.id); !told && p.OnShellQuiet != nil {
+				told = true
+				p.OnShellQuiet(view)
+			}
+		})
 		s.mu.Lock()
 		s.ended = time.Now()
 		switch {
@@ -197,7 +219,7 @@ func (p *Project) follow(ctx context.Context, cmd *exec.Cmd, stop context.Cancel
 func (p *Project) view(s *shell) ShellView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Output: p.secrets.hideOutput(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
+	return ShellView{ID: s.id, Command: s.command, Started: s.started, Ended: s.ended, Running: s.ended.IsZero(), Exit: s.exit, Failed: s.failed, Asked: s.asked, Output: p.secrets.hideOutput(s.out.String()), Origin: s.origin, Task: s.task, Input: s.in != nil}
 }
 
 // Shells lists this project's shells, the newest last.
@@ -512,7 +534,15 @@ var checkLook, stuckUnit = 30 * time.Second, time.Minute
 // the owner once, and again if it works and goes quiet again. It is never
 // stopped here.
 func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer, finished <-chan error) error {
-	if p.OnCheckStuck == nil || Limits.StuckMinutes <= 0 {
+	if p.OnCheckStuck == nil {
+		return <-finished
+	}
+	return whileQuiet(cmd, output, finished, func(quiet time.Duration, cardSeen bool) { p.OnCheckStuck(command, quiet, cardSeen) })
+}
+
+// whileQuiet waits for a command to end, and says so each time it goes quiet.
+func whileQuiet(cmd *exec.Cmd, output *limitedBuffer, finished <-chan error, tell func(quiet time.Duration, cardSeen bool)) error {
+	if Limits.StuckMinutes <= 0 {
 		return <-finished
 	}
 	limit := time.Duration(Limits.StuckMinutes) * stuckUnit
@@ -547,7 +577,7 @@ func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer
 		used = now
 		if quiet := looked.Sub(active); !told && quiet >= limit {
 			told = true
-			p.OnCheckStuck(command, quiet, cardSeen)
+			tell(quiet, cardSeen)
 		}
 	}
 }

@@ -369,8 +369,8 @@ func TestHowATaskIsSeenIsPartOfThePlan(t *testing.T) {
 }
 
 // Work judged as asked for speed stays so when its plan comes: sent without a
-// measurement it is not saved.
-func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
+// measurement it is saved, and Main is told.
+func TestMainIsToldAPlanForSpeedIsUnmeasured(t *testing.T) {
 	m, _ := workerModel(t, "")
 	m.sessionPath = filepath.Join(m.stateDir, "session-a.json")
 	m.setProjectKind("data", "owner", "")
@@ -380,10 +380,10 @@ func TestAPlanForSpeedIsNotSavedUnmeasured(t *testing.T) {
 		body := strings.Replace(fullPlan("- [ ] **1** Fix it\n  touches: a.txt\n  scope: sooner\n  check: git hash-object a.txt\n"+lines), "- Not observed: there is nothing to start or measure.", "- Nothing.", 1)
 		return callTool(t, m.proposePlanTool(func(int) {}), map[string]any{"plan": body, "straight": "a small change", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}).Content
 	}
-	if got := send(""); !strings.Contains(got, "not saved: nothing compares") || !strings.Contains(got, "by how much") {
+	if got := send(""); !strings.Contains(got, "saved with") || !strings.Contains(got, "nothing compares") || !strings.Contains(got, "by how much") {
 		t.Fatal(got)
 	}
-	if got := send("  measure: cat a.txt\n  result: exactly, 10% faster\n"); !strings.Contains(got, "saved with") {
+	if got := send("  measure: cat a.txt\n  result: exactly, 10% faster\n"); !strings.Contains(got, "saved with") || strings.Contains(got, "nothing compares") {
 		t.Fatal(got)
 	}
 }
@@ -460,6 +460,17 @@ func TestAProgramThatEndsIsSeenByWhatItPrints(t *testing.T) {
 	if got := spec.Parse(plan("  answers: prints \"ok\"\n")).Tasks; len(got) != 1 || len(got[0].Answers) != 1 {
 		t.Fatalf("%+v", got)
 	}
+	// In every way it is written, the plan can be saved.
+	for _, says := range []string{`prints "ok"`, "prints Hello, Ada!", "prints `Hello, Ada!`"} {
+		parsed := spec.Parse(plan("  answers: " + says + "\n"))
+		if err := m.taskFault(parsed, parsed.Tasks[0]); err != nil {
+			t.Errorf("%s: %v", says, err)
+		}
+	}
+	elsewhere := spec.Parse(plan("  answers: https://example.com/ hello\n"))
+	if m.taskFault(elsewhere, elsewhere.Tasks[0]) == nil {
+		t.Error("an address elsewhere passes")
+	}
 }
 
 // An app whose design has a live test is walked as a user instead.
@@ -474,5 +485,26 @@ func TestAnAppWithALiveTestIsNotAskedToRunTwice(t *testing.T) {
 	}
 	if m.seenBy(changeSize{}) != "" || m.observedShape() != "" {
 		t.Fatal("asked twice")
+	}
+}
+
+// A command shared with a task that also measures runs once: that task goes
+// first, and its run answers for the others.
+func TestAMeasuredCheckAnswersForTheOthers(t *testing.T) {
+	needsShell(t)
+	m, plan, _ := measuredWork(t, "echo sum 100.0\n", "#now\necho sum 100.0\n", "exactly")
+	plain := plan.Tasks[0]
+	plain.ID, plain.Measure, plain.Result = "0", "", ""
+	plan.Tasks = []spec.Task{plain, plan.Tasks[0]}
+	var steps []string
+	m.passing = func(text string) { steps = append(steps, text) }
+	if out, err := m.finalProof(t.Context(), plan); err != nil || !strings.Contains(out, "Final proof passed.") {
+		t.Fatal(out, err)
+	}
+	if said := strings.Join(steps, "\n"); strings.Contains(said, "Checking task 0") || !strings.Contains(said, "Task 0's check is task 1's") {
+		t.Errorf("the check ran twice:\n%s", said)
+	}
+	if run, ran, err := m.lastCheck(plan.ID, "0"); err != nil || !ran || run.Status != "passed" || run.By != "final" {
+		t.Errorf("task 0 has no receipt: %+v %v", run, err)
 	}
 }

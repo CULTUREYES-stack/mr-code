@@ -382,8 +382,19 @@ func (d *Daemon) dropBridge(b *bridgeConn) {
 		return
 	}
 	d.removeLocked(s)
+	last, wait := len(d.sessions) == 0, d.backWithin
 	d.mu.Unlock()
 	d.hub.notify()
+	if last {
+		// One that was killed does not come back, and its address closes too.
+		time.AfterFunc(wait, func() {
+			select {
+			case <-d.done:
+			default:
+				d.CloseIdleAddress()
+			}
+		})
+	}
 }
 
 // maxFacts bounds the header and footer facts a window sends.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -343,7 +344,7 @@ func TestARevisionAnsweredWhereTheOldPlanWas(t *testing.T) {
 	if card, waits := m.waitingPlan(); !waits || !strings.Contains(string(card.blueprint), "session-y") || len(drafts()) != 1 {
 		t.Fatalf("the newer revision is not the one that waits: %v", drafts())
 	}
-	if err := m.setAside(); err != nil || m.draftWaits() || len(drafts()) != 0 {
+	if err := m.setAside(""); err != nil || m.draftWaits() || len(drafts()) != 0 {
 		t.Fatalf("a no left something waiting: %v %v", drafts(), err)
 	}
 }
@@ -572,7 +573,7 @@ func TestAPlanHearsEveryFaultAtOnce(t *testing.T) {
 	plan := fullPlan(strings.NewReplacer("git hash-object a.txt", "cat .e* | grep -q .", "touches: b.txt", "touches: ../b.txt", "scope: the second note\n", "").Replace(twoTasks))
 	plan = strings.Replace(plan, "## Design\n- Plain files, nothing else changes.\n- **Approved data:** —\n", "## Design\n", 1)
 	got := callTool(t, m.proposePlanTool(func(int) { t.Error("saved") }), map[string]any{"plan": plan, "straight": "two small notes", "unknown": []string{}, "can_undo": true, "undo": "git"}).Content
-	for _, want := range []string{"a Design part", "can never run", "task 2 is missing a 'scope:' line", "outside the project"} {
+	for _, want := range []string{"a Design part", "can never run", "task 2 has no 'scope:' line", "outside the project"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("not told of %q:\n%s", want, got)
 		}
@@ -643,6 +644,11 @@ func TestAPlanIsCorrectedByItsLines(t *testing.T) {
 			}
 		}
 	}
+	// Spaces no one sees at the end of a line do not refuse it.
+	m.keepSent("plan", sentPiece{m.sessionPath, "", "one  \ntwo\nthree\n"})
+	if got, err := m.pieceSent("plan", "", false, wordChanges{{"one\ntwo", "1"}}); err != nil || got != "1\nthree\n" {
+		t.Fatalf("%q %v", got, err)
+	}
 	m.keepSent("plan", sentPiece{m.sessionPath, "", whole})
 	for _, old := range []string{"line", "four", ""} {
 		if _, err := m.pieceSent("plan", "", false, wordChanges{{"three", "3"}, {old, "x"}}); err == nil {
@@ -705,5 +711,57 @@ func TestAChangedLineIsFollowedToWhatItTouches(t *testing.T) {
 	}
 	if got := m.stillSaid("plan", whole, wordChanges{{"scope: tiny", "scope: small"}}); got != "" {
 		t.Errorf("nothing it touches: %s", got)
+	}
+}
+
+// A check written as a sentence is told when the plan is made, not when it runs.
+func TestACheckThatIsASentenceIsTold(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the word is looked up by a Unix shell")
+	}
+	m, _ := workerModel(t, "")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "installed-later"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for check, told := range map[string]bool{"oneword: git status": true, "installed-later --all": false, "git status": false, "cd . && git status": false, "A=1 git status": false, "! git status": false} {
+		got := m.planHints(spec.Spec{Tasks: []spec.Task{{ID: "1", Check: check}}}, "")
+		if strings.Contains(got, "no such program") != told {
+			t.Errorf("%q: %s", check, got)
+		}
+	}
+}
+
+// A check written in words is told also when its first word is a program.
+func TestACheckInWordsIsASentence(t *testing.T) {
+	for check, sentence := range map[string]bool{
+		"make sure the page opens":                       true,
+		"open the page and see that it works.":           true,
+		"make sure the sign-in page opens":               true,
+		"make sure the page shows 3 items":               true,
+		"make sure it works":                             true,
+		"make lint test build docs":                      false,
+		"go test ./...":                                  false,
+		"npm run build":                                  false,
+		`git grep -q "the page and the menu" index.html`: false,
+		"pytest tests -k the and a":                      false,
+	} {
+		if isSentence(check) != sentence {
+			t.Errorf("%q: %t", check, !sentence)
+		}
+	}
+}
+
+// The same on Windows, where its own shell looks the word up.
+func TestWindowsKnowsItsPrograms(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("PowerShell looks the word up")
+	}
+	m, _ := workerModel(t, "")
+	for check, missing := range map[string]bool{"oneword: git status": true, "git status": false, "Get-ChildItem": false, "if ($true) { git status }": false} {
+		if got := m.project.NoProgram(t.Context(), check); (got != "") != missing {
+			t.Errorf("%q: %q", check, got)
+		}
 	}
 }

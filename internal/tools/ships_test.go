@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,6 +125,21 @@ func TestAPrivateTestSharesWordsWithThePage(t *testing.T) {
 	}
 }
 
+// A private list that names public files does not make their names secret.
+func TestAPrivateListNamesPublicFiles(t *testing.T) {
+	p, put := shippingProject(t)
+	put("policy.json", []byte("{\n  \"public\": [\n    \"src/client/api.ts\",\n    \"src/client/gone-and-secret.ts\"\n  ]\n}\n"))
+	for shipped, leaks := range map[string]bool{
+		"{\n    \"src/client/api.ts\",\n}":      false,
+		"x = \"src/client/gone-and-secret.ts\"": true,
+	} {
+		put("dist/list.json", []byte(shipped))
+		if got, _, err := p.Leaks(context.Background(), p.Root, []string{"dist"}, []string{"policy.json"}, nil, nil); err != nil || (len(got) > 0) != leaks {
+			t.Errorf("%s: found %q %v", shipped, got, err)
+		}
+	}
+}
+
 // A copy has the project's files, links to what a build only reads, and
 // neither the history nor the old build; a private file is not copied.
 func TestACopyOfTheProject(t *testing.T) {
@@ -155,6 +171,40 @@ func TestACopyOfTheProject(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err == nil {
 		t.Error("the copy was left behind")
+	}
+}
+
+// Where links are refused, as on Windows, the copy still has what the build
+// reads, and removing it leaves the project whole.
+func TestACopyWhereLinksAreRefused(t *testing.T) {
+	was := symlink
+	symlink = func(string, string) error { return errors.New("a privilege is missing") }
+	defer func() { symlink = was }()
+	p, put := shippingProject(t)
+	put("node_modules/lib/index.js", []byte("lib"))
+	put(".env", []byte("API_KEY=made-up-value-1\n"))
+	// A package that is a link itself, as pnpm makes them.
+	put("node_modules/.pnpm/dep/index.js", []byte("dep"))
+	from, link := filepath.Join(p.Root, "node_modules", ".pnpm", "dep"), filepath.Join(p.Root, "node_modules", "dep")
+	if err := os.Symlink(from, link); err != nil {
+		if err := junction(from, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, done, err := p.Copy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, need := range []string{"node_modules/lib/index.js", "node_modules/dep/index.js", ".env"} {
+		if data, err := os.ReadFile(filepath.Join(dir, need)); err != nil || len(data) == 0 {
+			t.Errorf("%s is missing: %v", need, err)
+		}
+	}
+	done()
+	for _, need := range []string{"node_modules/lib/index.js", ".env"} {
+		if data, err := os.ReadFile(filepath.Join(p.Root, need)); err != nil || len(data) == 0 {
+			t.Errorf("removing the copy reached %s: %v", need, err)
+		}
 	}
 }
 

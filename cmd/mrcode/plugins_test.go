@@ -297,3 +297,37 @@ func TestARemovedPluginsServersLeave(t *testing.T) {
 		t.Fatalf("left %v", sharedMCP())
 	}
 }
+
+// Known marketplaces are offered until they are added, and offering one
+// fetches nothing.
+func TestKnownMarketplacesAreOfferedUntilAdded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	m := demoModel()
+	configDir := pluginConfigDir()
+	offered := func() (n int) {
+		t.Helper()
+		m.pluginsMenu()
+		for _, item := range m.menu.items {
+			if strings.HasPrefix(item.label, "Known marketplaces") {
+				item.pick(&m)
+				break
+			}
+		}
+		for _, item := range m.menu.items {
+			if strings.Contains(item.detail, " on GitHub · ") {
+				n++
+			}
+		}
+		return n
+	}
+	if got := offered(); got != len(knownMarkets) || len(loadPlugins(configDir).Marketplaces) != 0 {
+		t.Fatalf("%d offered", got)
+	}
+	if err := savePlugins(configDir, pluginState{Marketplaces: []marketplaceRecord{{Name: "x", Source: knownMarkets[0].source}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := offered(); got != len(knownMarkets)-1 {
+		t.Fatalf("one that was added is offered again: %d", got)
+	}
+}

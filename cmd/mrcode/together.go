@@ -181,10 +181,17 @@ func (m *model) settleShared(ctx context.Context, task spec.Task) error {
 	return err
 }
 
-// isCheckOf says whether this step runs the task's own check.
-func (m *model) isCheckOf(task spec.Task, call provider.ToolCall) bool {
-	command, ok := commandFromArgs(call.Arguments)
-	return call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check
+// isCheckOf says whether this step runs the task's own check, and whether it
+// runs nothing else.
+func (m *model) isCheckOf(task spec.Task, call provider.ToolCall) (runs, alone bool) {
+	if call.Name != "run_command" || m.project == nil {
+		return false, false
+	}
+	commands := commandsFromArgs(call.Arguments)
+	runs = slices.ContainsFunc(commands, func(command string) bool {
+		return strings.TrimSpace(m.project.PlainCommand(command)) == task.Check
+	})
+	return runs, runs && len(commands) == 1
 }
 
 // filesInWork are the files and folders of the tasks being built, but for this

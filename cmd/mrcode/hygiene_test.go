@@ -268,13 +268,13 @@ func TestReleaseWaitsForEverySystem(t *testing.T) {
 		return strings.ReplaceAll(string(data), "\r\n", "\n")
 	}
 	ci, release := read("ci.yml"), read("release.yml")
-	for _, want := range []string{"\n  workflow_call:\n", "os: [ubuntu-latest, macos-latest, windows-latest]", "go vet ./...", "go test -race -count=1 -timeout 50m ./...", "go build ./...", "mrcode verify", "mrcode.exe\" verify"} {
+	for _, want := range []string{"\n  workflow_call:\n", "os: [ubuntu-latest, macos-latest, windows-latest]", "go vet ./...", "--packages=./... -- -race -count=1 -timeout 50m || code=$?", "exit $code", "go build ./...", "mrcode verify", "mrcode.exe\" verify"} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("the tests lack %q", want)
 		}
 	}
 	before, publish, found := strings.Cut(release, "\n  release:\n")
-	if !found || !strings.HasPrefix(publish, "    needs: test\n") || !strings.Contains(before, "\n  test:\n    uses: ./.github/workflows/ci.yml\n") {
+	if !found || !strings.HasPrefix(publish, "    needs: [version, test]\n") || !strings.Contains(before, "\n  test:\n    uses: ./.github/workflows/ci.yml\n") {
 		t.Error("the release does not wait for the tests")
 	}
 	for name, text := range map[string]string{"the tests": ci, "the release before its last job": before} {

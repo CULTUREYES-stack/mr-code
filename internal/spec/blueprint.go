@@ -36,11 +36,13 @@ type Blueprint struct {
 	Study []string
 	// Findings and Located open the plan of a fix, in place of requirements.
 	Findings, Located []string
-	Requirements      []Requirement
-	Design            []string
-	Rules             []Rule
-	RulesNote         []string
-	NotInPlan         []string
+	// Stays is what the fix must leave as it is.
+	Stays        []string
+	Requirements []Requirement
+	Design       []string
+	Rules        []Rule
+	RulesNote    []string
+	NotInPlan    []string
 	// What people are handed, the command that only builds it, and the files
 	// whose content and names never go with it.
 	Ships      []string
@@ -104,6 +106,8 @@ func sectionOf(line string) string {
 		return "study"
 	case strings.HasPrefix(line, "#") && (h == "findings" || h == "located"):
 		return h
+	case strings.HasPrefix(line, "#") && h == "stays as it is":
+		return "stays"
 	case strings.HasPrefix(h, "requirement"):
 		return "requirements"
 	case strings.HasPrefix(h, "design"):
@@ -149,6 +153,8 @@ func ReadBlueprint(text string) Blueprint {
 			b.Findings = append(b.Findings, item)
 		case "located":
 			b.Located = append(b.Located, item)
+		case "stays":
+			b.Stays = append(b.Stays, item)
 		case "requirements":
 			if m := requirementLine.FindStringSubmatch(line); m != nil && !criterionLine.MatchString(line) {
 				b.Requirements = append(b.Requirements, Requirement{ID: m[1], Text: strings.Trim(m[2], "* ")})
@@ -370,14 +376,23 @@ func (b Blueprint) IsFix() bool {
 // Complete says what a drafted blueprint lacks, or nil: every part written,
 // every requirement with criteria and served by a task, every task serving one.
 func Complete(text string) error {
+	must, notes := Gaps(text)
+	return missing(append(must, notes...))
+}
+
+// Gaps are what a drafted blueprint lacks: what it cannot be built or handed
+// out without, and what Main is told of and decides on.
+func Gaps(text string) (must, gaps []string) {
 	b, s := ReadBlueprint(text), Parse(text)
-	var gaps []string
 	fix := b.IsFix()
 	if fix && len(b.Findings) == 0 {
 		gaps = append(gaps, "a Findings part (what is wrong, and what showed it)")
 	}
 	if fix && len(b.Located) == 0 {
 		gaps = append(gaps, "a Located part (each place the fault is in: the file and the lines)")
+	}
+	if fix && len(b.Stays) == 0 {
+		gaps = append(gaps, "a Stays as it is part (what works there today and must keep working)")
 	}
 	if len(b.Requirements) == 0 && !fix {
 		gaps = append(gaps, "a Requirements part (each line '- **R1** what must be true', with numbered conditions under it, each '- **C1** WHEN … THEN … because: … proof: 1')")
@@ -386,10 +401,10 @@ func Complete(text string) error {
 		gaps = append(gaps, "a Design part (every decision taken and why, and what stays unchanged)")
 	}
 	if len(s.Tasks) == 0 {
-		gaps = append(gaps, "a Tasks part")
+		must = append(must, "a Tasks part")
 	}
 	if !b.SaysShips && slices.ContainsFunc(s.Tasks, func(t Task) bool { return handsOver.MatchString(strings.Join(t.Touches, "\n") + "\n" + t.Check) }) {
-		gaps = append(gaps, "what never ships: people are handed what this plan makes. One line in the Design: '- Never ships: ' and the private files, folders or patterns, or — when nothing is private. Above it: '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`'")
+		must = append(must, "what never ships: people are handed what this plan makes. One line in the Design: '- Never ships: ' and the private files, folders or patterns, or — when nothing is private. Above it: '- Ships: <folder>, made by `<the command that only builds it>`, used by `<what who gets it runs>`'")
 	}
 	known := map[string]bool{}
 	for _, r := range b.Requirements {
@@ -421,6 +436,16 @@ func Complete(text string) error {
 			gaps = append(gaps, fmt.Sprintf("a task that serves %s", r.ID))
 		}
 	}
+	return must, gaps
+}
+
+// Lacks is the part of Complete that stops a plan.
+func Lacks(text string) error {
+	must, _ := Gaps(text)
+	return missing(must)
+}
+
+func missing(gaps []string) error {
 	if len(gaps) == 0 {
 		return nil
 	}

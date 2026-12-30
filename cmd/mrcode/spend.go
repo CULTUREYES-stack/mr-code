@@ -37,8 +37,8 @@ type spendMeter struct {
 	flying    int
 	dearest   float64
 	landed    chan struct{}
-	prices    map[string][2]float64
-	backups   map[string][2]float64
+	prices    map[string]modelPrice
+	backups   map[string]modelPrice
 	estimated bool
 	chat      string
 	chatSpent float64
@@ -77,17 +77,58 @@ func newSpendMeter() *spendMeter {
 	return s
 }
 
-// setPrices keeps each model's price per million tokens from the catalog.
+// modelPrice is what a model costs, in dollars for a token. reread is what the
+// provider remembers from the request before; without a price of its own it
+// counts as new.
+type modelPrice struct {
+	in, out, reread, written float64
+	// above are the prices of requests longer than over tokens.
+	over  int
+	above []modelPrice
+}
+
+func priceFrom(p openai.Price, above ...openai.PriceAbove) (modelPrice, bool) {
+	in, err1 := p.Prompt.Float64()
+	out, err2 := p.Completion.Float64()
+	reread, err := p.Cached.Float64()
+	if err != nil {
+		reread = in
+	}
+	written, err := p.Written.Float64()
+	if err != nil {
+		written = in
+	}
+	price := modelPrice{in: in, out: out, reread: reread, written: written}
+	for _, step := range above {
+		if more, ok := priceFrom(step.Price); ok {
+			more.over = step.Over
+			price.above = append(price.above, more)
+		}
+	}
+	return price, err1 == nil && err2 == nil
+}
+
+func (p modelPrice) of(u provider.Usage) float64 {
+	at := p
+	for _, step := range p.above {
+		if u.PromptTokens > step.over && step.over >= at.over {
+			at = step
+		}
+	}
+	old := min(max(u.CachedTokens, 0), u.PromptTokens)
+	made := min(max(u.CacheWriteTokens, 0), u.PromptTokens-old)
+	return float64(u.PromptTokens-old-made)*at.in + float64(made)*max(at.written, at.in) + float64(old)*at.reread + float64(u.CompletionTokens)*at.out
+}
+
+// setPrices keeps each model's price from the catalog.
 func (s *spendMeter) setPrices(models []openai.Model) {
 	if s == nil {
 		return
 	}
-	prices := map[string][2]float64{}
+	prices := map[string]modelPrice{}
 	for _, entry := range models {
-		prompt, err1 := entry.Pricing.Prompt.Float64()
-		completion, err2 := entry.Pricing.Completion.Float64()
-		if err1 == nil && err2 == nil {
-			prices[entry.ID] = [2]float64{prompt * 1e6, completion * 1e6}
+		if price, ok := priceFrom(entry.Pricing.Price, entry.Pricing.Above...); ok {
+			prices[entry.ID] = price
 		}
 	}
 	s.mu.Lock()
@@ -101,12 +142,10 @@ func (s *spendMeter) backupPrices(list []backupModel) {
 	if s == nil {
 		return
 	}
-	prices := map[string][2]float64{}
+	prices := map[string]modelPrice{}
 	for _, entry := range list {
-		in, err1 := entry.In.Float64()
-		out, err2 := entry.Out.Float64()
-		if err1 == nil && err2 == nil {
-			prices[entry.Model] = [2]float64{in * 1e6, out * 1e6}
+		if price, ok := priceFrom(openai.Price{Prompt: entry.In, Completion: entry.Out, Cached: entry.Reread}, entry.Above...); ok {
+			prices[entry.Model] = price
 		}
 	}
 	s.mu.Lock()
@@ -336,7 +375,7 @@ func (s *spendMeter) payer() func(string, provider.Usage) {
 	}
 }
 
-func (s *spendMeter) priceOf(model string) ([2]float64, bool) {
+func (s *spendMeter) priceOf(model string) (modelPrice, bool) {
 	price, ok := s.prices[model]
 	if !ok {
 		price, ok = s.backups[model]
@@ -350,7 +389,7 @@ func (s *spendMeter) charge(chat, plan, model string, u provider.Usage) {
 	if u.Cost != nil {
 		cost = *u.Cost
 	} else if price, ok := s.priceOf(model); ok {
-		cost = (float64(u.PromptTokens)*price[0] + float64(u.CompletionTokens)*price[1]) / 1e6
+		cost = price.of(u)
 		s.estimated = s.estimated || cost > 0
 	} else if u.PromptTokens > 0 && (spendLimitChat > 0 || spendLimitPlan > 0) {
 		s.tell(model + " gives no price, so its cost is not counted and your spending limit does not stop it.")

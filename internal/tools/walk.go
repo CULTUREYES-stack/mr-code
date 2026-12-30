@@ -21,13 +21,11 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// projectFiles is the one list of the project's own files that every tool
-// reads: listing, search, the project map and the fingerprint. In a Git work
-// tree it is Git's own view (tracked files plus new files Git does not ignore),
-// so the owner's .gitignore decides. Without Git it is a walk that skips the
-// folders every toolchain generates. Protected files are listed by name; each
-// caller decides whether it may open them. Paths are relative to the project root,
-// use forward slashes and are sorted. under limits the list to one folder.
+// projectFiles lists the project's own files for every tool: Git's tracked and
+// not ignored files, or without Git a walk that skips generated folders and
+// what .gitignore names.
+// Protected files are listed by name; callers decide whether to open them.
+// Paths are relative, slashed and sorted. under limits it to one folder.
 func (p *Project) projectFiles(ctx context.Context, under string) ([]string, error) {
 	under = filepath.ToSlash(filepath.Clean(under))
 	if under == "." || under == "/" {
@@ -44,6 +42,15 @@ func (p *Project) projectFiles(ctx context.Context, under string) ([]string, err
 		if files, err = p.walkFiles(ctx, under); err != nil {
 			return nil, err
 		}
+		// shortcut: only the .gitignore at the top is read; one in a folder
+		// counts once the project uses Git.
+		rules := rulesIn(filepath.Join(p.Root, ".gitignore"))
+		if kept := slices.DeleteFunc(slices.Clone(files), func(name string) bool { return ignoredBy(rules, name) }); len(kept) > 0 {
+			files = kept
+		}
+	}
+	if p.elsewhere {
+		files = slices.DeleteFunc(files, secretsUnder(p.Root))
 	}
 	return p.withoutChats(p.withoutIgnored(p.withoutOwnState(files))), nil
 }

@@ -233,7 +233,7 @@ func (c *Client) turnedDown(model, what string) bool {
 func (c *Client) sendsLess(model, message string, body map[string]any) bool {
 	said, what := strings.ToLower(message), ""
 	switch {
-	case c.cfg.Protocol == Converse && (strings.Contains(said, "cachepoint") || strings.Contains(said, "caching")):
+	case c.cfg.Protocol == Converse && (strings.Contains(said, "cachepoint") || strings.Contains(said, "caching")), c.marks(model) && strings.Contains(said, "cache_control"):
 		what = "cache"
 	case (body["outputConfig"] != nil || body["output_config"] != nil || body["reasoning"] != nil || body["reasoning_effort"] != nil) &&
 		(strings.Contains(said, "effort") || strings.Contains(said, "outputconfig") || strings.Contains(said, "output_config")):

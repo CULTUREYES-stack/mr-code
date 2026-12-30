@@ -77,6 +77,9 @@ func TestOnlyChatModelsAndWhoThinks(t *testing.T) {
 	if strings.Join(ids, ",") != "a,d,e" {
 		t.Fatalf("kept %v", ids)
 	}
+	if list, err = decodeModels([]byte(`[{"id":"a","type":"language"},{"id":"b","type":"embedding"}]`)); err != nil || len(list) != 1 || list[0].ID != "a" {
+		t.Fatalf("kept %v, %v", list, err)
+	}
 	models, err := decodeModels([]byte(`[{"id":"own","reasoning":{"supported_efforts":["max","high","low","none"],"default_effort":"max"}},{"id":"all","reasoning":{"supported_efforts":null}},{"id":"fixed","reasoning":{"mandatory":true}},{"id":"plain","supported_parameters":["tools"]},{"id":"silent"}]`))
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +128,33 @@ func TestTheCompanyChoiceIsSentToOpenRouterOnly(t *testing.T) {
 		server.Close()
 		if fmt.Sprint(got["provider"]) != tc.want {
 			t.Fatalf("%+v: sent %v", tc, got["provider"])
+		}
+	}
+}
+
+// Each provider writes a model's levels its own way; all are read, in the
+// provider's own words, a new one too.
+func TestEveryProvidersOwnEffortLevels(t *testing.T) {
+	models, err := decodeModels([]byte(`[
+		{"id":"anthropic","capabilities":{"effort":{"supported":true,"max":{"supported":true},"low":{"supported":true},"high":{"supported":true},"medium":{"supported":true},"xhigh":null}}},
+		{"id":"anthropic without","capabilities":{"effort":{"supported":false,"low":{"supported":false}}}},
+		{"id":"deepseek","effort":{"supported_levels":["low","high","max"],"default_level":"high"}},
+		{"id":"mistral","capabilities":{"reasoning":true},"reasoning_efforts":["none","high"]},
+		{"id":"requesty","reasoning":{"supported_efforts":["none","min","low","ultra"]}},
+		{"id":"mistral silent","capabilities":{"reasoning":true},"reasoning_efforts":null}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"anthropic": "true [low medium high max] ", "anthropic without": "true [] ", "deepseek": "true [low high max] high",
+		"mistral": "true [none high] ", "requesty": "true [none min low ultra] ", "mistral silent": "false [] "}
+	for _, m := range models {
+		levels, listed := m.Efforts()
+		own := ""
+		if m.Reasoning != nil {
+			own = m.Reasoning.Default
+		}
+		if got := fmt.Sprint(listed, levels) + " " + own; got != want[m.ID] {
+			t.Errorf("%s: %q, want %q", m.ID, got, want[m.ID])
 		}
 	}
 }

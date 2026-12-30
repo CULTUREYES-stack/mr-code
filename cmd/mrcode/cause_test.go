@@ -119,7 +119,7 @@ func TestAFailingCheckIsGivenACause(t *testing.T) {
 // Each fault is told to the owner and opens its own step; the building is held
 // until that step is answered or called off.
 func TestAFaultOpensItsOwnStep(t *testing.T) {
-	for fault, next := range map[string]string{"check": "propose_plan", "plan": "propose_plan", "design": "propose_design", "study": "propose_study", "owner": "NEEDS_OWNER"} {
+	for fault, next := range map[string]string{"check": "propose_plan", "plan": "propose_plan", "design": "propose_design", "owner": "NEEDS_OWNER"} {
 		t.Run(fault, func(t *testing.T) {
 			m, root := causeModel(t)
 			shown := ""
@@ -132,9 +132,9 @@ func TestAFaultOpensItsOwnStep(t *testing.T) {
 				t.Fatalf("the owner is not told: %q", shown)
 			}
 			said, built := tryWrite(t, m, root)
-			if fault == "owner" {
+			if fault == "owner" || fault == "check" { // a mistake in a test is repaired in its task
 				if !built {
-					t.Fatalf("the owner's next words did not let the work go on: %s", said)
+					t.Fatalf("%s: the work did not go on: %s", fault, said)
 				}
 				return
 			}
@@ -150,48 +150,8 @@ func TestAFaultOpensItsOwnStep(t *testing.T) {
 		})
 	}
 	m, _ := workerModel(t, fullPlan("- [ ] **1** Change it\n  touches: locale.json\n  scope: more\n  check: git hash-object locale.json\n"))
-	for _, fault := range []string{"design", "study"} {
-		if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": fault, "line": "D1", "shown": "x"}); !got.IsError || !strings.Contains(got.Content, "Name the plan") {
-			t.Fatalf("a plan without a %s was sent to it: %+v", fault, got)
-		}
-	}
-}
-
-// In the work the study is corrected only when the fault is in it. Its card
-// pauses the work, and after the yes the design comes next, then the plan.
-func TestAWrongStudyIsOpenedFromTheWork(t *testing.T) {
-	m, root := causeModel(t)
-	study := m.restudyTool()
-	if got := callTool(t, study, map[string]string{"text": sampleStudy}); !got.IsError || !strings.Contains(got.Content, causeTool) {
-		t.Fatalf("a study was opened without a reason: %+v", got)
-	}
-	if err := m.keepJudged(changeSize{Size: "large", Facts: "Used by jobs/mail.py."}); err != nil {
-		t.Fatal(err)
-	}
-	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "study", "shown": "The mail job has its own readers."}); got.IsError {
-		t.Fatal(got.Content)
-	}
-	_ = os.Remove(m.sizePath())
-	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError {
-		t.Fatal(got.Content)
-	}
-	if !m.revisedPlanWaits() {
-		t.Fatal("the work goes on while the corrected study waits")
-	}
-	card, _ := m.waitingBegin()
-	m.specCard, m.draftReady = &card, true
-	m.width, m.height = 110, 0
-	view := strings.Join(strings.Fields(strings.Join(m.specCardView(card, 160), " ")), " ")
-	_, ask := m.remoteScreen()
-	if want := "Task 1 showed it: The mail job has its own readers."; !strings.Contains(view, want) || ask == nil || !strings.Contains(ask.Text, want) {
-		t.Fatalf("a card does not say why the study is open again:\n%s", view)
-	}
-	m.approveBegin()
-	if !strings.HasPrefix(card.waits(), "The study") || m.beginText("design.kept.md") == "" {
-		t.Fatal("the design the plan was made for was not kept")
-	}
-	if said, built := tryWrite(t, m, root); built || !strings.Contains(said, "approved the corrected study. Correct only the design's wrong lines: propose_design with changes") {
-		t.Fatalf("built %t: %s", built, said)
+	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "design", "line": "D1", "shown": "x"}); !got.IsError || !strings.Contains(got.Content, "Name the plan") {
+		t.Fatalf("a plan without a design was sent to it: %+v", got)
 	}
 }
 
@@ -305,7 +265,6 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 		said         string
 	}{
 		"design":     {"design", "propose_design", 4, "a corrected design waits for your approval"},
-		"study":      {"study", "propose_study", 4, "a corrected study waits for your approval"},
 		"never sent": {"design", "", 1, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -317,6 +276,7 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			m.working = true // as judged before the plan was approved
 			if err := m.keepJudged(changeSize{Size: "large", Facts: "Used by jobs/mail.py."}); err != nil {
 				t.Fatal(err)
 			}
@@ -339,11 +299,8 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 				case 7:
 					return callsTool("n", causeTool, frame{"task_id": "1", "fault": c.fault, "line": "D1", "shown": "jobs/mail.py keeps its own copy."})
 				case 8:
-					switch c.sends {
-					case "propose_design":
+					if c.sends != "" {
 						return callsTool("d", c.sends, frame{"text": redone, "why": "D1: jobs/mail.py keeps its own copy."})
-					case "propose_study":
-						return callsTool("d", c.sends, frame{"text": sampleStudy})
 					}
 				}
 				return saysText("Done.")
@@ -357,7 +314,7 @@ func TestAnUnwatchedRunNamesTheFault(t *testing.T) {
 			if out.code != c.code || out.timedOut || !strings.Contains(out.stderr, c.said) || !refused || string(page) != "fr two" {
 				t.Fatalf("refused %t, page %q: %+v", refused, page, out)
 			}
-			if !strings.Contains(out.stdout+out.stderr, map[string]string{"design": "the fault is in the design, D1: jobs/mail.py", "study": "the fault is in the study: jobs/mail.py"}[c.fault]) {
+			if !strings.Contains(out.stdout+out.stderr, "the fault is in the design, D1: jobs/mail.py") {
 				t.Errorf("the owner is not told: %+v", out)
 			}
 		})
@@ -401,9 +358,6 @@ func TestAFaultReachesOnlyWhatRestsOnIt(t *testing.T) {
 	if got := callTool(t, m.nameCauseTool(), map[string]string{"task_id": "1", "fault": "design", "line": "D2", "shown": "It grew."}); got.IsError {
 		t.Fatal(got.Content)
 	}
-	if got := callTool(t, m.restudyTool(), map[string]string{"text": sampleStudy}); !got.IsError || !strings.Contains(got.Content, causeTool) {
-		t.Fatalf("the study was opened for a fault in the design: %+v", got)
-	}
 	other := strings.Replace(design, "is read at each request", "is sent to every caller", 1)
 	if err := m.redesignFault(other, "D1: it is copied."); err == nil || !strings.Contains(err.Error(), "D2") {
 		t.Fatalf("a design that leaves the named line as it was is taken: %v", err)
@@ -435,7 +389,7 @@ func TestTheApprovedPlanDropsWhatTheDecisionHeld(t *testing.T) {
 		}
 	}
 	revised := m.fromDesign(carry(fullPlan(strings.Replace(tasks, "the third", "the third, for callers", 1)), "K1", "F1"))
-	if err := writeState(m.sessionPath+".draft.md", []byte(revised), false); err != nil {
+	if err := m.keepDraft(revised); err != nil {
 		t.Fatal(err)
 	}
 	card, waiting := m.waitingPlan()
@@ -470,24 +424,6 @@ func TestWorkNeverShownAsksForACause(t *testing.T) {
 	}
 	if due, err := m.causeDue(plan, []string{"1"}, time.Now()); err != nil || !strings.Contains(due, "no card could be seen") {
 		t.Fatalf("%v %q", err, due)
-	}
-}
-
-// A project studied before changes were judged can still correct its study.
-func TestAnOldStudyCanBeCorrected(t *testing.T) {
-	m, _ := causeModel(t)
-	offered := func() bool {
-		registry, err := agent.NewToolRegistry(m.workToolset()...)
-		return err == nil && registry.Lookup("judge_change") != nil
-	}
-	if !offered() {
-		t.Fatal("the study asks for a tool the work does not have")
-	}
-	if err := m.keepJudged(changeSize{Size: "large", Facts: "Used."}); err != nil {
-		t.Fatal(err)
-	}
-	if offered() {
-		t.Fatal("a judged change carries the tool for nothing")
 	}
 }
 

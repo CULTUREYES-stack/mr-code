@@ -267,10 +267,10 @@ const (
 // forTheCoder is the same verdict for a Coder, who has no plan to send and no
 // owner to ask.
 var forTheCoder = strings.NewReplacer(
-	checkCannotTell, "\n- The check cannot tell, or no file needs a change: end with NEEDS_MAIN: and why.",
-	checkTooWeak, "\n- The check is too weak, not the work: end with NEEDS_MAIN: and this reason.",
+	checkCannotTell, "\n- The check cannot tell, or no file needs a change: report_to_main with needs_main: why.",
+	checkTooWeak, "\n- The check is too weak, not the work: report_to_main with needs_main: this reason.",
 	askFirst, "Tell Main.",
-	onlyOwnerSettles, " It cannot be proved here. Do not work around it: end with NEEDS_MAIN: and what would let it be seen.",
+	onlyOwnerSettles, " It cannot be proved here. Do not work around it: report_to_main with needs_main: what would let it be seen.",
 )
 
 // withoutWork is what a task's check said in a copy without the task's work.

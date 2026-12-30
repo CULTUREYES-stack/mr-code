@@ -114,6 +114,7 @@ func (m *model) newConversation() {
 	m.parkShellNotes()
 	m.shellNotes = nil // An unsaved chat takes its notes with it.
 	m.closeSide()
+	m.newChatTalks("")
 	m.messages, m.sessionPath, m.sessionDigest = nil, "", sessionMark{}
 	m.blocks, m.inlinePrinted, m.transcriptScrolled = nil, 0, false
 	m.restoreSessionPlan()

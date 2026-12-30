@@ -15,7 +15,7 @@ import (
 
 func TestSearchReturnsTheAnswerItsPagesAndItsCost(t *testing.T) {
 	replies := map[string]string{
-		"/responses": `{"output":[{"type":"web_search_call"},{"type":"message","content":[{"type":"output_text","text":"Two companions found.","annotations":[{"type":"url_citation","url":"https://a.example/one","title":"One"},{"type":"url_citation","url_citation":{"url":"https://b.example","title":"Two"}}]}]}],"usage":{"input_tokens":9,"output_tokens":4,"cost":0.01}}`,
+		"/responses": `{"output":[{"type":"web_search_call","action":{"type":"search","query":"x","sources":[{"type":"url","url":"https://c.example/three"}]}},{"type":"message","content":[{"type":"output_text","text":"Two companions found.","annotations":[{"type":"url_citation","url":"https://a.example/one","title":"One"},{"type":"url_citation","url_citation":{"url":"https://b.example","title":"Two"}}]}]}],"usage":{"input_tokens":9,"output_tokens":4,"cost":0.01}}`,
 		"/messages":  `{"content":[{"type":"server_tool_use","input":{"query":"x"}},{"type":"web_search_tool_result","content":[{"type":"web_search_result","url":"https://a.example/one","title":"One"},{"type":"web_search_result","url":"https://b.example","title":"Two"}]},{"type":"text","text":"Two companions found.","citations":[{"url":"https://a.example/one","title":"One"}]}],"usage":{"input_tokens":9,"output_tokens":4}}`,
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +33,9 @@ func TestSearchReturnsTheAnswerItsPagesAndItsCost(t *testing.T) {
 		if err != nil || !strings.Contains(got, "Two companions found.") || strings.Count(got, "https://a.example/one") != 1 || !strings.Contains(got, "https://b.example Two") {
 			t.Fatalf("%s: %q %v", path, got, err)
 		}
+		if path == "/responses" && !strings.Contains(got, "https://c.example/three") {
+			t.Fatalf("a page the search found is left out: %q", got)
+		}
 		if spent.PromptTokens != 9 || spent.CompletionTokens != 4 || path == "/responses" && (spent.Cost == nil || *spent.Cost != 0.01) {
 			t.Fatalf("%s: the search's cost was not counted: %+v", path, spent)
 		}
@@ -48,7 +51,7 @@ func TestSearchReturnsTheAnswerItsPagesAndItsCost(t *testing.T) {
 // Each provider is asked through its own search tool, and its key never
 // comes back in what it refuses.
 func TestSearchAsksEachProviderItsWay(t *testing.T) {
-	for address, want := range map[string]string{openRouter: `"openrouter:web_search"`, openAI: `"type":"web_search"`, anthropic: `"web_search_20250305"`} {
+	for address, want := range map[string]string{openRouter: `"openrouter:web_search"`, openAI: `"type":"web_search"`, AlibabaURL: `"type":"web_search"`, "https://ws1.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1": `"type":"web_search"`, anthropic: `"web_search_20250305"`} {
 		var path, sent string
 		transport := roundTrip(func(r *http.Request) (*http.Response, error) {
 			data, _ := io.ReadAll(r.Body)

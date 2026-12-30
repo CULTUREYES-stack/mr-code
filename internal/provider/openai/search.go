@@ -20,11 +20,15 @@ const (
 )
 
 // ErrNoSearch is returned for a provider with no web search of its own.
-var ErrNoSearch = errors.New("the connected model provider has no web search (OpenRouter, OpenAI and Anthropic have one); open a page you know the address of with web_fetch, or ask the owner for one")
+var ErrNoSearch = errors.New("the connected model provider has no web search (OpenRouter, OpenAI, Anthropic and Alibaba Cloud have one); open a page you know the address of with web_fetch, or ask the owner for one")
 
 // Searches reports whether the connected provider has a web search.
 func (c *Client) Searches() bool {
-	return c.cfg.BaseURL == openRouter || c.cfg.BaseURL == openAI || strings.HasPrefix(c.cfg.BaseURL, anthropic)
+	return c.cfg.BaseURL == openRouter || c.cfg.BaseURL == openAI || strings.HasPrefix(c.cfg.BaseURL, anthropic) || c.alibabaSearch()
+}
+
+func (c *Client) alibabaSearch() bool {
+	return Alibaba(c.cfg.BaseURL) && strings.HasSuffix(c.cfg.BaseURL, "/compatible-mode/v1")
 }
 
 // Search asks the provider to search the web and returns what it found, with
@@ -35,7 +39,7 @@ func (c *Client) Search(ctx context.Context, model, query string) (string, error
 	switch {
 	case c.cfg.BaseURL == openRouter:
 		body["tools"] = []any{map[string]any{"type": "openrouter:web_search", "parameters": map[string]any{"max_results": 8}}}
-	case c.cfg.BaseURL == openAI:
+	case c.cfg.BaseURL == openAI, c.alibabaSearch():
 		body["tools"], body["store"] = []any{map[string]any{"type": "web_search"}}, false
 	case strings.HasPrefix(c.cfg.BaseURL, anthropic):
 		path = "/messages"
@@ -44,7 +48,15 @@ func (c *Client) Search(ctx context.Context, model, query string) (string, error
 	default:
 		return "", ErrNoSearch
 	}
-	return c.search(ctx, model, path, body)
+	found, err := c.search(ctx, model, path, body)
+	if err != nil && body["max_tokens"] != nil {
+		if own := outputCapFrom(err.Error()); own > 0 && own < c.outputCap(model) {
+			c.setOutputCap(model, own)
+			body["max_tokens"] = own
+			return c.search(ctx, model, path, body)
+		}
+	}
+	return found, err
 }
 
 func (c *Client) search(ctx context.Context, model, path string, body map[string]any) (string, error) {
@@ -100,6 +112,7 @@ func searchAnswer(data []byte) (string, provider.Usage) {
 		Annotations []cited
 		Citations   []cited
 		Content     json.RawMessage
+		Action      struct{ Sources []cited } // the pages a search found
 	}
 	var reply struct {
 		Output  []part
@@ -150,6 +163,7 @@ func searchAnswer(data []byte) (string, provider.Usage) {
 		if item.Type == "message" {
 			read(parts)
 		}
+		add(item.Action.Sources)
 	}
 	out := strings.TrimSpace(text.String())
 	if out != "" && (reply.Status == "incomplete" || reply.Stop == "max_tokens") {

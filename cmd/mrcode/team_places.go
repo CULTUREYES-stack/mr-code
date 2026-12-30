@@ -4,8 +4,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
@@ -54,7 +59,7 @@ func (m *model) memberProvider(id string, mains provider.Provider) provider.Prov
 	if !ok || place.BaseURL == m.baseURL && place.Protocol == m.protocol {
 		return mains
 	}
-	client, err := openai.New(openai.Config{BaseURL: place.BaseURL, APIKey: keyFor(m.knownKeys, m.stateDir, place.BaseURL), Model: id, Protocol: place.Protocol})
+	client, err := place.open(id, keyFor(m.knownKeys, m.stateDir, place.BaseURL))
 	if err != nil {
 		return cannotAsk{fmt.Errorf("%s at %s cannot be asked: %w", id, hostOf(place.BaseURL), err)}
 	}
@@ -63,6 +68,25 @@ func (m *model) memberProvider(id string, mains provider.Provider) provider.Prov
 		return m.project.HideFrom(m.backups.Through(client, place.BaseURL))
 	}
 	return m.project.HideFrom(client)
+}
+
+// opened are the connections to other places, kept for the next question: each
+// knows its model's longest reply and what the provider turned down.
+var opened sync.Map
+
+// open is the connection to a model at this place.
+func (b backupModel) open(id, key string) (*openai.Client, error) {
+	place := [4]string{b.BaseURL, b.Protocol, id, key}
+	if kept, ok := opened.Load(place); ok {
+		return kept.(*openai.Client), nil
+	}
+	client, err := openai.New(openai.Config{BaseURL: b.BaseURL, APIKey: key, Model: id, Protocol: b.Protocol})
+	if err != nil {
+		return nil, err
+	}
+	client.UseAnswerRooms([]openai.Model{{ID: id, ContextLength: b.Context, MaxOutput: b.MaxOutput}})
+	kept, _ := opened.LoadOrStore(place, client)
+	return kept.(*openai.Client), nil
 }
 
 // cannotAsk answers for a member whose own provider cannot be opened: Main's
@@ -107,7 +131,74 @@ func (m *model) placeMember(id, place, protocol string, entry openai.Model) {
 // placedModel is a model at a provider, with what that provider's list says.
 func placedModel(id, place, protocol string, entry openai.Model) backupModel {
 	levels, own := ownThinking(entry)
-	return backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
+	return backupModel{Efforts: levels, Thinks: own, BaseURL: place, Protocol: protocol, Model: id, Context: entry.ContextLength, Reread: entry.Pricing.Cached, Above: entry.Pricing.Above, Yuan: entry.Pricing.Yuan, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request, Supports: entry.Supports, Inputs: entry.Architecture.InputModalities, MaxOutput: entry.MaxOutput}
+}
+
+// factsMsg is what another provider's list says now.
+type factsMsg struct {
+	place, protocol string
+	models          []openai.Model
+}
+
+// askPlaces asks the other providers of the team and of the backup list what
+// their models hold, cost and take now. One that does not answer changes
+// nothing: what was known stays.
+func (m *model) askPlaces() []tea.Cmd {
+	var asks []tea.Cmd
+	asked := map[[2]string]bool{{m.baseURL, m.protocol}: true}
+	for _, entry := range append(slices.Collect(maps.Values(m.memberPlaces())), m.backupList...) {
+		at := [2]string{entry.BaseURL, entry.Protocol}
+		if asked[at] || entry.Off || entry.Paused || entry.BaseURL == "" {
+			continue
+		}
+		asked[at] = true
+		client, err := openai.New(openai.Config{BaseURL: entry.BaseURL, APIKey: keyFor(m.knownKeys, m.stateDir, entry.BaseURL), Protocol: entry.Protocol})
+		if err != nil {
+			continue
+		}
+		asks = append(asks, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			models, err := client.Models(ctx)
+			if err != nil {
+				return nil
+			}
+			return factsMsg{at[0], at[1], models}
+		})
+	}
+	return asks
+}
+
+// useFacts gives the team's members and the backup models what their
+// provider's list says now.
+func (m *model) useFacts(facts factsMsg) {
+	now := func(entry backupModel) backupModel {
+		i := slices.IndexFunc(facts.models, func(listed openai.Model) bool { return listed.ID == entry.Model })
+		if i < 0 || entry.BaseURL != facts.place || entry.Protocol != facts.protocol || len(entry.Group) > 0 {
+			return entry
+		}
+		fresh := placedModel(entry.Model, entry.BaseURL, entry.Protocol, facts.models[i])
+		fresh.Off, fresh.Paused = entry.Off, entry.Paused
+		if fresh.Context == 0 {
+			fresh.Context = entry.Context
+		}
+		return fresh
+	}
+	places := maps.Clone(m.teamPlaces) // a turn may be reading the old one
+	for id, entry := range places {
+		places[id] = now(entry)
+	}
+	m.teamPlaces = places
+	m.refreshFree(facts.place, facts.models)
+	list := slices.Clone(m.backupList)
+	for i, entry := range list {
+		list[i] = now(entry)
+	}
+	if !reflect.DeepEqual(list, m.backupList) {
+		m.saveBackups(list)
+	} else {
+		m.useBackups()
+	}
 }
 
 // keepTeamWhere keeps the team when Main moves to another provider: who was

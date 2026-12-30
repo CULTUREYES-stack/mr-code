@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"net"
 	"net/http"
 	"os"
@@ -120,5 +121,71 @@ func TestTheLookStaysOnThisComputer(t *testing.T) {
 	}
 	if len(*asked) != 0 {
 		t.Errorf("asked for what can never open: %q", *asked)
+	}
+}
+
+// The finished work opens for the owner once it was seen, never a file the
+// system would run, and never an app that stops after the look.
+func TestTheOwnerIsShownTheFinishedWork(t *testing.T) {
+	if findBrowser() == "" {
+		t.Skip("no browser here")
+	}
+	p, _ := lookProject(t)
+	var shown []string
+	p.ShowOwner = func(page string) { shown = append(shown, page) }
+	for _, name := range []string{"index.html", "run.command"} {
+		if err := os.WriteFile(filepath.Join(p.Root, name), []byte("<p>Hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look := func(args string) agent.ToolResult {
+		t.Helper()
+		result, err := p.look(t.Context(), json.RawMessage(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	for _, refused := range []string{`{"address":"run.command","show":true}`, `{"address":"localhost:1","start":"sleep 1","show":true}`} {
+		if got := look(refused); !got.IsError || len(shown) != 0 {
+			t.Fatalf("%s: %s %q", refused, got.Content, shown)
+		}
+	}
+	look(`{"address":"index.html"}`)
+	if len(shown) != 0 {
+		t.Fatalf("a look alone opened %q", shown)
+	}
+	got := look(`{"address":"index.html","show":true}`)
+	if p.hidden() {
+		if len(shown) != 0 || !strings.Contains(got.Content, "Give them the address") {
+			t.Fatal(got.Content)
+		}
+	} else if len(shown) != 1 || !strings.HasSuffix(shown[0], "index.html") {
+		t.Fatalf("%q %s", shown, got.Content)
+	}
+	if p.hidden() {
+		return
+	}
+	// Their own browser has its own answer, and a no keeps it shut.
+	var action string
+	p.ApproveCommand = func(_ context.Context, asked, _ string) (bool, error) { action = asked; return false, nil }
+	if got := look(`{"address":"index.html","show":true}`); action != OwnerBrowserAction || !got.IsError || len(shown) != 1 {
+		t.Fatalf("%q %q %s", action, shown, got.Content)
+	}
+}
+
+// One walk brings a picture of each screen it stops at, and of the last.
+func TestOneWalkPicturesEveryScreen(t *testing.T) {
+	if findBrowser() == "" {
+		t.Skip("no browser here")
+	}
+	p, _ := lookProject(t)
+	page := `<button onclick="document.body.textContent='second'">Next</button>`
+	if err := os.WriteFile(filepath.Join(p.Root, "index.html"), []byte(page), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.look(t.Context(), json.RawMessage(`{"address":"index.html","steps":[{"do":"picture"},{"do":"click","on":"Next"}]}`))
+	if err != nil || got.IsError || len(got.Images) != 2 || !strings.Contains(got.Content, "second") || !strings.Contains(got.Content, "Steps done: 2 of 2") {
+		t.Fatalf("%v %q %s", err, got.Images, got.Content)
 	}
 }

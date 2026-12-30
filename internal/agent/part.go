@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -74,11 +75,10 @@ func (a *Agent) withHere(messages []provider.Message) []provider.Message {
 	return slices.Insert(slices.Clone(messages), at, card)
 }
 
-// stillTrue leaves out what no longer holds: the boards and corrections of
-// earlier turns, every list of servers but the newest, a refused step that
-// went through later in an earlier turn, and the older copies of a file read
-// again. All of it stays saved. What it leaves out changes only
-// between turns, so a provider can reuse what it has read.
+// stillTrue leaves out what no longer holds: earlier turns' boards and
+// corrections, all lists of servers but the newest, refused steps that went
+// through later, and older copies of what was read or sent whole again. What it
+// leaves out changes only between turns, so the provider's cache holds.
 func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 	earlier = min(earlier, len(messages))
 	starts := func(m provider.Message, words ...string) bool {
@@ -96,6 +96,7 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 			results[m.ToolCallID] = m
 		}
 	}
+	whole := map[string]int{} // where each study, design or plan was sent whole last
 	for i, m := range messages {
 		if servers(m) {
 			newest = i
@@ -103,6 +104,9 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 		for _, call := range m.ToolCalls {
 			if result, ran := results[call.ID]; ran && i < earlier && !refused(result) {
 				done[stepKey(call)] = i
+				if longPiece(call) {
+					whole[call.Name] = i
+				}
 				if key := readKey(call); key != "" {
 					read[key] = i
 				}
@@ -137,6 +141,17 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 		case m.Role == "tool" && again[m.ToolCallID] && !m.Owner && !refused(m) && len(m.Content) > len(readAgain):
 			m.Content, m.Images = readAgain, nil
 		}
+		if i < earlier && slices.ContainsFunc(m.ToolCalls, func(call provider.ToolCall) bool { return whole[call.Name] > i && longPiece(call) }) {
+			m.ToolCalls = slices.Clone(m.ToolCalls)
+			if m.Replay != nil && !m.Replay.Beside {
+				m.Replay = nil // it stands in place of the message, the old copy with it
+			}
+			for j, call := range m.ToolCalls {
+				if whole[call.Name] > i && longPiece(call) {
+					m.ToolCalls[j].Arguments = json.RawMessage(sentAgain)
+				}
+			}
+		}
 		for _, call := range m.ToolCalls {
 			key := readKey(call)
 			again[call.ID] = key != "" && read[key] > i
@@ -150,6 +165,19 @@ func stillTrue(messages []provider.Message, earlier int) []provider.Message {
 }
 
 const readAgain = "[Read again later; the newer copy is below.]"
+
+// sentAgain stands for a study, design or plan sent whole again later.
+const sentAgain = `{"why":"[Sent whole again later; the newer copy is below.]"}`
+
+// longPiece is a call that carries a whole study, design or plan.
+func longPiece(call provider.ToolCall) bool {
+	piece, ok := strings.CutPrefix(call.Name, "propose_")
+	if !ok || len(call.Arguments) <= 4<<10 {
+		return false
+	}
+	var sent map[string]json.RawMessage
+	return json.Unmarshal(call.Arguments, &sent) == nil && max(len(sent[piece]), len(sent["text"])) > 4<<10
+}
 
 // readKey names what a call read: a file, or one part of it.
 func readKey(call provider.ToolCall) string {
@@ -225,4 +253,112 @@ func onlyThisPart(messages []provider.Message) []provider.Message {
 		}
 	}
 	return kept
+}
+
+// sentOf is what a request holds of a conversation. What came before the
+// newest summary is in the summary.
+func (a *Agent) sentOf(messages []provider.Message) []provider.Message {
+	sent := stillTrue(a.withHere(messages), a.earlier)
+	sent = sent[lastSummary(sent):]
+	if a.Part != nil {
+		sent = onlyThisPart(sent)
+	}
+	return a.withOpened(messages, sent)
+}
+
+const openedSkills = NotePrefix + "Skills you opened earlier, still yours:"
+
+// withOpened puts back the skills opened in what sent leaves out, the newest
+// first, in the room of one result. Those with no room are named.
+func (a *Agent) withOpened(all, sent []provider.Message) []provider.Message {
+	there, results := map[string]bool{}, map[string]string{}
+	for _, m := range sent {
+		if m.Role == "tool" {
+			there[m.ToolCallID] = true
+		}
+	}
+	for _, m := range all {
+		if m.Role == "tool" {
+			results[m.ToolCallID] = m.Content
+		}
+	}
+	seen := map[string]bool{}
+	var bodies, names []string
+	room := a.resultRoom()
+	for i := len(all) - 1; i >= 0; i-- {
+		for _, call := range slices.Backward(all[i].ToolCalls) {
+			var on struct{ Name, File string }
+			body := results[call.ID]
+			if call.Name != "use_skill" || json.Unmarshal(call.Arguments, &on) != nil || on.Name == "" || !strings.HasPrefix(body, "Skill "+on.Name+" ") {
+				continue
+			}
+			key := strings.TrimSpace(on.Name + " " + on.File)
+			if seen[key] {
+				continue
+			}
+			if seen[key] = true; there[call.ID] {
+				continue
+			}
+			if len(body) > room {
+				names = append(names, key)
+				continue
+			}
+			room -= len(body)
+			bodies = append(bodies, body)
+		}
+	}
+	if len(bodies)+len(names) == 0 {
+		return sent
+	}
+	note := openedSkills + "\n\n" + strings.Join(bodies, "\n\n")
+	if len(names) > 0 {
+		note += "\n\nOpened before too, load again with use_skill: " + strings.Join(names, ", ")
+	}
+	at := 0
+	if len(sent) > 0 && sent[0].Summary {
+		at = 1
+	}
+	return slices.Insert(slices.Clone(sent), at, provider.Message{Role: "user", Note: true, About: []string{provider.AboutAll}, Content: note})
+}
+
+// linesAsked is the part of a file batch_read was asked for: src/app.js:120-260.
+var linesAsked = regexp.MustCompile(`:\d+(-\d*)?$`)
+
+// fitsNow is what fits the files a round was on and the model does not have.
+// shortcut: files a shell command touches are not seen, read them from the
+// command when that turns out to matter.
+func (a *Agent) fitsNow(messages []provider.Message, calls []provider.ToolCall) string {
+	if a.Fits == nil {
+		return ""
+	}
+	var paths []string
+	for _, call := range calls {
+		var on struct {
+			Path  string
+			Paths []string
+		}
+		switch call.Name {
+		case "read_file", "batch_read", "write_file", "edit_file":
+			if json.Unmarshal(call.Arguments, &on) == nil {
+				for _, path := range append(on.Paths, on.Path) {
+					paths = append(paths, linesAsked.ReplaceAllString(path, ""))
+				}
+			}
+		}
+	}
+	var fits []string
+	var sent []provider.Message
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if sent == nil {
+			sent = a.sentOf(messages)
+		}
+		fits = append(fits, a.Fits(path, func(words string) bool {
+			return slices.ContainsFunc(fits, func(f string) bool { return strings.Contains(f, words) }) ||
+				slices.ContainsFunc(sent, func(m provider.Message) bool { return m.Role != "assistant" && strings.Contains(m.Content, words) })
+		})...)
+	}
+	return strings.Join(fits, "\n")
 }

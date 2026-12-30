@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +67,10 @@ func TestTwoCodersBuildAtOnceAndEachTaskIsCheckedAlone(t *testing.T) {
 			}
 			if !strings.Contains(said, "Task 1:") || !strings.Contains(said, "Task 2:") {
 				t.Errorf("Main did not hear both tasks: %s", said)
+			}
+			if n < 4 {
+				id := strconv.Itoa(n - 1)
+				return reply(call("k"+id, "check_task", `{"task_id":"`+id+`"}`))
 			}
 			return reply(provider.Event{TextDelta: "Both tasks are built."})
 		}
@@ -174,6 +179,10 @@ func TestABatchThatSkipsAReadyTaskChecksEachAsItsOwn(t *testing.T) {
 			mu.Unlock()
 			if n == 1 {
 				return reply(provider.Event{ToolCalls: []provider.ToolCall{{ID: "m1", Name: "delegate_tasks", Arguments: []byte(`{"handoffs":[{"task_id":"1","instructions":"Fix a.txt."},{"task_id":"3","instructions":"Fix c.txt."}]}`)}}})
+			}
+			if n < 4 {
+				id := []string{"1", "3"}[n-2]
+				return reply(provider.Event{ToolCalls: []provider.ToolCall{{ID: "k" + id, Name: "check_task", Arguments: []byte(`{"task_id":"` + id + `"}`)}}})
 			}
 			return reply(provider.Event{TextDelta: "Noted."})
 		}

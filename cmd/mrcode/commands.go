@@ -188,7 +188,7 @@ func (m *model) runCommandNow(text string) (*model, tea.Cmd) {
 	case "review":
 		return m.handleReview()
 	case "security-review":
-		return m.handleSecurityReview()
+		return m.handleSecurityReview(strings.TrimSpace(strings.TrimPrefix(text, "/security-review")))
 	case "hooks":
 		m.addBlock("notice", "Hooks", m.hooksText())
 		return m, nil
@@ -350,7 +350,7 @@ func (m *model) permissionFacts() (*model, tea.Cmd) {
 	}
 	if hidden := tools.IgnoredPaths(m.root); len(hidden) > 0 && !m.launch {
 		body += "\nKept private by " + tools.IgnoreFile + " (never read, listed or searched"
-		if tools.SandboxAvailable() == tools.SandboxNone {
+		if tools.HeldHere() == tools.SandboxNone {
 			body += "; with no sandbox on this system, a command could still read them"
 		} else {
 			body += ", and commands cannot read them"
@@ -434,8 +434,12 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 		return m, nil
 	}
 	if len(parts) == 2 && parts[1] == "later" {
-		m.updateVersion = ""
-		m.addBlock("notice", "Update deferred", "Use /update whenever you want to check again.")
+		if m.updateVersion == "" {
+			m.addBlock("notice", "Update", "No newer version is waiting. /update looks for one.")
+			return m, nil
+		}
+		m.addBlock("notice", "Update put off", m.updateVersion+" is not shown again; the next version is. /update brings it back."+notKept(writeSetting("update-later", []byte(m.updateVersion))))
+		m.updatePutOff, m.updateVersion = m.updateVersion, ""
 		return m, nil
 	}
 	if len(parts) == 1 && m.updateVersion != "" {
@@ -515,7 +519,7 @@ func (m *model) handleResume(command string, parts []string) (*model, tea.Cmd) {
 		if err := m.resume(parts[1:]...); err != nil {
 			m.addBlock("notice", "Resume", err.Error())
 		}
-		return m, m.refreshLimits()
+		return m, tea.Batch(m.refreshLimits(), m.askToGoOn())
 	}
 	sessions, err := m.savedSessions()
 	if err != nil || len(sessions) == 0 && len(everyProject()) == 0 {
@@ -548,6 +552,7 @@ func (m *model) handleRewind(parts []string) (*model, tea.Cmd) {
 			}
 			draft := m.messages[i].Content
 			path := m.sessionPath
+			m.newChatTalks(path)
 			m.sessionPath = ""
 			if err := m.saveSession(m.messages[:i]); err != nil {
 				m.sessionPath = path
@@ -775,6 +780,7 @@ func (m *model) handleFork() (*model, tea.Cmd) {
 		return m, nil
 	}
 	oldPath := m.sessionPath
+	m.newChatTalks(oldPath)
 	m.sessionPath = ""
 	m.messages = append([]provider.Message(nil), m.messages...)
 	m.restoreSessionPlan()
@@ -857,7 +863,23 @@ func (m *model) handleMemory(text string) (*model, tea.Cmd) {
 }
 
 // handleSettings handles /settings.
+// takeSettings takes in what another window saved.
+func (m *model) takeSettings() {
+	if settingsTime().Equal(settingsRead) {
+		return
+	}
+	if said := loadSettings(); said != "" {
+		m.addBlock("notice", "Settings", said)
+	}
+	if m.project != nil {
+		m.project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
+	}
+}
+
 func (m *model) handleSettings(parts []string) (*model, tea.Cmd) {
+	if !m.busy && !m.working {
+		m.takeSettings()
+	}
 	if len(parts) == 1 {
 		m.settingsMenu()
 		return m, nil
@@ -990,6 +1012,14 @@ func (m *model) handleHelper(parts []string) (*model, tea.Cmd) {
 		m.addBlock("notice", "Helper", "Use /helper <model-id> <task> to run one request with another model as Main. It works with the same team, plan and proof.")
 		return m, nil
 	}
+	if m.busy || m.working {
+		m.waitsForWork("helper")
+		return m, nil
+	}
+	if m.noModel() {
+		m.addBlock("notice", "Helper", "Connect a model first: /connect, then /model.")
+		return m, nil
+	}
 	modelID := parts[1]
 	task := strings.Join(parts[2:], " ")
 	m.addBlock("notice", "Helper started", modelID+" · "+task)
@@ -1013,7 +1043,7 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 			return m, nil
 		}
 		m.coderModel = parts[1]
-		status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nMain plans with you; once you approve a plan, the Coder makes the edits and Mr. Code checks them."
+		status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nMain plans with you; once you approve a plan, the Coder makes the edits and Mr. Code checks them." + m.memberGives(m.coderModel)
 		if parts[1] == "off" {
 			m.coderModel = ""
 			status = "Main makes the edits again; no Coder."
@@ -1032,7 +1062,7 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 			status = "Removed specialist " + parts[1] + "."
 		} else {
 			m.specialists[parts[1]] = parts[2]
-			status = "Specialist " + parts[1] + " uses " + parts[2] + "."
+			status = "Specialist " + parts[1] + " uses " + parts[2] + "." + m.memberGives(parts[2])
 		}
 	}
 	if err := m.saveProvider(); err != nil {
@@ -1117,7 +1147,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		}
 		// A new list each time: the team may be reading the old one.
 		previous, next := m.judgeModels, slices.Delete(slices.Clone(m.judgeModels), at, at+1)
-		said := "Removed " + parts[2] + "."
+		said, gives := "Removed "+parts[2]+".", ""
 		if parts[1] == "swap" {
 			if parts[3] == m.modelName || slices.Contains(next, parts[3]) {
 				m.addBlock("notice", "Advisor", parts[3]+" is already on the team.")
@@ -1125,6 +1155,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 			}
 			next = slices.Insert(next, at, parts[3])
 			said = parts[3] + " takes the place of " + parts[2] + "."
+			gives = m.memberGives(parts[3])
 		}
 		m.judgeModels = next
 		if err := m.saveProvider(); err != nil {
@@ -1132,7 +1163,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 			m.addBlock("notice", "Advisor", err.Error())
 			return m, nil
 		}
-		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors.")
+		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors."+gives)
 		return m, nil
 	}
 	if len(parts) > 2 {
@@ -1161,7 +1192,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		m.addBlock("notice", "Advisor", err.Error())
 		return m, nil
 	}
-	m.addBlock("notice", "Advisor", "Added advisor: "+modelID)
+	m.addBlock("notice", "Advisor", "Added advisor: "+modelID+m.memberGives(modelID))
 	m.sayMissingMembers()
 	return m, nil
 }
@@ -1183,7 +1214,7 @@ func (m *model) handleMode(parts []string) (*model, tea.Cmd) {
 		m.guided = parts[1] == "guided"
 		help := "Small orders are done right away; something to build gets a plan first. Use /discuss for read-only investigation."
 		if m.guided {
-			help = "Talk through your idea here. Use /plan to draft, /lock draft to approve, and /work to build."
+			help = "Talk your idea through; no file changes. /mode developer opens small orders again. A plan you approve in its card is built in either mode."
 		}
 		m.addBlock("notice", "Working mode", help)
 	default:
@@ -1237,6 +1268,7 @@ func (m *model) handleProof(command, text string) (*model, tea.Cmd) {
 	carried := strings.TrimSpace(note + "\n\n" + body)
 	fresh := []provider.Message{{Role: "user", Content: "Context carried forward by the owner:\n" + carried}}
 	previous := m.sessionPath
+	m.newChatTalks("")
 	m.sessionPath = ""
 	if err := m.saveSession(fresh); err != nil {
 		m.sessionPath = previous
@@ -1298,15 +1330,20 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 	}
 	var err error
 	if command == "unlock" {
+		if _, _, _, open := m.openPlan(); !open {
+			m.addBlock("notice", "Plan", "No plan is open.")
+			return m, nil
+		}
 		guard, lockErr := m.lockWork()
 		if lockErr != nil {
 			m.addBlock("notice", "Blueprint", lockErr.Error())
 			return m, nil
 		}
 		defer guard.Close()
+		waited := m.changeFiled()
 		if err = m.closePlan("unlocked by the owner"); err == nil {
-			m.sessionPlan = ""
-			m.addBlock("notice", "Plan unlocked", "It is filed with its proof. Describe the next work, or use /lock to lock a new plan.")
+			m.dropAnsweredCard()
+			m.addBlock("notice", "Plan unlocked", "It is filed with its proof."+waited+" Describe the next work, or use /lock to lock a new plan.")
 			return m, nil
 		}
 	} else {
@@ -1315,6 +1352,9 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 		var body []byte
 		if file == "draft" {
 			names = []string{"Reviewed draft"}
+			if m.planReviewReady() && m.cardOutdated() {
+				return m, nil
+			}
 			if m.planReviewReady() && m.specCard.Kind != "" {
 				return m, m.approvePlanCard(false)
 			}
@@ -1346,7 +1386,8 @@ func (m *model) handleLock(command, text string) (*model, tea.Cmd) {
 			// Files written by hand take the same road as a drafted plan:
 			// the same checks, then the plan card.
 			var draft string
-			if draft, _, err = m.proposedBlueprint(string(body), true); err == nil {
+			if draft, _, err = m.proposedBlueprint(string(body), true); onlyNoted(err) {
+				err = nil // the owner wrote it
 				if m.sessionPath == "" {
 					err = m.saveSession(m.messages)
 				}
@@ -1376,6 +1417,14 @@ func (m *model) handleNew(text string) (*model, tea.Cmd) {
 		m.newConversation()
 		m.status = "New session; the last one is saved (/sessions)"
 		m.addBlock("notice", "New session", "A fresh conversation in "+filepath.Base(m.root)+". The last one is saved: /sessions opens it. /new <folder> starts a new project instead.")
+		m.updateTold = "" // a new session says it again
+		if m.updateNews() == "" && m.stateDir != "" && os.Getenv("MRCODE_NO_UPDATE") == "" {
+			return m, func() tea.Msg {
+				news := checkUpdate(false)
+				news.once = true // the window's own clock goes on
+				return news
+			}
+		}
 		return m, nil
 	}
 	home, _ := os.UserHomeDir()
@@ -1435,12 +1484,12 @@ func (m *model) handleProject(text string) (*model, tea.Cmd) {
 	}
 	carry := func(m *model) tea.Cmd {
 		// The model is told whose choice this was, so it never moves back.
-		messages, waits := m.messages, m.openWaits
+		messages := m.messages
 		m.messages = append(slices.Clip(m.messages), provider.Message{Role: "user", Note: true, Content: agent.NotePrefix + "The owner opened " + path + " and brought this conversation there from " + m.root + ". The work goes on in " + path + ", whatever folder was agreed before. Open another project only when the owner asks from now on."})
-		m.openWaits = !m.launch
+		m.openGoesOn = m.launch // what was asked at home goes on there
 		name, err := m.carryToProject(path, false)
 		if err != nil {
-			m.messages, m.openWaits = messages, waits // it did not happen
+			m.messages, m.openGoesOn = messages, false // it did not happen
 			m.addBlock("notice", "Project", "Could not open "+path+": "+err.Error())
 			return nil
 		}
@@ -1670,6 +1719,21 @@ func (m *model) handleSkill(parts []string) (*model, tea.Cmd) {
 	return m, nil
 }
 
+// changeFiled says that a change still waiting is filed with the plan it was for.
+func (m *model) changeFiled() string {
+	if draft, _ := m.ownDraft(); draft == "" || !fileReadable(draft) {
+		return ""
+	}
+	return " The change that waited for your answer is filed with it."
+}
+
+// dropAnsweredCard takes a card off the screen once nothing waits behind it.
+func (m *model) dropAnsweredCard() {
+	if !m.draftWaits() {
+		m.draftReady, m.specReview, m.specCard = false, false, nil
+	}
+}
+
 // handleClose files the plan when the owner has judged the tasks no command
 // can check. Checked tasks must have passed the final proof first.
 func (m *model) handleClose() (*model, tea.Cmd) {
@@ -1695,17 +1759,19 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 		m.addBlock("notice", "Plan", "Still unverified: "+board.Open+". Use /work to continue, or /unlock to file unfinished.")
 		return m, nil
 	}
-	revision := m.draftPath()
+	guard, err := m.lockWork()
+	if err != nil {
+		m.addBlock("notice", "Plan", err.Error())
+		return m, nil
+	}
+	defer guard.Close()
+	waited := m.changeFiled()
 	if err := m.closePlan("closed by the owner after judging"); err != nil {
 		m.addBlock("notice", "Plan", err.Error())
 		return m, nil
 	}
-	// Closing it as it is also answers a change that was waiting for a yes.
-	if err := os.Remove(revision); err != nil && !errors.Is(err, os.ErrNotExist) {
-		m.addBlock("notice", "Plan", err.Error())
-	}
-	m.draftReady, m.specReview, m.specCard = false, false, nil
-	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment. Describe the next work whenever you like.")
+	m.dropAnsweredCard()
+	m.addBlock("notice", "Plan closed", "Filed with its proof and your judgment."+waited+" Describe the next work whenever you like.")
 	return m, nil
 }
 
@@ -1714,7 +1780,7 @@ func (m *model) handleClose() (*model, tea.Cmd) {
 const howItWorks = `How it works
   1. Talk in your own words. Mr. Code reads the project and answers.
   2. Ask for something small (move, delete, fix a line, look something up) and it is done. Ask for something to build and Mr. Code says back what he understood, studies it and talks it through with you, draws the map and design, and only then writes a plan with tasks and a check for each.
-  3. The study, the design and the plan each open in a card: approve it, or say what to change. The study ends with what he recommends. Then, apart from it, he proposes which plan it needs and you choose: a full plan (requirements, design, tasks), a fix (what was found, where it is, only those lines), or open, going on together with no plan. /plan skip goes straight to the plan; /plan cancel throws away what is not approved yet. After the plan, the work starts; tasks tick off as their checks pass.
+  3. The study, the design and the plan each open in a card: approve it, or say what to change. The study ends with what he recommends. Then, apart from it, he proposes which plan it needs and you choose: a full plan (requirements, design, tasks), a fix (what was found, where it is, only those lines), or open, going on together with no plan. /plan skip goes straight to the plan; /plan cancel drops what waits and the way to a plan; a study you closed stays. After the plan, the work starts; tasks tick off as their checks pass.
   4. When every check passes together, the plan is proven and closed.
   Type while it works: your message reaches it at the next step.
   Esc stops at any time. /work continues; -c (or /sessions) picks up where you left off.

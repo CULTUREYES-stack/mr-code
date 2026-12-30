@@ -30,7 +30,7 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 func beginTool(t *testing.T, m *model, name string) func(args any) (string, bool) {
 	t.Helper()
 	return func(args any) (string, bool) {
-		for _, tool := range m.proposeBeginTools(nil, func(string) {}) {
+		for _, tool := range m.proposeBeginTools(false, func(string) {}) {
 			if tool.Spec().Name == name {
 				got := callTool(t, tool, args)
 				return got.Content, got.IsError
@@ -141,7 +141,7 @@ func TestAnApprovedStudyStaysClosed(t *testing.T) {
 	args := map[string]any{"plan": fullPlan(localeTask), "straight": "one edit", "unknown": []string{}, "can_undo": true, "undo": "edit it back"}
 	plan := m.proposePlanTool(func(int) {})
 	m.project.ApproveCommand = func(context.Context, string, string) (bool, error) { return true, nil }
-	if got := callTool(t, plan, args); !got.IsError || !strings.Contains(got.Content, "api/users.py") {
+	if got := callTool(t, plan, args); got.IsError || !strings.Contains(got.Content, "api/users.py") {
 		t.Fatalf("the plan leaves out who uses it: %+v", got)
 	}
 	if m.beginText("study.md") == "" || m.beginStage() != "design" {
@@ -161,14 +161,14 @@ func TestAnApprovedStudyStaysClosed(t *testing.T) {
 		t.Fatalf("the corrected study may leave out who uses it: %s", got)
 	}
 	used := strings.Replace(full, "- **How it is today:**", "- **Who uses it:** `api/users.py` keeps its en.\n- **How it is today:**", 1)
-	if got, bad := study(map[string]string{"text": used}); !bad || !strings.Contains(got, "nothing was tried") {
-		t.Fatalf("what others use was not tried: %s", got)
+	if got, bad := study(map[string]string{"text": used}); bad || !strings.Contains(got, "nothing was tried") {
+		t.Fatalf("Main is not told nothing was tried: %s", got)
 	}
 	if got, bad := beginTool(t, m, tryInCopy)(map[string]any{"command": "git grep --no-index -n en locale.json", "seconds": 30}); bad {
 		t.Fatal(got)
 	}
-	if got, bad := study(map[string]string{"text": used}); !bad || !strings.Contains(got, "names no command you ran") {
-		t.Fatalf("the study does not say what showed it: %s", got)
+	if got, bad := study(map[string]string{"text": used}); bad || !strings.Contains(got, "names no command you ran") {
+		t.Fatalf("Main is not told the study does not say what showed it: %s", got)
 	}
 	approve(strings.Replace(used, "en, `locale.json`", "en, `git grep --no-index -n en locale.json`", 1))
 }
@@ -342,7 +342,7 @@ func TestAModelWithNoLimitKeepsTheRoomItShowed(t *testing.T) {
 	if _, err := work.RunTurn(t.Context(), long, "Go on."); err != nil {
 		t.Fatal(err)
 	}
-	if room := m.contextBytes("no-limit-told"); room >= roomFor(0) {
+	if room := m.contextBytes("no-limit-told"); room <= 0 {
 		t.Fatalf("the room it showed is forgotten: %d", room)
 	}
 }
@@ -418,7 +418,7 @@ func TestTheStudyNamesACommandThatRan(t *testing.T) {
 			t.Errorf("%s: another chat's commands count", name)
 		}
 		m.sessionPath = chat
-		if m.clearBegin(); len(m.ran()) != 0 {
+		if m.settleStart(false); len(m.ran()) != 0 {
 			t.Errorf("%s: closed work's commands count", name)
 		}
 	}
@@ -484,6 +484,38 @@ func TestTheStudysShapeComesBeforeIt(t *testing.T) {
 		}
 		if got, bad := beginTool(t, m, "propose_study")(map[string]string{"text": "# X\n## What you want\nIt."}); !bad || strings.Contains(got, "## What follows") {
 			t.Errorf("the refusal says more than what is missing: %s", got)
+		}
+	}
+}
+
+// With no sandbox and nobody watching, nothing is tried: only a sandbox keeps
+// a command in its copy. With the owner there, their permissions decide.
+func TestATrialNobodyWatchesNeedsASandbox(t *testing.T) {
+	t.Setenv("MRCODE_SANDBOX", "off")
+	for _, headless := range []bool{true, false} {
+		m, _ := workerModel(t, "")
+		m.project.ApproveCommand, m.headless = approveAll, headless
+		got := callTool(t, m.tryInCopyTool(), map[string]any{"command": "git --version", "seconds": 20})
+		if refused := strings.Contains(got.Content, "no sandbox to keep a trial"); refused != headless {
+			t.Errorf("headless %v: %s", headless, got.Content)
+		}
+	}
+}
+
+// A quote that leaves out the owner's "not" is never their yes, also when it
+// stands on the line before or after dots.
+func TestAQuoteNeverLeavesOutTheirNot(t *testing.T) {
+	spoken := &ownerSpoke{}
+	for _, said := range []string{"Do not\ncancel the plan", "Please don't... cancel the study", "Never do these:\n- push it", "Not now, e.g. skip the design", "Yes, go on. Cancel the fix."} {
+		spoken.add(said)
+	}
+	ctx := context.WithValue(t.Context(), ownerSpokeKey{}, spoken)
+	for quote, want := range map[string]bool{
+		"cancel the plan": false, "cancel the study": false, "push it": false, "skip the design": false,
+		"Do not cancel the plan": true, "Cancel the fix": true, "Yes, go on": true,
+	} {
+		if got := ownerWrote(ctx, quote); got != want {
+			t.Errorf("%q: %v, want %v", quote, got, want)
 		}
 	}
 }

@@ -98,13 +98,14 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 	}
 	began := time.Now()
 	m.laneInit()
-	// The end being prepared: what the advisors read and their tests.
+	// The end being prepared: what the advisors read, and the tries run again.
 	var ending *bgLane
 	endNote := ""
 	users, usersFor := "", ""
 	// justRan is the task whose check the next note already reports; ranAt is
 	// how long the conversation was then.
 	justRan, ranAt := "", 0
+	now := "" // the current task, told whole
 	heard := newOwnerHeard()
 	dataRead := false
 	work.Part = func() string { return task.ID }
@@ -169,16 +170,25 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		m.weighRest(plan, board)
 		if board.Pending {
-			report += fmt.Sprintf("\nCurrent task %s: %s\nScope: %s\nAllowed files: %s\n%s%s%sExact check: %s\n%s",
-				task.ID, task.Name, task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "), labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
+			details := "Its scope and files: in the locked blueprint.\n" // every request holds it
+			if reopened || len(addedFiles(approved, task)) > 0 || !strings.Contains(work.Lock, strings.TrimSpace(task.Scope)) {
+				details = fmt.Sprintf("Scope: %s\nAllowed files: %s\n", task.Scope, strings.Join(allowedFiles(plan, task, reopened), ", "))
+			}
+			now = fmt.Sprintf("\nCurrent task %s: %s\n%s%s%s%sExact check: %s\n%s",
+				task.ID, task.Name, details, labeled("Added since the approval", addedFiles(approved, task)), labeled("Upstream tasks", plan.Standing(task.ID)), labeled("Downstream tasks", plan.Depending(task.ID)), task.Check, seenBeside(task))
 			if m.coderModel == "" {
 				// Main builds it: told once a task, as a Coder is.
 				if usersFor != task.ID {
 					users, usersFor = m.usersOf(ctx, task), task.ID
 				}
-				report += users
+				now += users
 			}
-			if run, why := m.lastFailure(plan.ID, task); why != "" && run.Status != reopenedStatus && justRan != task.ID {
+			report += now
+			if run, why := m.lastFailure(plan.ID, task); run.Status == reopenedStatus {
+				if run.Said != "" && final == "" {
+					report += "What was found:\n" + run.Said + "\n"
+				}
+			} else if why != "" && justRan != task.ID {
 				report += "Its last check did not prove it. It said: " + why + "\n"
 			}
 			if reopened {
@@ -222,6 +232,14 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		return report, board.Pending, nil
 	}
+	work.Shorter = func(note string, messages []provider.Message) string {
+		whole := strings.TrimSpace(now)
+		// The last message can be the note this one replaces.
+		if whole == "" || !slices.ContainsFunc(messages[:max(0, len(messages)-1)], func(message provider.Message) bool { return strings.Contains(message.Content, whole) }) {
+			return note
+		}
+		return strings.Replace(note, whole, "Current task "+task.ID+", as told before.", 1)
+	}
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
 		checkBefore, sumsBefore = "", nil
 		if !work.Drive || !projectChange(call) {
@@ -235,7 +253,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if err != nil {
 			return err
 		}
-		if command, ok := commandFromArgs(call.Arguments); call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check {
+		if runs, _ := m.isCheckOf(task, call); runs {
 			checkBefore = m.project.Workspace(ctx)
 		}
 		if tools.IsOwnerCommand(ctx) {
@@ -245,10 +263,13 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if err := m.dataHeld(ctx, plan, false); err != nil {
 			return err
 		}
-		if (!board.Pending || task.ID == "") && startsApp(call) {
+		// With no task open a command still runs: to read, to test, to keep the
+		// app open. What it changes, the final proof sees.
+		if (!board.Pending || task.ID == "") && call.Name != "write_file" && call.Name != "edit_file" {
+			m.mending = m.mending || board.Pending // files changed: the proof runs again after it
 			return nil
 		}
-		if !board.Pending && (call.Name == "write_file" || call.Name == "edit_file") {
+		if !board.Pending {
 			var a struct{ Path string }
 			_ = json.Unmarshal(call.Arguments, &a)
 			if opened, err := m.openForRepair(ctx, plan, "", filepath.ToSlash(filepath.Clean(m.project.ProjectPath(a.Path)))); err != nil {
@@ -262,7 +283,8 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if !board.Pending {
 			return errors.New(noTaskOpen)
 		} else if task.ID == "" {
-			return errors.New("every task is built or left open; the final proof runs next, before anything else changes")
+			m.mending = true // also while the report is written: see Reopened
+			return errors.New("files changed since the final proof, so it runs again now. Take this step again after it, if it is still needed")
 		}
 		// A task is built further only once a check that keeps failing has a cause. A
 		// command may still run, to find it.
@@ -310,7 +332,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 					keptOut[no] = true
 					wayIn := "propose_plan, with the file added"
 					if own, _ := ctx.Value(coderRunKey{}).(bool); own {
-						wayIn = "end with NEEDS_MAIN: and the file"
+						wayIn = reportToMain + " with needs_main: the file"
 					}
 					return fmt.Errorf("task %s cannot edit %s: it is not in the task's files. Finish with those. Where the work needs this file: %s", task.ID, path, wayIn)
 				}
@@ -330,14 +352,19 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return nil
 	}
 	work.ToolContext = func(ctx context.Context, call provider.ToolCall) context.Context {
-		if command, ok := commandFromArgs(call.Arguments); work.Drive && call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check {
+		if runs, alone := m.isCheckOf(task, call); work.Drive && runs {
 			// The task's own check: one path, whoever runs it. Approved
 			// with the plan, unless the owner's rules say otherwise.
 			detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)
+			mark := tools.ProofCommand
 			if rule, found := m.checkRule("run command", detail); (!found || rule == "allow") && !m.mendedCheck(plan.ID, task.Check) {
-				return tools.PlanCheck(tools.ProofCommand(ctx))
+				mark = func(ctx context.Context) context.Context { return tools.PlanCheck(tools.ProofCommand(ctx)) }
 			}
-			return tools.ProofCommand(ctx)
+			if alone {
+				return mark(ctx)
+			}
+			// Among others only the check is marked, and only it is in no box.
+			return tools.CheckAmong(ctx, task.Check, func(ctx context.Context) context.Context { return mark(tools.KeepOut(ctx, nil)) })
 		}
 		return ctx
 	}
@@ -441,38 +468,31 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				result.Content += fmt.Sprintf("\nThis command changed files outside task %s: %s. Restore them.", task.ID, strings.Join(outside, ", "))
 			}
 		}
-		if run := result.Execution; run != nil && strings.TrimSpace(run.Command) == task.Check {
+		run, judged := result.Execution, result
+		if run != nil && run.Check != nil {
+			run = run.Check
+			judged = &agent.ToolResult{Execution: run}
+		}
+		if run != nil && strings.TrimSpace(run.Command) == task.Check {
 			run.Task = task.ID
 			if tools.IsOwnerCommand(ctx) {
 				// The owner checking for themselves never spends a try.
 				run.By = "owner"
 			}
-			if err := m.assessCheck(ctx, plan, task, result, checkBefore, after, true, true); err != nil {
+			if err := m.assessCheck(ctx, plan, task, judged, checkBefore, after, true, true); err != nil {
 				return err
 			}
+			if judged != result {
+				result.Content += judged.Content
+				result.IsError = result.IsError || judged.IsError
+			}
 			if run.Status == "passed" {
-				if own, _ := ctx.Value(coderRunKey{}).(bool); own {
+				if own, _ := ctx.Value(coderRunKey{}).(bool); !own {
 					report, err := m.checkNeighbours(ctx, plan, task)
 					if err != nil {
 						return err
 					}
-					result.Content += report
-				} else {
-					plan, task, reopened := plan, task, reopened
-					report, ended, err := m.ownCheck(ctx, task.ID, work.Steer, func(ctx context.Context) (string, error) {
-						report, err := m.checkNeighbours(ctx, plan, task)
-						if err == nil {
-							report += m.commitTask(ctx, plan, task, reopened)
-						}
-						return report, err
-					})
-					if err != nil {
-						return err
-					}
-					if !ended {
-						report = "The tasks beside it are being checked again; the result comes to you."
-					}
-					if report != "" {
+					if report = strings.TrimSpace(report + m.commitTask(ctx, plan, task, reopened)); report != "" {
 						result.Content += "\n" + report
 					}
 					m.tipNow("proven")
@@ -496,7 +516,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return "", false, err
 		}
 		if ran && last.Status == reopenedStatus && last.Workspace != "" && last.Workspace == m.project.Workspace(ctx) {
-			return fmt.Sprintf("Task %s's own check passes. The final proof opened it again for what it found, and nothing has changed since: fix that first.", task.ID), false, nil
+			return fmt.Sprintf("Task %s's own check passes. It was opened again for what was found, and nothing has changed since: fix that first.", task.ID), false, nil
 		}
 		// Weaker tests he was told of and stands by go to the owner: the check
 		// runs again for that, with nothing changed.
@@ -512,6 +532,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		}
 		plan, task, reopened, passed := plan, task, reopened, false
 		report, ended, err := m.ownCheck(ctx, task.ID, work.Steer, func(ctx context.Context) (string, error) {
+			if m.lanes != nil {
+				if err := m.settleShared(ctx, task); err != nil {
+					return "", err
+				}
+			}
 			good, output, err := m.checkTask(ctx, plan, task, "mrcode")
 			if err != nil {
 				return "", err
@@ -522,14 +547,14 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				if err == nil {
 					report += m.commitTask(ctx, plan, task, reopened)
 				}
-				return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + report, err
+				return fmt.Sprintf("Mr. Code ran task %s's check: it passed.", task.ID) + m.slowCheck(plan.ID, task.ID) + report, err
 			}
 			verdict := "it failed"
 			if last, ran, _ := m.lastCheck(plan.ID, task.ID); ran && last.Status == unprovenStatus {
 				verdict = "it does not prove the task yet"
 			}
 			justRan, ranAt = task.ID, 0
-			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, tail(output, m.checkRoom(1))), nil
+			return fmt.Sprintf("Mr. Code ran task %s's check: %s.\n%s", task.ID, verdict, m.shorten(output, m.checkRoom(1))), nil
 		})
 		if !ended {
 			return "", true, nil // the owner's words come first
@@ -573,7 +598,13 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			return ""
 		}
 		reminded++
-		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Use try_to_break, repair what broke; then report."
+		if len(m.judgeModels) > 0 {
+			if review, _ := os.ReadFile(m.reviewPath(plan.ID, m.project.Workspace(ctx))); len(review) == 0 {
+				m.mending = true // the program has them read it; Main has nothing to start
+				return "Not taken as the closing report yet: the advisors have not read these files. They read them now; what they say comes to you."
+			}
+		}
+		return "Not taken as the closing report yet: " + m.openGap(gap) + ". Run the whole once with try_to_break, repair what broke; then report."
 	}
 	work.RecordExecution = func(run provider.Execution) error {
 		if !work.Drive || task.ID == "" || run.Task != task.ID || strings.TrimSpace(run.Command) != task.Check {
@@ -649,13 +680,17 @@ func (m *model) checkNeighbours(ctx context.Context, plan spec.Spec, task spec.T
 		if !ok || !built[id] || t.Unproved || held[strings.TrimSpace(t.Check)] {
 			continue
 		}
+		if last, ran, err := m.lastCheck(plan.ID, id); err == nil && ran && last.Status == "passed" && last.Seconds >= tools.SlowCommand {
+			fmt.Fprintf(&report, "\nTask %s's check takes %s, so it is not run again now: the final proof runs it.", id, tookOf(last))
+			continue
+		}
 		passed, output, err := m.checkTask(ctx, plan, t, "neighbour")
 		if err != nil {
 			return report.String(), err
 		}
 		held[strings.TrimSpace(t.Check)] = passed
 		if !passed {
-			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, tail(output, m.checkRoom(len(plan.Tasks))))
+			fmt.Fprintf(&report, "\nTask %s (next to %s) broke and is open again:\n%s", id, task.ID, m.shorten(output, m.checkRoom(len(plan.Tasks))))
 		}
 	}
 	return report.String(), nil
@@ -703,7 +738,7 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		} else if leaks = m.letStay(ctx, leaks, "leaks-left", shipPrivateAction, m.leaksWhy+"Ships: ", &m.leaksTold); len(leaks) > 0 {
 			failed = append(failed, shipsPrivate)
 			found = "\n" + strings.SplitN(strings.SplitN(leaks[0], "\n", 2)[0], ". ", 2)[0] + "\n" + strings.TrimSuffix(m.leaksWhy, "\n")
-			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- One of them is meant for the people who get this: take just that name off the 'Never ships' line: propose_plan with changes.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
+			fmt.Fprintf(&report, "\nFinal proof: what ships holds what never ships, or a way for it:\n- %s%s\n- Fix what makes the release, for every private file, not only these. It goes on without them.\n- No name comes off the 'Never ships' line to pass this. Only the owner takes one off, when they say people may have that file: then propose_plan with changes.", strings.Join(leaks, "\n- "), "\n"+strings.TrimSuffix(m.leaksWhy, "\n")+m.leaksSaid)
 		}
 		return nil
 	}
@@ -715,17 +750,64 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 			return report.String(), err
 		}
 	}
+	// The very same command, asked by several tasks, runs once in this proof.
+	same := map[string]string{}
+	measures := func(t spec.Task) bool { return t.Measure != "" || len(t.Answers) > 0 }
+	// One that also measures goes first: its run answers for the others.
+	var tasks, answered []spec.Task
 	for _, t := range plan.Tasks {
+		if !measures(t) && slices.ContainsFunc(plan.Tasks, func(o spec.Task) bool {
+			return measures(o) && !o.Unproved && strings.TrimSpace(o.Check) == strings.TrimSpace(t.Check)
+		}) {
+			answered = append(answered, t)
+		} else {
+			tasks = append(tasks, t)
+		}
+	}
+	for _, t := range append(tasks, answered...) {
 		if t.Unproved || again && len(failed) > 0 {
 			continue
+		}
+		if first := same[strings.TrimSpace(t.Check)]; !measures(t) && first != "" {
+			run, ran, err := m.lastCheck(plan.ID, first)
+			if err != nil {
+				return report.String(), err
+			}
+			if ran && run.Status == "passed" && run.By == "final" {
+				run.Task = t.ID
+				if err := m.recordExecution(run); err != nil {
+					return report.String(), err
+				}
+				m.step("Task " + t.ID + "'s check is task " + first + "'s, and passed with it.")
+				continue
+			}
+		}
+		// Alone, what just passed on these very files is not run again.
+		if m.coderModel == "" && !measures(t) {
+			run, ran, err := m.lastCheck(plan.ID, t.ID)
+			if err != nil {
+				return report.String(), err
+			}
+			if ran && run.Status == "passed" && run.ProofVersion == currentProofVersion && before != "" && run.Workspace == before && strings.TrimSpace(run.Command) == strings.TrimSpace(t.Check) && (run.By != "neighbour" || t.Observed() == "") {
+				run.By, run.At = "final", ""
+				if err := m.recordExecution(run); err != nil {
+					return report.String(), err
+				}
+				same[strings.TrimSpace(t.Check)] = t.ID
+				m.step("Task " + t.ID + "'s check already passed on these files.")
+				continue
+			}
 		}
 		passed, output, err := m.checkTask(ctx, plan, t, "final")
 		if err != nil {
 			return report.String(), err
 		}
+		if passed {
+			same[strings.TrimSpace(t.Check)] = t.ID
+		}
 		if !passed {
 			failed = append(failed, t.ID)
-			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, tail(output, m.checkRoom(len(plan.Tasks))))
+			fmt.Fprintf(&report, "\nFinal proof: task %s failed:\n%s", t.ID, m.shorten(output, m.checkRoom(len(plan.Tasks))))
 		}
 	}
 	after, is, err := m.project.WorkspaceFiles(ctx)
@@ -763,18 +845,24 @@ func (m *model) finalProof(ctx context.Context, plan spec.Spec) (string, error) 
 		m.step("Final proof passed: " + strings.TrimSuffix(strings.ToLower(proven[:1])+proven[1:], "."))
 		return "\nFinal proof passed.", m.savePass(plan.ID, state)
 	}
-	same := state.LastFailed != nil && state.LastFailed.Workspace == result.Workspace && slices.Equal(state.LastFailed.Failed, result.Failed)
+	if last := state.LastFailed; last != nil && last.Workspace == result.Workspace && slices.Equal(last.Failed, result.Failed) {
+		result.Same = last.Same + 1
+	}
 	state.Final, state.LastFailed = nil, &result
 	state.Round++
 	state.RoundStarted = now
 	if err := m.savePass(plan.ID, state); err != nil {
 		return report.String(), err
 	}
+	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + "." + found)
+	if result.Same == 1 {
+		// Main is told first; the owner is asked when that changed nothing.
+		report.WriteString("\nIt failed the same way on the same files as the last time: nothing was changed. Repair it now, another way than before. Only the owner can settle it: begin your reply with NEEDS_OWNER: and the question.")
+	}
 	if err := m.reopenForBreak(plan, failed, report.String(), before); err != nil {
 		return report.String(), err
 	}
-	m.say("Final proof found breaks in: " + strings.Join(failed, ", ") + "." + found)
-	if same {
+	if result.Same > 1 {
 		return report.String(), fmt.Errorf("%w: the final proof failed the same way on the same files as the last time (%s)%s", errNoProgress, strings.Join(failed, ", "), report.String())
 	}
 	return report.String(), nil
@@ -797,7 +885,7 @@ func (m *model) reopenForBreak(plan spec.Spec, failed []string, report, workspac
 	if owner.ID == "" {
 		return nil
 	}
-	return m.recordExecution(provider.Execution{Plan: plan.ID, Task: owner.ID, Command: owner.Check, Status: reopenedStatus, Workspace: workspace, By: "final", ProofVersion: currentProofVersion})
+	return m.recordExecution(provider.Execution{Plan: plan.ID, Task: owner.ID, Command: owner.Check, Status: reopenedStatus, Said: report, Workspace: workspace, By: "final", ProofVersion: currentProofVersion})
 }
 
 // noTaskOpen is the way on once every check passed: a repair is no new plan.
@@ -811,7 +899,7 @@ func (m *model) openForRepair(ctx context.Context, plan spec.Spec, id, path stri
 	broke, points := "", m.advisorPoints(plan.ID, now)
 	for _, try := range m.readTries(plan.ID) {
 		// A test its author took back or corrected shows nothing broken.
-		if advisorID.MatchString(try.For) && !slices.ContainsFunc(points, func(p advisorPoint) bool { return p.ID == try.For && m.ranAs(try, p) }) {
+		if advisorID.MatchString(try.For) && !slices.ContainsFunc(points, func(p advisorPoint) bool { return try.of(p) }) {
 			continue
 		}
 		if !try.Held && now != "" && try.Workspace == now {
@@ -990,6 +1078,16 @@ func (m *model) ruleStops(ctx context.Context, detail string) (bool, error) {
 
 // checkTask runs a task's exact check the way a proof is earned: on stable
 // files, with nothing outside a task left changed, and leaves its receipt.
+// startsCheck shows that one of Mr. Code's own checks runs, until it is called.
+func (m *model) startsCheck(ctx context.Context) (ends func()) {
+	_, leaves := m.starts(ctx, ownName, "")
+	atomic.AddInt32(&m.ownChecks, 1)
+	return func() {
+		atomic.AddInt32(&m.ownChecks, -1)
+		leaves()
+	}
+}
+
 // The owner approved the check with the plan; their deny rules still apply.
 func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by string) (bool, string, error) {
 	detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, t.Check)
@@ -999,8 +1097,7 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 	if err := m.dataHeld(ctx, plan, false); err != nil {
 		return false, "", err
 	}
-	atomic.AddInt32(&m.ownChecks, 1)
-	defer atomic.AddInt32(&m.ownChecks, -1)
+	defer m.startsCheck(ctx)()
 	m.step(checkingLine(t.ID, t.Check))
 	before := m.project.Workspace(ctx)
 	checkCtx := tools.ProofCommand(ctx)
@@ -1042,9 +1139,26 @@ func (m *model) checkTask(ctx context.Context, plan spec.Spec, t spec.Task, by s
 			verdict = "passed, but the work could not be seen here, so the task is unproven"
 		}
 	}
+	if run.Seconds >= tools.SlowCommand {
+		verdict += ", after " + tookOf(*run)
+	}
 	m.step(fmt.Sprintf("Task %s's check %s.", t.ID, verdict))
 	// What the check printed reaches the model: keys in it go by name.
 	return passed, m.project.Hide(result.Content), nil
+}
+
+// tookOf is how long a check ran, in words.
+func tookOf(run provider.Execution) string {
+	return (time.Duration(run.Seconds) * time.Second).String()
+}
+
+// slowCheck tells Main of a check that takes long, so its cause can be found.
+func (m *model) slowCheck(planID, taskID string) string {
+	last, ran, err := m.lastCheck(planID, taskID)
+	if err != nil || !ran || last.Seconds < tools.SlowCommand {
+		return ""
+	}
+	return " It took " + tookOf(last) + ": if it waits on something it does not need, that is worth a repair."
 }
 
 // taskReceipts are a task's check receipts in this plan, newest first.
@@ -1103,7 +1217,6 @@ func (m *model) say(text string) {
 	}
 }
 
-// tail keeps the end of a long output, where a failure usually explains itself.
 // checkRoom is how much of a failed check's output Main is shown, when as many
 // as among may come together.
 func (m *model) checkRoom(among int) int {
@@ -1111,14 +1224,21 @@ func (m *model) checkRoom(among int) int {
 	if checkOutputKB > 0 {
 		return room
 	}
-	return max(4<<10, room/max(1, among))
+	return min(16<<10, max(4<<10, room/max(1, among)))
 }
 
+// tail keeps the end of a long text, where a failure usually explains itself.
 func tail(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
 	return "[…]\n" + strings.ToValidUTF8(text[len(text)-limit:], "")
+}
+
+// shorten keeps the start and the end of a check's long output, and the whole
+// of it in a file.
+func (m *model) shorten(output string, limit int) string {
+	return (&agent.Agent{Spill: m.spillArtifact}).Shorten(output, limit)
 }
 
 // noteOutside keeps, for each file a command changed outside its task, how it
@@ -1288,8 +1408,7 @@ func (m *model) revisedPlanWaits() bool {
 		return true
 	}
 	card, waiting := m.waitingBegin()
-	open, _ := m.openCause(m.readSpec().ID, time.Time{})
-	return waiting && (card.Kind == "design" || open.Where == "study")
+	return waiting && card.Kind == "design"
 }
 
 // closing is what the model gets once every check passed together: the
@@ -1305,6 +1424,9 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if kept, _ := os.ReadFile(filepath.Join(dir, "notes")); len(kept) > 0 {
 		note += "\n\nNotes kept for the end:\n" + string(kept)
+	}
+	if unknown, _ := os.ReadFile(m.shipsUnknownPath(plan.ID)); len(unknown) > 0 {
+		note += "\n\nNot known about what people get. For each: try it now (try_to_break), or say in the report that it is not known.\n" + strings.TrimSpace(string(unknown))
 	}
 	note += m.unknownThen(plan.ID)
 	workspace := m.project.Workspace(ctx)
@@ -1323,16 +1445,33 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 		closed := earlier != "" && m.readings(plan.ID) >= roundsMost
 		switch {
 		case closed:
-			m.say(fmt.Sprintf("The advisors read the finished work %d times. The last repair goes without another reading; their tests run on it again.", roundsMost))
+			m.say(fmt.Sprintf("The advisors read the finished work %d times. The last repair goes without another reading; the tests made so far run on it again.", roundsMost))
 		case earlier != "":
 			what, body = repairedWork, changed
+		}
+		kept, missing := m.heardBefore(plan.ID, workspace, what)
+		switch {
+		case closed || len(kept) > 0 && len(missing) == 0:
+		case len(kept) > 0:
+			m.step("Every check passed. Still to read the finished work: " + strings.Join(missing, ", ") + ".")
+		case what == repairedWork:
 			m.step("Every check passed. The advisors now read what the repair changed.")
 		default:
 			m.step("Every check passed. The advisors now read the finished work as a whole.")
 		}
 		reading := agent.Reading{Read: 1, Said: "Their talk is closed. They did not read the last repair: say so in the report."}
 		if !closed {
-			reading = ask(ctx, what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+			reading = agent.Reading{}
+			if len(kept) == 0 || len(missing) > 0 {
+				reading = ask(context.WithValue(ctx, missingKey{}, missing), what, body+m.ownerDecided(plan.ID)+m.unknownThen(plan.ID))
+			}
+			if len(reading.Unread) > 0 {
+				m.keepHeard(plan.ID, workspace, what, kept, reading.By)
+			}
+			for _, id := range slices.Sorted(maps.Keys(kept)) {
+				reading.Said = strings.TrimSpace(kept[id] + "\n" + reading.Said)
+				reading.Read++
+			}
 		}
 		if ctx.Err() != nil {
 			return ""
@@ -1360,12 +1499,6 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	}
 	if len(review) > 0 {
 		note += "\n\nWhat the advisors said about the whole finished work\n- Verify what they say before you repeat it.\n\n" + string(review)
-		if ran := m.runAdvisorTests(ctx, plan); ran != "" {
-			note += "\n\nTheir tests, as Mr. Code ran them\n- What broke is repaired; the plan stays as it is. Where the test itself is wrong, send try_to_break with its number and your objection." + ran
-		}
-		if ctx.Err() != nil {
-			return ""
-		}
 	}
 	if again := m.tryAgain(ctx, plan); again != "" {
 		note += "\n\nEarlier tries, run again on these files\n- They count: only what is new, or broke, needs a try." + again
@@ -1373,29 +1506,38 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 	if ctx.Err() != nil {
 		return ""
 	}
-	leftOut, live := "", ""
-	if len(m.judgeModels) > 0 {
-		leftOut = " the advisors' tests leave out"
+	if open := m.suggestedTests(ctx, plan); open != "" {
+		note += "\n\nWhat the advisors would test, yours to decide (try_to_break)" +
+			"\n- Nothing of it ran. The ones you want go in points, in the same run as yours; each other one is left out with leave and why. Until then the plan stays open." +
+			"\n- What broke is repaired; the plan stays as it is." + open
 	}
+	live := ""
 	if m.beginText("design.md") != "" {
 		live = ", through the design's live test as a user"
 	}
-	return note + "\n\nTry to break it (try_to_break)" +
-		"\n- One try for each requirement not held yet" + leftOut + ", and for each way it can be wrong that no check covers: what must never happen, wrong or empty input, the second use." +
-		"\n- What must never appear or leave: a new example, through the real build, in everything that ships." +
-		"\n- The plan closes when tries were made on these files and every one held." +
+	stays := ""
+	if text, _, _, _ := m.openPlan(); spec.ReadBlueprint(text).IsFix() {
+		for _, held := range mustHold(text) {
+			stays += "\n- In it too, still working as before: " + held.Text
+		}
+	}
+	return note + "\n\nTry to break it: one run of the whole (try_to_break)" +
+		"\n- One script, start to end, every requirement in it: the way people use it, wrong or empty input, the second use, what must not happen. Leave out what the checks proved." + stays +
+		"\n- Something private must stay out of what ships: one new example, through the real build, in that same script." +
+		"\n- It broke: repair everything it showed, together. The program runs it again by itself." +
+		"\n- The plan closes only when the whole run held on these files." +
 		"\n\nSee it as the owner will" +
-		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, at the size they use." +
+		"\n- Live, the way a person gets it" + live + ". Screens: look_at_app, one walk through all that changed, with a picture step at each, at the size they use." +
 		"\n\nMissing, broken or different from the owner's words or the approved plan" +
 		"\n- Broken in the code: try_to_break shows it, then repair only that, in the task it belongs to. The plan stays as it is." +
 		"\n- Missing from the plan: add its lines (propose_plan with changes), each task with its check." +
 		"\n- It is fixed, not only reported." +
-		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan." +
+		"\n- What would stop, mislead or cost someone, or keep it from being published, belongs in it too. Say which tasks go beyond the approved plan. After a fix it is only suggested, in the closing report." +
 		"\n- \"Not in this plan\" is agreed. A choice of yours there that breaks one of their wishes is theirs to settle." +
 		"\n\nNothing missing: the closing report, short, in the owner's language" +
-		"\n- What they have and how to open it, what you saw yourself, what nobody tried, what waits for them, and one next step." +
-		"\n- A push, a deploy or a store is that next step: suggested, not done." +
-		"\n- No file changes now."
+		"\n- What they have and how to open it, what you saw yourself, and what waits for them." +
+		"\n- What you skipped, what nobody tried, and what you found and did not repair, each with why." +
+		"\n- No file changes now." + toLive
 }
 
 // keepNoteTool keeps a warning that belongs to no task now, so it is not lost
@@ -1403,10 +1545,21 @@ func (m *model) closing(ctx context.Context, plan spec.Spec) string {
 var notesMu sync.Mutex
 
 func (m *model) keepNoteTool() agent.Tool {
-	return orchestraTool("keep_note", "Keep a point outside the current task for the closing report.", []string{"note"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
-		var args struct{ Note string }
-		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note) == "" {
+	return orchestraTool("keep_note", "Keep a point.\n- note: one outside the current task, for the closing report.\n- way_to_live: where the project stands on the way to live, in one line: what is done, what is next, what they put off. It replaces the last one and is read in every conversation here.", []string{"note?", "way_to_live?"}, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+		var args struct {
+			Note      string
+			WayToLive string `json:"way_to_live"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Note+args.WayToLive) == "" {
 			return agent.ToolResult{Content: "Send the note in one or two sentences.", IsError: true}, nil
+		}
+		if strings.TrimSpace(args.WayToLive) != "" {
+			if err := m.saveRecord("", liveNote+args.WayToLive); err != nil {
+				return agent.ToolResult{Content: "Not kept: MRCODE.md could not be written: " + err.Error(), IsError: true}, nil
+			}
+			if strings.TrimSpace(args.Note) == "" {
+				return agent.ToolResult{Content: "Kept with the project."}, nil
+			}
 		}
 		plan := m.readSpec()
 		if plan.ID == "" {
@@ -1416,7 +1569,7 @@ func (m *model) keepNoteTool() agent.Tool {
 		defer notesMu.Unlock()
 		path := filepath.Join(m.stateDir, "jobs", plan.ID, "notes")
 		kept, _ := os.ReadFile(path)
-		if err := writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(args.Note), " ")+"\n")...), false); err != nil {
+		if err := writeState(path, append(kept, []byte("- "+strings.Join(strings.Fields(m.project.Hide(args.Note)), " ")+"\n")...), false); err != nil {
 			return agent.ToolResult{}, err
 		}
 		return agent.ToolResult{Content: "Kept for the closing report."}, nil

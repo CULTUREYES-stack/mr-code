@@ -9,10 +9,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// startSession is the first thing an owner should type. It answers one question:
-// can work begin right now? If a provider is ready and a spec exists, work can
-// begin. If not, it says exactly which piece is missing and the one command that
-// fixes it. It never guesses and never asks twice.
+// startSession says whether work can begin: a provider is ready and a spec
+// exists. If not, it names what is missing and the command that fixes it.
 func (m *model) startSession() string {
 	// One row per question, in the cards' look: a coloured mark, a quiet
 	// label, the answer, and the one fix in grey on the same line.
