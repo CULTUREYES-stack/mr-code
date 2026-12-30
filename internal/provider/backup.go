@@ -161,13 +161,13 @@ func (b *Backups) failed(own, asked Backup, err error) bool {
 			key = asked.allowance()
 		}
 	case errors.As(err, &out) && !out.Request, strings.Contains(text, "HTTP 402"),
-		asked.key() != own.key() && (strings.Contains(text, "HTTP 401") || strings.Contains(text, "HTTP 403") || strings.Contains(text, "HTTP 404") || strings.Contains(text, "HTTP 422")):
-		// It cannot go on there, or a backup refuses the conversation: the
-		// next one goes on.
+		asked.key() != own.key() && strings.Contains(text, "HTTP 401"):
+		// It cannot go on there: the next one does.
 		wait = restMost
-	case out != nil, strings.Contains(text, "HTTP 422"), strings.Contains(text, "HTTP 413"):
-		// The model asked for refuses this conversation: a backup goes on
-		// while it rests a little; with none left, the refusal is shown.
+	case out != nil, strings.Contains(text, "HTTP 422"), strings.Contains(text, "HTTP 413"),
+		asked.key() != own.key() && (strings.Contains(text, "HTTP 403") || strings.Contains(text, "HTTP 404")):
+		// It refuses this conversation: another goes on while it rests a
+		// little; with none left, the refusal is shown.
 		wait = min(restMost, restFirst<<min(b.rests[key], 5))
 		b.rests[key]++
 	default:

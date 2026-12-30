@@ -371,6 +371,9 @@ func (d *Daemon) removeLocked(s *session) {
 	}
 }
 
+// backWithin is how long a window that lost its line may take to come back.
+var backWithin = time.Minute
+
 // dropBridge takes the window's session off the link when its connection
 // closes, then tells the phones. A ping probe never joined, so nothing
 // changes for it.
@@ -382,8 +385,19 @@ func (d *Daemon) dropBridge(b *bridgeConn) {
 		return
 	}
 	d.removeLocked(s)
+	last := len(d.sessions) == 0
 	d.mu.Unlock()
 	d.hub.notify()
+	if last {
+		// One that was killed does not come back, and its address closes too.
+		time.AfterFunc(backWithin, func() {
+			select {
+			case <-d.done:
+			default:
+				d.CloseIdleAddress()
+			}
+		})
+	}
 }
 
 // maxFacts bounds the header and footer facts a window sends.

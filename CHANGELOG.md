@@ -8,14 +8,14 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - Skills are checked as they come in: "Looks fine", "Not all read", or "Be careful" with the exact line and what it does. It is read on your computer, stops nothing, and shows for each skill in `/skills`.
 - A connected service can have more than one account. `/mcp account <name> work` uses another one in this project, and the others keep theirs. The list shows which is in use, and `/mcp signout <name>` signs out. A sign-in the service no longer accepts is asked for again; before, only removing the server helped.
 - A new version shows on the start screen, once in an open chat, and in every new session, with how to install it. `/update later` puts it off until the next one.
-- Alibaba Cloud Model Studio is a provider of its own: `/connect alibaba`, with only your key. Its prices and context sizes show, also for a workspace's own address connected before.
+- Alibaba Cloud Model Studio is a provider of its own: `/connect alibaba`, with only your key. Its prices and context sizes show, also for a workspace's own address connected before. An address in mainland China shows sizes only, since its prices are in yuan.
 - `/plugins` offers the marketplaces of Anthropic, Cloudflare, Google Gemini, Hugging Face, Microsoft, NVIDIA and Stripe from the start, one press each. Nothing is fetched before you pick one.
 
 **Better**
 - **The study and the plan are two things.** A study is research. Your yes keeps it as a document in the project (`.mrcode/studies`), and cancelling a plan never touches it. What the work is held to are the plan's requirements.
 - **Each build has a blueprint of its own.** Once it is proven, it is closed and nothing follows it any more.
 - **One plan at a time.** Something new while a plan is open is studied and chosen like any work. A full plan and a fix both go into the open plan, and what is built stays; open leaves it as it is. When the plan is proven first, the idea becomes a new build. Before, the choice was refused as long as any plan was open.
-- `/security-review all` goes through the whole project and says what was read, only searched, and not looked at.
+- `/security-review all` asks for the whole project, and for what was read, only searched, and not looked at.
 - `/doctor` begins with what needs mending and how. Typed as `mrcode doctor`, it no longer says that no model is connected when one is.
 - In an editor, a message is answered in its own turn while a plan waits, and a chat opened again shows the plan that waits.
 - What Main asks an advisor no longer stands under the advisor's name.
@@ -26,71 +26,71 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - `/plan cancel` also ends a study under way, and `/plan skip` leads from "no plan" to a full plan. Before, both could say there was nothing to do.
 - `/unlock` and `/close` say when a change still waiting is filed with the plan.
 - Mr. Code can suggest `/plan cancel` and `/plan skip` himself. He names what goes and why, and only your yes does it.
-- The plan of a fix says what must stay as it is, on its card too, and its check proves that as well.
+- The plan of a fix is asked what must stay as it is, shown on its card too, and for a check that proves that as well.
 - An estimated cost counts what the provider still remembers at its own, lower price, where the provider names one, and a long request at the price of its length. Before, all of it counted as new, so long chats looked much dearer than they were.
 - The provider list begins with the makers and clouds; the services that pass requests on stand last.
 - Only Main gives orders. The advisors suggest tests of the finished work, and he decides on each: he runs it, uses his own, asks its author, or leaves it out with a reason you see. Before, their tests ran by themselves, and one that could not be used came to you without him.
 - A test of his own that broke is never quietly replaced by a softer one: you see both, and the report says why.
 - A key he wrote in his own notes is taken out of MRCODE.md; your rules there stay as you wrote them.
 - The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
-- A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
+- A plan whose check is a sentence, or a program this computer does not have, is told so while it is made (Mac and Linux).
 - An advisor who does not answer about a study, a design or a plan holds nobody: Main can end the wait and go on with what the others said. The card names who did not read it.
-- Windows has a sandbox: a command changes only the project, the folders you say yes to, a temp folder of its own and the package caches, and cannot read keys and logins. Where Windows does not let the network be closed, the approval says it is open.
+- Windows has a sandbox: a command changes only the project, the folders you say yes to, a temp folder of its own and the package caches, and cannot read keys and logins. Where Windows does not let the network be closed, the approval says it is open. Where a folder cannot be held, such as on a FAT stick, nothing runs before you let it run outside.
 - A search in another folder never shows lines from the places that hold keys and logins, and those places are known on Windows too.
 - Where the network cannot be closed (Linux without bubblewrap, some Windows), a language server runs the project's own code, so it starts only after the yes a command needs, or when you turned on errors after edits.
 - A file set aside after a command never replaces one set aside before.
 - Providers that call their chat models "language" show them in the list.
 - In a code editor, a push or a deletion is always written in the chat for you to answer. The editor cannot approve it by itself.
 - A command that ended well is no longer called failed because a program it started is still running.
-- On Windows without Developer Mode, a check in a copy has the packages the project needs.
+- On Windows without Developer Mode, a check in a copy has the packages the project needs. Packages that are links themselves, as pnpm makes them, may still need Developer Mode.
 - Closing the last window on the phone link closes its internet address too.
 - When one advisor fails at the last reading, what the others said is kept: only the missing one is asked again.
 - Words written with `/work` reach Main also when the plan is to be revised first.
-- A test that broke stays the owner's to leave, also after its author wrote a new one.
+- A test that broke stays the owner's to leave, also after its author wrote a new one. Only its author can take it back.
 - A task's check counts, and needs no second yes, also when it runs together with other commands.
 - A chat opened again with a "which plan" question asks only that. An answer you give while work runs joins that work, and what you were typing stays in the box.
 - A request a provider refuses rests the model for two minutes at first, not thirty, when the request itself may be the reason.
 - A backup model's price per request stays in the list.
 - One that broke is not his to soften: he repairs the work, or brings it to you and you decide.
 - A Coder that needs a file outside its task tells Main, and Main asks you for it when he hands the task over.
-- When tests get weaker, Main looks first and puts them back. You are asked only for what he stands by.
+- When tests get weaker, Main looks first and is told to put them back. You are asked only for what he stands by.
 - An advisor opens no card. What needs your yes, such as a folder outside the project, they name to Main.
 - A resumed chat waits for you. After the short brief a card asks whether the open plan's work goes on; nothing starts before you say so, here or on the phone.
 - You choose the plan in a run without a screen too: the run stops, the question waits in the window, and the talk goes on with your pick.
 - Each step on the screen names the one who took it, and the header who is really at work, also while advisors read beside Main.
-- The final proof runs a check that several tasks share once, not once for each.
-- A trial stays in its copy, also at trusted. With no sandbox on the computer and nobody watching, it is not run.
+- The final proof runs a check that several tasks share once, not once for each. A task that also measures something runs its own.
+- A trial stays in its copy, also at trusted, on every computer that has a sandbox. With none and nobody watching, it is not run.
 - **Advisors speak to Main.** What an advisor says goes to Main, who weighs it and decides. Your chat shows one line for it; open it to read the whole.
 - **A plan whose proof is what a program prints can be saved.** It was refused each time, however it was written.
 - **Every provider's own facts.** What a model holds, its longest reply, its prices for long requests and whether it sees pictures are read from its provider's list each time Mr. Code opens, also for team members and backup models at other providers. Where a provider names no size, the model itself says when it is full, and that is remembered.
-- **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. Where a provider says "no money" and "too fast" in the same words, it is asked again a few times first. A provider that is only busy is waited for as long as it says.
+- **A model that cannot go on hands over at once.** No credit, a used-up free allowance, a spending limit, a refused key or a model that is not offered: the next backup model goes on, and one line says why. Where a provider says "no money" and "too fast" in the same words, it is asked again a few times first. A provider that is only busy is waited for, and asked again at least every five minutes; with backup models, a longer wait goes to the next one.
 - **A summary is a summary.** When the model answers with a step of the work instead, it is asked again, and without one the conversation stays as it is.
-- **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When files change it is told which; the finished work it always reads again.
-- **Main decides on the form.** A missing label or a line in the wrong place no longer sends a study, a design or a plan back. Main hears it once, corrects that line or leaves it, and your yes is never refused for it. What you approved, your rules, private files, and a task with no files or no check are still held.
-- **A small fix stays in its place.** A task may not change a file that was not located first.
-- **The work goes on by itself.** When a step or the final proof fails the same way again, Main is told to take another way before you are asked. When the design changed, he revises the plan without waiting for "continue".
+- **Advisors remember.** An advisor goes on from what it read for the study when the design and the plan come, and opens only what is new. When files change it is told which; the finished work it always opens again.
+- **Main decides on the form.** A missing label or a line in the wrong place no longer sends a study, a design or a plan back; a part that is missing altogether still does. Main hears it once, corrects that line or leaves it, and your yes is never refused for it. What you approved, your rules, private files, and a task with no files or no check are still held.
+- **A small fix stays in its place.** Once the places are located, no task may change a file that is not among them.
+- **The work goes on by itself.** When a step or the final proof fails the same way again, Main is told to take another way before you are asked. When the design changed, he revises the plan without waiting for "continue"; a run without a screen stops there and says how to go on.
 - **No circle at the end.** When a file changes while the last report is written, the final proof runs again by itself. Before, two steps could wait for each other, and the work stopped.
 - A step held back because you wrote something new no longer counts as the same failure.
 - **What people receive is always looked into.** A plan that wrote the folder with its full path skipped the search for private files. Now it is searched like any other.
 - **A leak is mended, not agreed away.** When something private is found in what ships, only you can take a name off the plan's "Never ships" line.
 - What could not be told about what people receive goes to Main at the end too, to try it or to say so in the report.
 - A private list that names public files is no longer taken for a leak.
-- **He says what he left out.** The closing report names what was skipped, what nobody tried, and what was found and not repaired.
+- **He says what he left out.** The closing report is asked for what was skipped, what nobody tried, and what was found and not repaired.
 - A reading by the advisors that was cut off is no longer told as "nothing further". Main hears that nobody has spoken, and they read it again.
 - Stopping a command in the background yourself starts no new turn.
-- **Mr. Code's own messages to the models are short.** Finished tasks are one line, repaired faults are not told again, and a task's details are told once. Long lists of servers and plugins are counted, not named.
-- An older copy of a study, design or plan no longer goes along once a newer whole one was sent.
+- **Mr. Code's own messages to the models are short.** Finished tasks are one line, repaired faults are not told again, and a task's files and scope are told once while it is open. Long lists of servers and plugins are counted, not named.
+- An older copy of a study, design or plan no longer goes along from the turn after a newer whole one was sent.
 - **The screen names the one who is really speaking and working.** An advisor or Coder at work in the background no longer takes Main's place in the header, on Main's words, or in "No response from".
 - A long check output reaches Main as its start and end, with more of it in a file (`check_output_kb`).
-- Removing a connected service, or giving it a new address, takes its sign-in off this computer in every case. When the credential store refuses, you are told, and it stays listed.
+- Removing a connected service, or giving it a new address, takes its sign-in off this computer, unless another service signs in at the same address. When the credential store refuses, you are told, and it stays listed.
 - The tokens of your sign-ins never show in the chat, also when a service sends one back.
 - A sign-in page opens only at a secure web address, and Mr. Code names the site.
 - A service that is down for a moment no longer asks you to sign in again, and two windows share one renewal.
-- When work is finished Mr. Code opens it in your browser, then suggests the way to live one step at a time: commit, push, deploy, and a look at the real address. Each step waits for your yes.
+- When work is finished Mr. Code opens it in your browser, then suggests the way to live one step at a time: commit, push, deploy, and a look at the real address. Each step waits for your yes, as your permissions say.
 - A folded line in the chat says who took the steps and what was read or searched, not only how many.
 - A second Mr. Code window opened beside the first has a browser of its own.
 - **He takes things whole.** He is told to ask in one step for every file and search he needs, and `run_command` takes several commands in one step: each has its own approval and undo, a failure stops none, and one report says which passed and which broke.
-- **One run for the whole work.** At the end of a plan one run goes through everything from start to end, the advisors' tests with it, and shows all that broke at once; before, every requirement needed a try of its own. The screens are seen in one walk too. A changed plan walks again only what changed and what that touches, and a fix stays a fix: anything else found is suggested, not added.
+- **One run for the whole work.** At the end of a plan Main is asked for one run that goes through everything from start to end, the advisors' tests with it, and shows all that broke at once; before, every requirement needed a try of its own. The screens are seen in one walk too. A changed plan walks again only what changed and what that touches, and a fix stays a fix: anything else found is suggested, not added.
 - The question which plan you want is kept when Mr. Code closes with it open.
 - Two helpers working side by side no longer leave a finished task open with "was not kept".
 - The design card shows the decisions under their own heading.
@@ -98,23 +98,26 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - **Faster, less reading twice.** A reader searches for Main and brings back only the places. Step after step for one thing each is pointed out, for every role.
 - **An advisor is the same one every time.** What he read, said and objected to stays with him through the whole chat, to the last look, and after Mr. Code was closed.
 - **An advisor gets the files with the question**, in one request, instead of opening them one after another. A file he has already comes again only when it changed. The finished work he still opens himself.
-- **The next plan knows which checks were slow.** A finished job leaves them for this project, on your computer, until a later job shows them quick.
+- **The next plan knows which checks were slow.** A finished job leaves them for this project, the newest three are told, on your computer, until a later job shows them quick.
 - **Slow checks are seen.** A check that takes a minute or more says so, and is left for the final proof instead of running beside every task.
 - **Team members at another provider answer at their model's full length**, also over Anthropic's protocol, where 64,000 tokens was the limit.
 - **Your own browser opens only on your yes.** Showing you the finished work in your browser is asked as that, and follows what you set for your browser under Restrictions.
 - New work sent into an open plan adds to it: it cannot take the plan's place or remove a task that is built.
 - What you said counts as your yes only as a whole sentence of yours, so a "do not" is never left out.
 - `/unlock` takes the card of the change it filed with it, and the footer names the card that waits: a study is not called a plan.
-- `mrcode run` ends with code 4 also when a card from an earlier run still waits.
+- `mrcode run` ends with code 4 also when a card of the same chat still waits, or when he needs you and one does.
 - A conversation is summarized when the model is nearly full, by its provider's own size and its provider's own count of tokens, the same for every provider. `context_tokens` in `/settings` sets less. A setting saved in one window counts in the others from their next message.
 - A model's memory, longest reply, price and effort levels come from its provider's list, and the longest reply is no longer cut to a quarter of the memory. Where a provider names no longest reply but wants one, its own refusal gives it. In `/settings` you can set less.
 - The effort levels Anthropic, DeepSeek and Mistral list for each model are read and offered. A provider that lists none is said to list none.
-- Choosing a model says what its provider gives it, and where you set your own limits.
+- Choosing a model, for Main or for the team, says what its provider gives it, and where you set your own limits.
 - No limit of Mr. Code's own on how many tools a connected server brings.
-- A key nobody has seen yet is known by its shape: no commit takes it in, and Main is told which file a script wrote it into. A file that is moved keeps its place, whatever it holds.
+- A key nobody has seen yet is known by its shape: a commit he types does not take it in, and Main is told which file a script wrote it into, also when the script made a commit of its own. A file that is moved keeps its place, whatever it holds.
 - A limit is waited for when the provider says how long, whatever words it uses for the limit. No money left is still no wait.
 - A command's time limit counts the command alone, not the looks for undo and keys around it.
-- The skill check also finds a file that is downloaded first and run after.
+- The skill check also finds a file that is downloaded first and run after, on Windows too.
+- Once a study, a design or a plan is sent, nothing is changed in that turn before you answer its card.
+- A task that is built cannot be turned into another one under its number.
+- A yes is never read out of a sentence that says no, also when the "not" stands on the line before.
 
 ## 1.7.0
 

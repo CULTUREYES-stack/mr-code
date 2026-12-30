@@ -87,14 +87,21 @@ type modelPrice struct {
 	above []modelPrice
 }
 
-func priceFrom(p openai.Price) (modelPrice, bool) {
+func priceFrom(p openai.Price, above ...openai.PriceAbove) (modelPrice, bool) {
 	in, err1 := p.Prompt.Float64()
 	out, err2 := p.Completion.Float64()
 	reread, err := p.Cached.Float64()
 	if err != nil {
 		reread = in
 	}
-	return modelPrice{in: in, out: out, reread: reread}, err1 == nil && err2 == nil
+	price := modelPrice{in: in, out: out, reread: reread}
+	for _, step := range above {
+		if more, ok := priceFrom(step.Price); ok {
+			more.over = step.Over
+			price.above = append(price.above, more)
+		}
+	}
+	return price, err1 == nil && err2 == nil
 }
 
 func (p modelPrice) of(u provider.Usage) float64 {
@@ -115,13 +122,7 @@ func (s *spendMeter) setPrices(models []openai.Model) {
 	}
 	prices := map[string]modelPrice{}
 	for _, entry := range models {
-		if price, ok := priceFrom(entry.Pricing.Price); ok {
-			for _, step := range entry.Pricing.Above {
-				if more, ok := priceFrom(step.Price); ok {
-					more.over = step.Over
-					price.above = append(price.above, more)
-				}
-			}
+		if price, ok := priceFrom(entry.Pricing.Price, entry.Pricing.Above...); ok {
 			prices[entry.ID] = price
 		}
 	}
@@ -138,7 +139,7 @@ func (s *spendMeter) backupPrices(list []backupModel) {
 	}
 	prices := map[string]modelPrice{}
 	for _, entry := range list {
-		if price, ok := priceFrom(openai.Price{Prompt: entry.In, Completion: entry.Out, Cached: entry.Reread}); ok {
+		if price, ok := priceFrom(openai.Price{Prompt: entry.In, Completion: entry.Out, Cached: entry.Reread}, entry.Above...); ok {
 			prices[entry.Model] = price
 		}
 	}

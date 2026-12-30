@@ -21,9 +21,9 @@ var (
 	// used is an allowance used up: out, unless the refusal says when it is back.
 	used = regexp.MustCompile(`(?i)usage_limit_(?:exceeded|reached)|usage limits?\b.{0,40}(?:reached|exceeded)|reached your (?:specified )?.{0,20}usage limits`)
 	// soon is a limit that starts again by itself within minutes.
-	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b|\b(?:retry|try again) (?:in|after) \d`)
+	soon = regexp.MustCompile(`(?i)\bper[ -](?:second|minute)\b|\b(?:rpm|tpm|rps)\b|\b(?:retry|try again|resets?|available(?: again)?) (?:in|after) \d`)
 	// inWords is a wait named in the refusal's words: "try again in 1m20.5s".
-	inWords = regexp.MustCompile(`(?i)\b(?:retry|try again) (?:in|after) (?:([\d.]+) ?h(?:ours?|rs?)?)? ?(?:([\d.]+) ?m(?:in(?:ute)?s?)?)? ?(?:([\d.]+) ?s(?:ec(?:ond)?s?)?)? ?(?:([\d.]+) ?(?:ms|milliseconds?))?(?:\W|$)`)
+	inWords = regexp.MustCompile(`(?i)\b(?:retry|try again|resets?|available(?: again)?) (?:in|after) (?:([\d.]+) ?h(?:ours?|rs?)?)? ?(?:([\d.]+) ?m(?:in(?:ute)?s?)?)? ?(?:([\d.]+) ?s(?:ec(?:ond)?s?)?)? ?(?:([\d.]+) ?(?:ms|milliseconds?))?(?:\W|$)`)
 	// closed is a model or an account that is not open to this key.
 	closed = regexp.MustCompile(`(?i)model_?not_?found|model_(?:decommissioned|deprecated|retired)|decommissioned|unpurchased|(?:does not|do not|don't) have access to (?:the |this )?model`)
 )
@@ -36,7 +36,7 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 		return c.refusal(header, err) // costs still settling, not an empty account
 	case (spent.MatchString(message) || used.MatchString(message) && !c.saysWhen(status, message, header)) && status != http.StatusUnprocessableEntity:
 		return &provider.Out{Why: "has no credit or allowance left", Err: err}
-	case busyStatus(status) && !strings.EqualFold(header("X-Should-Retry"), "false"):
+	case (busyStatus(status) || used.MatchString(message) && c.saysWhen(status, message, header)) && !strings.EqualFold(header("X-Should-Retry"), "false"):
 		busy := c.refusal(header, err)
 		if busy.Wait == 0 {
 			busy.Wait = waitInWords(message)
@@ -56,7 +56,7 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 
 // saysWhen reports a refusal for now that names its own wait.
 func (c *Client) saysWhen(status int, message string, header func(string) string) bool {
-	return status == http.StatusTooManyRequests && (soon.MatchString(message) || c.refusal(header, nil).Wait > 0)
+	return status == http.StatusTooManyRequests && soon.MatchString(message) || waitInWords(message) > 0 || c.refusal(header, nil).Wait > 0
 }
 
 // waits are the names providers give an allowance; the first used up counts.

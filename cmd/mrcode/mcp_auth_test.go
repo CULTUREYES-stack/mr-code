@@ -438,3 +438,25 @@ func TestAnOpenWindowStaysSignedOut(t *testing.T) {
 		}
 	}
 }
+
+// Two windows never renew a sign-in at once.
+func TestOneWindowRenewsAtATime(t *testing.T) {
+	dir := t.TempDir()
+	free := (&savingSource{dir: dir}).alone()
+	in := make(chan struct{})
+	go func() {
+		defer (&savingSource{dir: dir}).alone()()
+		close(in)
+	}()
+	select {
+	case <-in:
+		t.Fatal("the second did not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	free()
+	select {
+	case <-in:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second never went on")
+	}
+}

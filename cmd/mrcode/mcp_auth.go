@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -289,6 +290,10 @@ func (s *savingSource) Token() (*oauth2.Token, error) {
 	if s.login.Token.Valid() || s.takeKept() && s.login.Token.Valid() {
 		return s.login.Token, nil
 	}
+	defer s.alone()()
+	if s.takeKept() && s.login.Token.Valid() {
+		return s.login.Token, nil
+	}
 	token, err := s.renew()
 	if err != nil && s.takeKept() { // another window renewed it meanwhile
 		if token = s.login.Token; !token.Valid() {
@@ -306,6 +311,21 @@ func (s *savingSource) Token() (*oauth2.Token, error) {
 		logEvent("mcp", "keep the sign-in", keepLogin(s.dir, s.login))
 	}
 	return token, nil
+}
+
+// alone keeps two windows from renewing at once: a service may take a renewal
+// only once. It waits as long as one renewal may take, then goes on.
+func (s *savingSource) alone() func() {
+	file, err := os.OpenFile(filepath.Join(s.dir, "renew.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for until := time.Now().Add(20 * time.Second); tools.LockFile(file.Fd()) != nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(until) {
+			return func() { _ = file.Close() }
+		}
+	}
+	return func() { tools.UnlockFile(file) }
 }
 
 // takeKept takes over a newer token of the same sign-in.

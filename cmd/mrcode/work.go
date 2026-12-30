@@ -380,8 +380,9 @@ func (m *model) proposePlanTool(proposed func(tasks int)) agent.Tool {
 			}
 			if into {
 				for _, was := range open.Tasks {
-					if _, stays := plan.Task(was.ID); stays {
-						continue
+					now, stays := plan.Task(was.ID)
+					if stays && (len(was.Touches) == 0 || slices.ContainsFunc(was.Touches, func(file string) bool { return slices.Contains(now.Touches, file) })) {
+						continue // corrected, not another task under its number
 					}
 					if run, ran, err := m.lastCheck(open.ID, was.ID); err != nil {
 						return agent.ToolResult{}, err

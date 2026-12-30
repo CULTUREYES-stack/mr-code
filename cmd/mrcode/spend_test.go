@@ -495,3 +495,14 @@ func TestTheProvidersOrder(t *testing.T) {
 		t.Errorf("a workspace's own address is shown as %s", got)
 	}
 }
+
+// A long request costs its own price also at another provider.
+func TestABackupsLongRequestCostsItsOwnPrice(t *testing.T) {
+	s := newSpendMeter()
+	s.backupPrices([]backupModel{{Model: "z", In: "1", Out: "0", Above: []openai.PriceAbove{{Price: openai.Price{Prompt: "3", Completion: "0"}, Over: 100}}}})
+	for tokens, cost := range map[int]float64{100: 100, 101: 303} {
+		if got := s.backups["z"].of(provider.Usage{PromptTokens: tokens}); got != cost {
+			t.Errorf("%d tokens cost %v, not %v", tokens, got, cost)
+		}
+	}
+}

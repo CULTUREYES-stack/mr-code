@@ -1343,11 +1343,12 @@ func TestTwoChatsNeverShareAPlansFacts(t *testing.T) {
 	first := m.sessionPath
 	m.sessionPath = filepath.Join(filepath.Dir(first), "second.json")
 	send("Can be undone.")
-	if card, _ := m.waitingPlan(); !strings.Contains(card.SizeFacts, "Can be undone") {
-		t.Fatalf("its own facts are not shown: %q", card.SizeFacts)
+	m.noteUnread(m.beginPath("unread.plan"), []string{"ada: no credit"})
+	if card, _ := m.buildSpecCard(); !strings.Contains(card.SizeFacts, "Can be undone") || card.Unread == "" {
+		t.Fatalf("its own facts are not shown: %q %q", card.SizeFacts, card.Unread)
 	}
 	m.sessionPath = first
-	if card, _ := m.waitingPlan(); !strings.Contains(card.SizeFacts, "not kept any more") {
+	if card, _ := m.buildSpecCard(); !strings.Contains(card.SizeFacts, "not kept any more") || card.Unread != "" {
 		t.Fatalf("the other chat's facts are shown: %q", card.SizeFacts)
 	}
 	if err := m.approveSpec([]byte(fullPlan(twoTasks))); err != nil {
@@ -1495,7 +1496,11 @@ func TestNewWorkLeavesWhatIsBuilt(t *testing.T) {
 	if at < 0 || next < at {
 		t.Fatal(text)
 	}
-	if said := send(map[string]any{"changes": []map[string]string{{"old": text[at:next], "new": ""}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
+	other := strings.ReplaceAll(text[at:next], "a.txt", "other.txt")
+	if said := send(map[string]any{"changes": []map[string]string{{"old": text[at:next], "new": other}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
+		t.Fatalf("another task took its number: %s", said)
+	}
+	if said := send(map[string]any{"changes": []map[string]string{{"old": other, "new": ""}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
 		t.Fatal(said)
 	}
 }
@@ -1530,5 +1535,26 @@ func TestUnlockTakesTheCardWithIt(t *testing.T) {
 	m.runCommand("/unlock")
 	if m.planReviewReady() || strings.Contains(m.panel(), "/plan review") {
 		t.Fatal(m.panel())
+	}
+}
+
+// A file is located by its whole name: one inside another's name is another
+// file.
+func TestAFileIsLocatedByItsWholeName(t *testing.T) {
+	for _, c := range []struct {
+		text, file string
+		named      bool
+	}{
+		{"in `a.go`, line 3", "a.go", true},
+		{"./a.go:12", "a.go", true},
+		{"The fault is in a.go.", "a.go", true},
+		{"data.go:12", "a.go", false},
+		{"web/a.go", "a.go", false},
+		{"a.go.bak", "a.go", false},
+		{"web/a.go:3", "web/", true},
+	} {
+		if namedWhole(c.text, c.file) != c.named {
+			t.Errorf("%q names %s: %t", c.text, c.file, !c.named)
+		}
 	}
 }

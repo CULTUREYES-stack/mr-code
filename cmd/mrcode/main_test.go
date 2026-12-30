@@ -281,6 +281,7 @@ func TestUnknownSlashCommandStaysLocal(t *testing.T) {
 }
 
 func TestStartupUpdateOfferCanBeDeferred(t *testing.T) {
+	useHome(t.Setenv, t.TempDir())
 	defer func(saved string) { updateOS = saved }(updateOS)
 	updateOS = "darwin"
 	m := testModel()

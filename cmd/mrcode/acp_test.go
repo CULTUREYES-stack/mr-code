@@ -242,7 +242,7 @@ func TestAnEditorHoldsAWholeConversation(t *testing.T) {
 
 // An editor may approve by itself, so what cannot be undone is written out too.
 func TestAnEditorNeverApprovesWhatCannotBeUndone(t *testing.T) {
-	for command, step := range map[string]bool{"go test ./...": true, "git push": false, "rm -rf notes": false} {
+	for command, step := range map[string]bool{"go test ./...": true, "git push": false, "rm -rf notes": false, `sh -c "rm x"`: false, "zsh -lc 'rm x'": false, "git rm a.txt": false, "sh -c 'git -C r push'": false, "sh -c 'go test ./...'": true, "git rm --cached a.txt": true} {
 		detail := "Command: " + command
 		a := approvalMsg{tool: "run command", irreversible: isIrreversible("run command", detail)}
 		a.rules, a.rule = ruleScope("run command", detail)

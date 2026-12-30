@@ -251,11 +251,14 @@ func (m *model) tryCommand(ctx context.Context, plan spec.Spec, try breakTry, co
 		}
 	}
 	for _, earlier := range m.readTries(plan.ID) {
-		if earlier.What == try.What && earlier.For == try.For && earlier.Workspace == try.Workspace {
+		if earlier.What == try.What && earlier.For == try.For {
 			if try.Instead = earlier.Instead; !earlier.Held {
 				try.Instead = earlier.Command
 			}
 		}
+	}
+	if try.Instead == try.Command {
+		try.Instead = "" // the one that broke holds now
 	}
 	if err := m.recordTry(plan.ID, try); err != nil {
 		return agent.ToolResult{}, "", err
@@ -312,7 +315,7 @@ func (t breakTry) verdict() string {
 	case !t.Held:
 		return "broke"
 	case t.Instead != "":
-		return "held with another command; on the same files this one broke: " + cutWords(firstLineOf(t.Instead))
+		return "held with another command; this one broke before: " + cutWords(firstLineOf(t.Instead))
 	case t.Before == "failed":
 		return "held, and it fails on the files as they were before the work"
 	case t.Before == "passed":

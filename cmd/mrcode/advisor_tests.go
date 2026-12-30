@@ -554,7 +554,7 @@ func (m *model) ownViews(ctx context.Context) string {
 	}
 	m.step("Before they see the design, the advisors give their own answer and how they would test it.")
 	reading := ask(ctx, ownView, "The approved study is in your instructions.")
-	if ctx.Err() != nil || m.setApart(ctx) {
+	if ctx.Err() != nil && !goesWithout(ctx) || m.setApart(ctx) {
 		return ""
 	}
 	if reading.Read == 0 {

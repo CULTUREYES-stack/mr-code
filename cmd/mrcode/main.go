@@ -1298,6 +1298,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.updateInstalled {
 			return m, nil
 		}
+		if m.updatePutOff == "" {
+			later, _ := readSetting("", "update-later")
+			m.updatePutOff = string(later)
+		}
 		if msg.err == nil && (msg.requested || msg.tag != m.updatePutOff) {
 			m.updateVersion = msg.tag
 		}
@@ -2745,7 +2749,7 @@ func (m *model) handleEvent(e uiEvent) {
 			toolTitle = m.shortPaths(stepTitle(e.call.Name, e.call.Arguments))
 		}
 		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
-		if m.coderModel != "" || m.orchestraRole != "" || e.call.Role != "" {
+		if m.coderModel != "" || len(m.judgeModels) > 0 || m.orchestraRole != "" || e.call.Role != "" {
 			m.stepBy(e.call)
 			role, model := cmp.Or(m.orchestraRole, "Main"), cmp.Or(m.orchestraModel, m.modelName)
 			if e.call.Role == ownName { // no model runs Mr. Code's checks

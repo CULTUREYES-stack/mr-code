@@ -820,7 +820,11 @@ func run(args []string) error {
 		}
 		// A card that waits says so below, with its own exit code.
 		if turn.NeedsOwner && began == "" && proposed == 0 {
-			return ends(1, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
+			code := 1
+			if m.draftWaits() {
+				code = 4
+			}
+			return ends(code, "the work stopped and needs you. Main's last words:\n"+strings.TrimSpace(strings.Replace(turn.Messages[len(turn.Messages)-1].Content, "NEEDS_OWNER:", "", 1)))
 		}
 		if began != "" {
 			text := m.beginText(began + ".draft.md")

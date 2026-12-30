@@ -119,6 +119,18 @@ func isIrreversible(action, detail string) bool {
 				// PowerShell and Windows' own shell.
 				"remove-item", "ri", "del", "erase", "rd", "clear-recyclebin", "format-volume", "clear-disk", "remove-partition":
 				return true
+			case "sh", "bash", "zsh", "dash", "ksh":
+				for j, word := range words[1:] {
+					if !strings.HasPrefix(word, "-") {
+						break
+					}
+					if strings.HasSuffix(word, "c") && !strings.HasPrefix(word, "--") {
+						if inner := strings.Trim(strings.Join(words[j+2:], " "), `"'`); inner != "" && isIrreversible(action, "Command: "+inner) {
+							return true
+						}
+						break
+					}
+				}
 			case "cmd", "powershell", "pwsh":
 				// What Windows' shells are given to run is judged the same way.
 				for j, word := range words[1:] {
@@ -249,6 +261,8 @@ func gitIrreversible(args []string) bool {
 	switch args[0] {
 	case "push", "clean", "filter-branch", "filter-repo", "update-ref":
 		return true
+	case "rm":
+		return !strings.Contains(rest, " --cached ")
 	case "restore":
 		// --staged alone only unstages; the files keep their changes.
 		return !strings.Contains(rest, " --staged ") && !strings.Contains(rest, " -S ") || strings.Contains(rest, " --worktree ") || strings.Contains(rest, " -W ")

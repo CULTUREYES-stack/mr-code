@@ -628,7 +628,7 @@ func TestOneRunTriesTheWholeWork(t *testing.T) {
 // A try that broke is never quietly replaced by a softer one: the owner, the
 // board and the report hear of both.
 func TestABrokenTryIsNotQuietlyReplaced(t *testing.T) {
-	m, _, _ := noteDone(t)
+	m, root, _ := noteDone(t)
 	m.mustTry = true
 	plan, said := m.readSpec(), ""
 	m.notify = func(text string) { said += text + "\n" }
@@ -642,5 +642,14 @@ func TestABrokenTryIsNotQuietlyReplaced(t *testing.T) {
 		if err != nil || !strings.Contains(heard, "held with another command") || !strings.Contains(heard, "never-there") {
 			t.Errorf("%s: %v\n%s", who, err, heard)
 		}
+	}
+	// A change to any file does not hide it; the same command holding does.
+	putFile(t, root, "a.txt", "corrected again\n")
+	if got, _, err := m.tryCommand(t.Context(), plan, try, "git grep --no-index -q again a.txt", nil); err != nil || !strings.Contains(got.Content, "this one broke before") {
+		t.Errorf("%+v %v", got, err)
+	}
+	putFile(t, root, "a.txt", "corrected, never-there\n")
+	if got, _, err := m.tryCommand(t.Context(), plan, try, "git grep --no-index -q never-there a.txt", nil); err != nil || strings.Contains(got.Content, "broke before") {
+		t.Errorf("%+v %v", got, err)
 	}
 }

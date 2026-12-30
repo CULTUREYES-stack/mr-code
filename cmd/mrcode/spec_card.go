@@ -59,7 +59,9 @@ func (m *model) buildSpecCard() (specCard, error) {
 // filledCard adds what stands beside a study, a design or a plan. It is read
 // once, as the card is made, and not on every draw.
 func (m *model) filledCard(card specCard) specCard {
-	card.Unread = m.beginText("unread." + cmp.Or(card.Kind, "plan"))
+	if card.Kind != "" || !m.factsGone() { // else it is of another chat's plan
+		card.Unread = m.beginText("unread." + cmp.Or(card.Kind, "plan"))
+	}
 	return card
 }
 

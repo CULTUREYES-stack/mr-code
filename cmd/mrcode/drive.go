@@ -587,6 +587,11 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if work.Tools == nil || work.Tools.Lookup(tryTool) == nil || m.revisedPlanWaits() || reminded == 2 {
 			return ""
 		}
+		if board, err := m.evaluateSpec(ctx, plan); err == nil && board.Pending {
+			reminded++
+			m.mending = true
+			return "Not taken as the closing report yet: files changed after the final proof. It runs again now; then report."
+		}
 		gap, _ := m.reviewEvidence(plan, m.project.Workspace(ctx))
 		if gap == "" {
 			return ""

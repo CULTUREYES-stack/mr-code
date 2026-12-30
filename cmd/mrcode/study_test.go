@@ -501,3 +501,21 @@ func TestATrialNobodyWatchesNeedsASandbox(t *testing.T) {
 		}
 	}
 }
+
+// A quote that leaves out the owner's "not" is never their yes, also when it
+// stands on the line before or after dots.
+func TestAQuoteNeverLeavesOutTheirNot(t *testing.T) {
+	spoken := &ownerSpoke{}
+	for _, said := range []string{"Do not\ncancel the plan", "Please don't... cancel the study", "Never do these:\n- push it", "Not now, e.g. skip the design", "Yes, go on. Cancel the fix."} {
+		spoken.add(said)
+	}
+	ctx := context.WithValue(t.Context(), ownerSpokeKey{}, spoken)
+	for quote, want := range map[string]bool{
+		"cancel the plan": false, "cancel the study": false, "push it": false, "skip the design": false,
+		"Do not cancel the plan": true, "Cancel the fix": true, "Yes, go on": true,
+	} {
+		if got := ownerWrote(ctx, quote); got != want {
+			t.Errorf("%q: %v, want %v", quote, got, want)
+		}
+	}
+}

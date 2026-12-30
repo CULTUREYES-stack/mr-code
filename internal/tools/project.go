@@ -1336,6 +1336,10 @@ fi`
 	if p.SandboxImage != "" && mode != SandboxContainer && !free {
 		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))
 	}
+	if mode == SandboxNone && kind != SandboxNone && !free {
+		// The card said it is held, so it never runs unheld.
+		return agent.ToolResult{Content: "Not run: the sandbox could not be set on this project's folder." + askOutside, IsError: true, NotRun: true}, nil
+	}
 	closed := keptOut(ctx)
 	if IsOwnerCommand(ctx) || (mode == SandboxNone || mode == SandboxOpenNet) && sandboxHere("") == SandboxNone || mode == SandboxWindows || mode == SandboxContainer && trial != "" {
 		closed = nil
@@ -1373,7 +1377,7 @@ fi`
 	if p.OnCommandOutput != nil {
 		output.onWrite = func() { p.OnCommandOutput(p.secrets.hideOutput(tail.newest(liveOutput))) }
 	}
-	startedAt := time.Now()
+	startedAt, lastCommit := time.Now(), p.lastCommit()
 	stopWhole(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	both := io.MultiWriter(tail, &output)
@@ -1422,7 +1426,7 @@ fi`
 					fmt.Fprint(tail, "\n"+ignoredSaid(ignored))
 				}
 				// Files may have changed since by other hands, so none is put back.
-				if stray := p.StrayKeys(startedAt.Add(-time.Second)); len(stray) > 0 {
+				if stray := p.strayKeys(startedAt.Add(-time.Second), lastCommit); len(stray) > 0 {
 					fmt.Fprintf(tail, "\n[Mr. Code] A key is where it does not belong: %s. Take it out now, and change what put it there. %s", strings.Join(stray, ", "), keepKeyAdvice)
 				}
 			}
@@ -1444,7 +1448,7 @@ fi`
 	if start != nil && !errors.Is(runErr, errDetached) {
 		lost = p.keepLateStep(context.WithoutCancel(ctx), label, start)
 		if lost == nil {
-			tookBack, moved = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second))
+			tookBack, moved = p.takeBackKeys(context.WithoutCancel(ctx), start, startedAt.Add(-time.Second), lastCommit)
 		}
 		ignored = p.ignoredChanged(context.WithoutCancel(ctx), start.before)
 	}
@@ -1476,9 +1480,12 @@ fi`
 		result.Content += "\n\n" + ignoredSaid(ignored)
 	}
 	if !IsOwnerCommand(ctx) {
-		stray := slices.DeleteFunc(p.StrayKeys(startedAt.Add(-time.Second)), func(one string) bool { return slices.Contains(moved, one) })
+		stray := slices.DeleteFunc(p.strayKeys(startedAt.Add(-time.Second), lastCommit), func(one string) bool { return slices.Contains(moved, one) })
 		if len(stray) > 0 {
 			result.Content += "\n\n[Mr. Code] This command left a key where it does not belong: " + strings.Join(stray, ", ") + ". Take it out now, and change what put it there. " + keepKeyAdvice
+		}
+		if len(stray)+len(tookBack) > 0 && p.lastCommit() != lastCommit {
+			result.Content += "\n[Mr. Code] The command also made a commit, and the key can be in it. Take it out of that commit before anything is pushed."
 		}
 	}
 	// A quiet success is said, or the model takes the empty result for an error.

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,10 +157,10 @@ var everydayValue = regexp.MustCompile(`(?i)^([a-z]{1,11}([_-][a-z]{1,11})*|\w+:
 // copy was kept of, stays and is left for the model to mend. moved are keys the
 // project's files held before the command. It is a step of its own, so /undo
 // brings back what was taken.
-func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time) (back, moved []string) {
+func (p *Project) takeBackKeys(ctx context.Context, start *stepStart, since time.Time, base string) (back, moved []string) {
 	p.secrets.learnEnv(p.Root)
 	known := p.secrets.guarded(true)
-	strays := p.StrayKeys(since)
+	strays := p.strayKeys(since, base)
 	keys := p.secrets.guarded(true)
 	for _, stray := range strays {
 		rel, name, _ := strings.Cut(stray, ": ")
@@ -280,7 +281,15 @@ var shippedDir = regexp.MustCompile(`(^|/)(dist|build|out|public|static|release|
 // StrayKeys are the files that hold a guarded key and are not environment
 // files, as "file: KEY". since narrows it to files changed from then on; the
 // zero time reads all of them, what a build wrote included.
-func (p *Project) StrayKeys(since time.Time) []string {
+func (p *Project) StrayKeys(since time.Time) []string { return p.strayKeys(since, "HEAD") }
+
+// lastCommit names the last commit, or none.
+func (p *Project) lastCommit() string {
+	return cmp.Or(strings.TrimSpace(p.gitText("rev-parse", "--verify", "-q", "HEAD")), "none")
+}
+
+// strayKeys leaves out what the commit base already held.
+func (p *Project) strayKeys(since time.Time, base string) []string {
 	p.secrets.learnEnv(p.Root)
 	keys, known := p.secrets.guarded(true), p.secrets.guarded(false)
 	fresh := !since.IsZero() && HideFoundKeys // a key nobody has seen yet counts too
@@ -328,8 +337,8 @@ func (p *Project) StrayKeys(since time.Time) []string {
 			here = keys
 		}
 		for _, name := range sortedNames(here) {
-			// One the last commit already had there is not this work's.
-			if bytes.Contains(data, []byte(keys[name])) && !strings.Contains(p.committed(rel), keys[name]) {
+			// One that commit already had there is not this work's.
+			if bytes.Contains(data, []byte(keys[name])) && !strings.Contains(p.gitText("show", base+":./"+rel), keys[name]) {
 				out = append(out, rel+": "+name)
 			}
 		}

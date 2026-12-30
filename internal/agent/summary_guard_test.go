@@ -56,6 +56,19 @@ func TestAStepIsNoSummary(t *testing.T) {
 			t.Errorf("%q kept as the memory: asked %d, %v", step, never.asked, err)
 		}
 	}
+	// Neither does a tool that is really called, with words or without.
+	for _, words := range []string{"", "Let me look first."} {
+		asked := 0
+		a := Agent{Model: "m", Provider: eachAsk(func() provider.Event {
+			if asked++; asked > 1 {
+				return provider.Event{TextDelta: "The owner wants it blue."}
+			}
+			return provider.Event{TextDelta: words, ToolCalls: []provider.ToolCall{{ID: "c", Name: "run"}}}
+		})}
+		if out, _, err := a.Compact(t.Context(), talk, ""); err != nil || asked != 2 || !strings.Contains(out[len(out)-1].Content, "wants it blue") {
+			t.Errorf("a call with %q: asked %d, %v", words, asked, err)
+		}
+	}
 	for _, fine := range []string{"The owner asked for run_command to be explained. Tests: `go test`.", "Done: [read_file] was named in task 3.", "Example:\n```\n[called x_y] {}\n```\nThat is all."} {
 		if tookAStep(fine) {
 			t.Errorf("a real summary is refused: %q", fine)

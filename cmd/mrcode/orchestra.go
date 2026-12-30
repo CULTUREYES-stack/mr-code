@@ -1354,7 +1354,7 @@ func (o *ownerSpoke) add(text string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	var sentences []string
-	for _, one := range sentenceEnd.Split(text, -1) {
+	for _, one := range sentenceEnd.Split(goesOn.ReplaceAllString(text, " "), -1) {
 		if one = wordsOnly(one); one != "" {
 			sentences = append(sentences, one)
 		}
@@ -1362,7 +1362,11 @@ func (o *ownerSpoke) add(text string) {
 	o.said = append(o.said, sentences)
 }
 
-var sentenceEnd = regexp.MustCompile(`[.!?؟]+(\s|$)|[。！？]|\n`)
+// A new line alone ends no sentence: "do not" can stand on the line before.
+var (
+	sentenceEnd = regexp.MustCompile(`[.!?؟]+(\s|$)|[。！？]|\n\s*\n`)
+	goesOn      = regexp.MustCompile(`(?i)\.{2,}|:\s*\n|\b(?:e\.g|i\.e|etc|vs)\.`)
+)
 
 // ownerWrote says whether the owner wrote this in this chat: one whole sentence
 // or several that follow each other. A part could leave out their "not".

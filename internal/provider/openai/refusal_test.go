@@ -34,6 +34,8 @@ func TestWhatARefusalMeans(t *testing.T) {
 		{"no money, whatever the wait", `{"error":{"message":"Insufficient balance"}}`, "20", "out", 429},
 		{"moonshot", `{"error":{"type":"exceeded_current_quota_error"}}`, "", "out", 429},
 		{"deepseek", `{"error":{"message":"Insufficient Balance"}}`, "", "out", 402},
+		{"an allowance back in words", `{"error":{"message":"Usage limit reached, resets in 2 hours"}}`, "", "busy", 429},
+		{"an allowance back, as forbidden", `{"error":{"message":"Usage limit reached"}}`, "60", "busy", 403},
 		{"openrouter settling", `{"error":{"message":"in-flight budget"}}`, "3", "busy", 402},
 		{"key", `{"error":{"message":"Incorrect API key provided"}}`, "", "out", 401},
 		{"gone", `{"error":{"code":"model_not_found"}}`, "", "out", 404},
@@ -103,6 +105,7 @@ func TestAWaitNamedInWords(t *testing.T) {
 		"Please retry in 45 seconds":           45 * time.Second,
 		"retry after 2 minutes":                2 * time.Minute,
 		"try again in 3h":                      3 * time.Hour,
+		"Limit reached, resets in 2 hours":     2 * time.Hour,
 		"try again later, limit 20 per minute": 0,
 	} {
 		err := (&Client{}).whyRefused(429, said, http.Header{}.Get, errors.New("429"))

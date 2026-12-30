@@ -438,7 +438,7 @@ func (m *model) handleUpdate(parts []string) (*model, tea.Cmd) {
 			m.addBlock("notice", "Update", "No newer version is waiting. /update looks for one.")
 			return m, nil
 		}
-		m.addBlock("notice", "Update put off", m.updateVersion+" is not shown again in this window. /update brings it back.")
+		m.addBlock("notice", "Update put off", m.updateVersion+" is not shown again; the next version is. /update brings it back."+notKept(writeSetting("update-later", []byte(m.updateVersion))))
 		m.updatePutOff, m.updateVersion = m.updateVersion, ""
 		return m, nil
 	}
@@ -1043,7 +1043,7 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 			return m, nil
 		}
 		m.coderModel = parts[1]
-		status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nMain plans with you; once you approve a plan, the Coder makes the edits and Mr. Code checks them."
+		status = "Main: " + m.modelName + "\nCoder: " + m.coderModel + "\nMain plans with you; once you approve a plan, the Coder makes the edits and Mr. Code checks them." + m.memberGives(m.coderModel)
 		if parts[1] == "off" {
 			m.coderModel = ""
 			status = "Main makes the edits again; no Coder."
@@ -1062,7 +1062,7 @@ func (m *model) handleOrchestra(command, text string, parts []string) (*model, t
 			status = "Removed specialist " + parts[1] + "."
 		} else {
 			m.specialists[parts[1]] = parts[2]
-			status = "Specialist " + parts[1] + " uses " + parts[2] + "."
+			status = "Specialist " + parts[1] + " uses " + parts[2] + "." + m.memberGives(parts[2])
 		}
 	}
 	if err := m.saveProvider(); err != nil {
@@ -1147,7 +1147,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		}
 		// A new list each time: the team may be reading the old one.
 		previous, next := m.judgeModels, slices.Delete(slices.Clone(m.judgeModels), at, at+1)
-		said := "Removed " + parts[2] + "."
+		said, gives := "Removed "+parts[2]+".", ""
 		if parts[1] == "swap" {
 			if parts[3] == m.modelName || slices.Contains(next, parts[3]) {
 				m.addBlock("notice", "Advisor", parts[3]+" is already on the team.")
@@ -1155,6 +1155,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 			}
 			next = slices.Insert(next, at, parts[3])
 			said = parts[3] + " takes the place of " + parts[2] + "."
+			gives = m.memberGives(parts[3])
 		}
 		m.judgeModels = next
 		if err := m.saveProvider(); err != nil {
@@ -1162,7 +1163,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 			m.addBlock("notice", "Advisor", err.Error())
 			return m, nil
 		}
-		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors.")
+		m.addBlock("notice", "Advisor", said+" It holds from the next question to the advisors."+gives)
 		return m, nil
 	}
 	if len(parts) > 2 {
@@ -1191,7 +1192,7 @@ func (m *model) handleAdvisor(command, text string, parts []string) (*model, tea
 		m.addBlock("notice", "Advisor", err.Error())
 		return m, nil
 	}
-	m.addBlock("notice", "Advisor", "Added advisor: "+modelID)
+	m.addBlock("notice", "Advisor", "Added advisor: "+modelID+m.memberGives(modelID))
 	m.sayMissingMembers()
 	return m, nil
 }

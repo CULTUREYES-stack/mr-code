@@ -611,7 +611,7 @@ func TestAStepThatNeverRanIsNoRepeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn, err := (&Agent{Tools: registry, Steer: steer, Provider: eachAsk(func() provider.Event {
-		if asked++; asked > 5 {
+		if asked++; asked > 9 {
 			return provider.Event{TextDelta: "Done."}
 		}
 		steer <- "something new"

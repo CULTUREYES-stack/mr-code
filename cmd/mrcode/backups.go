@@ -27,6 +27,8 @@ type backupModel struct {
 	In, Out, Each  json.Number `json:",omitempty"`
 	// Reread is the price of what the provider remembers from the request before.
 	Reread json.Number `json:",omitempty"`
+	// Above are the prices of long requests.
+	Above []openai.PriceAbove `json:",omitempty"`
 	// Supports and Inputs are what its provider's list says the model takes.
 	Supports, Inputs []string `json:",omitempty"`
 	MaxOutput        int      `json:",omitempty"`

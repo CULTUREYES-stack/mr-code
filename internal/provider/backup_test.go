@@ -117,6 +117,15 @@ func TestARefusedRequestRestsALittle(t *testing.T) {
 			t.Errorf("request %v: it rests %v", request, rests)
 		}
 	}
+	// So does a backup that refuses it; a wrong key is no matter of the request.
+	for status, most := range map[string]time.Duration{"403": restFirst, "404": restFirst, "401": restMost} {
+		b, spare := &Backups{}, Backup{Place: "b", Model: "z"}
+		b.Set([]Backup{spare})
+		b.failed(own, spare, errors.New("provider returned HTTP "+status+": no"))
+		if rests := b.until(spare); rests > most || rests < most-time.Minute {
+			t.Errorf("HTTP %s: the backup rests %v", status, rests)
+		}
+	}
 }
 
 func TestTheFirstModelComesBack(t *testing.T) {

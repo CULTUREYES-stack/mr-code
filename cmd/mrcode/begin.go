@@ -109,7 +109,12 @@ func (m *model) askChooseQuestion(q *chooseQuestion) tea.Cmd {
 				m.addBlock("notice", "Plan", "Nothing was chosen: what this question was about has changed since. Say what you want.")
 				return nil
 			}
-			if _, err := m.choose(kind); err != nil {
+			guard, err := m.lockWork()
+			if err == nil {
+				_, err = m.choose(kind)
+				_ = guard.Close()
+			}
+			if err != nil {
 				m.addBlock("notice", "Plan", err.Error())
 				return nil
 			}
@@ -797,12 +802,21 @@ func fixFault(body string, plan, before spec.Spec) (fault string, notes []string
 			continue
 		}
 		for _, file := range task.Touches {
-			if !strings.Contains(located, file) {
+			if !namedWhole(located, file) {
 				faults = append(faults, "task "+task.ID+" may change "+file+", which Located does not name")
 			}
 		}
 	}
 	return strings.Join(faults, ". Also, "), notes
+}
+
+// namedWhole says whether text names this file, and not only one whose name
+// holds it. A folder is named by anything in it.
+func namedWhole(text, file string) bool {
+	if strings.HasSuffix(file, "/") {
+		return strings.Contains(text, file)
+	}
+	return regexp.MustCompile(`(?:^|[^\w./-]|\./)` + regexp.QuoteMeta(file) + `(?:$|[^\w./-]|\.(?:\W|$))`).MatchString(text)
 }
 
 // proposeBeginTools hand the owner the study and the design, each in its own

@@ -1343,6 +1343,26 @@ func TestMainGoesOnWithoutAnAdvisorWhoIsSilent(t *testing.T) {
 	}
 }
 
+// Their own answers before the design are kept too when Main ends the wait.
+func TestWhatTheyAnsweredIsKeptWhenMainEndsTheWait(t *testing.T) {
+	for _, byMain := range []bool{true, false} {
+		m, _ := workerModel(t, "")
+		if err := m.keepJudged(changeSize{Uses: []string{"b.go"}}); err != nil {
+			t.Fatal(err)
+		}
+		l := &bgLane{}
+		l.byMain.Store(byMain)
+		ctx, stop := context.WithCancel(context.WithValue(context.Background(), laneKey{}, l))
+		ctx = context.WithValue(ctx, wholeReviewKey{}, func(context.Context, string, string) agent.Reading {
+			stop()
+			return agent.Reading{Read: 1, Said: "ada: I would lock it."}
+		})
+		if said := m.ownViews(ctx); strings.Contains(said, "I would lock it") != byMain {
+			t.Errorf("ended by Main %t: %q", byMain, said)
+		}
+	}
+}
+
 // Main leads the advisors' talk: his answer goes back to them with what was
 // said, and after the third round it is closed, whatever he sends.
 func TestMainClosesTheAdvisorsTalk(t *testing.T) {

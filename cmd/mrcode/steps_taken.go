@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -239,12 +240,17 @@ func (m *model) tellUsers(work *agent.Agent) {
 
 // holdWhileChanging keeps two windows from changing one project at once: the
 // first change of a conversation takes the same lock the work takes, until
-// the turn ends.
+// the turn ends. A card sent in this turn waits for the owner: nothing changes
+// before they answer it.
 func (m *model) holdWhileChanging(work *agent.Agent) func() {
 	var held io.Closer
-	before := work.BeforeTool
+	before, waited := work.BeforeTool, m.waitingCards()
 	work.BeforeTool = func(ctx context.Context, call provider.ToolCall) error {
-		if held == nil && (slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || call.Name == "git" && !tools.GitReads(call.Arguments) || startsApp(call)) {
+		changes := slices.Contains([]string{"write_file", "edit_file", "run_command"}, call.Name) || call.Name == "git" && !tools.GitReads(call.Arguments) || startsApp(call)
+		if now := m.waitingCards(); changes && now != "" && now != waited {
+			return errors.New("not run: what you sent waits for the owner on its card. Correct it with its propose tool, or end your reply")
+		}
+		if held == nil && changes {
 			lock, err := m.lockWork()
 			if err != nil {
 				return err
@@ -261,4 +267,12 @@ func (m *model) holdWhileChanging(work *agent.Agent) func() {
 			_ = held.Close()
 		}
 	}
+}
+
+// waitingCards is the text of what waits for the owner's answer in this chat.
+func (m *model) waitingCards() string {
+	card, _ := m.waitingBegin()
+	path, _ := m.ownDraft()
+	plan, _ := os.ReadFile(path)
+	return string(card.blueprint) + string(plan)
 }

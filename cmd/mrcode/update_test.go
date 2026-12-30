@@ -27,6 +27,7 @@ func TestAnOpenWindowChecksForUpdatesAgain(t *testing.T) {
 // runs, and again in a new session, until the owner puts it off.
 func TestANewVersionShowsOnTheScreen(t *testing.T) {
 	t.Setenv("MRCODE_NO_UPDATE", "1")
+	useHome(t.Setenv, t.TempDir())
 	m := testModel()
 	said := func() int { return strings.Count(m.transcript, "New version 9.0.0 is out") }
 	m.Update(updateMsg{tag: "v9.0.0"})
@@ -54,6 +55,10 @@ func TestANewVersionShowsOnTheScreen(t *testing.T) {
 	m.Update(nil)
 	if strings.Contains(m.transcript, "9.1.0") || m.updateVersion != "" {
 		t.Error("what the owner put off came back")
+	}
+	later := testModel() // opened again
+	if later.Update(updateMsg{tag: "v9.1.0"}); later.updateVersion != "" {
+		t.Error("what the owner put off came back in a new window")
 	}
 	if m.Update(updateMsg{tag: "v9.2.0"}); !strings.Contains(m.transcript, "New version 9.2.0 is out") {
 		t.Error("a newer one was not said")

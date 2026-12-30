@@ -1114,23 +1114,26 @@ func tookAStep(said string) bool {
 	return calledLine.MatchString(said) || callEnd.MatchString(said) || strings.Contains(said, "｜DSML｜") || strings.HasPrefix(said, "<") && callMarkup.MatchString(said)
 }
 
-// sayOnce asks the model once, with no tools, and returns its words.
-func (a *Agent) sayOnce(ctx context.Context, messages []provider.Message) (string, error) {
+// sayOnce asks the model once, with no tools, and returns its words, and
+// whether it called a tool all the same.
+func (a *Agent) sayOnce(ctx context.Context, messages []provider.Message) (string, bool, error) {
 	stream, err := a.Provider.Stream(ctx, provider.Request{Model: a.Model, Messages: messages})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer stream.Close()
 	var said strings.Builder
+	called := false
 	for {
 		event, err := stream.Next(ctx)
 		if errors.Is(err, io.EOF) {
-			return said.String(), nil
+			return said.String(), called, nil
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		said.WriteString(event.TextDelta)
+		called = called || len(event.ToolCalls) > 0
 	}
 }
 
@@ -1190,14 +1193,14 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 	ask := []provider.Message{{Role: "system", Content: prompt}, {Role: "user", Content: text}}
 	var summary string
 	for tries := 0; ; tries++ {
-		said, err := a.sayOnce(ctx, ask)
+		said, called, err := a.sayOnce(ctx, ask)
 		if err != nil {
 			return nil, err
 		}
-		if summary = strings.TrimSpace(said); summary == "" {
+		if summary = strings.TrimSpace(said); summary == "" && !called {
 			return nil, errors.New("the model sent no summary")
 		}
-		if !tookAStep(summary) {
+		if !called && !tookAStep(summary) {
 			break
 		}
 		// It went on with the work instead. Kept as a summary, that would be
@@ -1205,7 +1208,7 @@ func (a *Agent) fold(ctx context.Context, messages []provider.Message, from, cut
 		if tries == 2 {
 			return nil, errNoSummary
 		}
-		ask = append(ask[:2:2], provider.Message{Role: "assistant", Content: summary}, provider.Message{Role: "user", Content: "That was a step of the work, and nothing ran. Write only the summary asked for."})
+		ask = append(ask[:2:2], provider.Message{Role: "assistant", Content: cmp.Or(summary, "(a tool call)")}, provider.Message{Role: "user", Content: "That was a step of the work, and nothing ran. Write only the summary asked for."})
 	}
 	saved := ""
 	if a.Checkpoint != nil { // only the main talk is saved and searched

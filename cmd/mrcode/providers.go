@@ -319,7 +319,23 @@ func (m *model) fromProvider(id string) string {
 	if i < 0 {
 		return ""
 	}
-	entry := m.modelCatalog[i]
+	return providerGives(m.modelCatalog[i]) + " How hard it thinks: /effort."
+}
+
+// memberGives is the same for a team member, who may be at another provider.
+func (m *model) memberGives(id string) string {
+	if at, placed := m.teamPlaces[id]; placed {
+		entry := openai.Model{ContextLength: at.Context, MaxOutput: at.MaxOutput}
+		entry.Pricing.Prompt, entry.Pricing.Completion, entry.Pricing.Request = at.In, at.Out, at.Each
+		return providerGives(entry)
+	}
+	if i := slices.IndexFunc(m.modelCatalog, func(entry openai.Model) bool { return entry.ID == id }); i >= 0 {
+		return providerGives(m.modelCatalog[i])
+	}
+	return ""
+}
+
+func providerGives(entry openai.Model) string {
 	var gives []string
 	if entry.ContextLength > 0 {
 		gives = append(gives, thousands(entry.ContextLength)+" tokens of memory")
@@ -334,7 +350,7 @@ func (m *model) fromProvider(id string) string {
 	if len(gives) > 0 {
 		says = "From its provider: " + strings.Join(gives, " · ") + "."
 	}
-	return "\n" + says + "\nYour own limits: /settings. How hard it thinks: /effort."
+	return "\n" + says + "\nYour own limits: /settings."
 }
 
 func (m *model) providerCredentialDir(endpoint string) string {

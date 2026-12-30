@@ -583,10 +583,10 @@ func checkSkill(path string) (check skillCheck) {
 }
 
 var (
-	fetchesWith = regexp.MustCompile(`(?i)\b(?:curl|wget)\b`)
-	savedAs     = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^;|&]*?\s(?:-[a-z]*o|--output(?:-document)?|>)[= ]*["']?([^\s"'\x60;|&]+)`)
+	fetchesWith = regexp.MustCompile(`(?i)\b(?:curl|wget|iwr|invoke-webrequest)\b`)
+	savedAs     = regexp.MustCompile(`(?i)\b(?:curl|wget|iwr|invoke-webrequest)\b[^;|&]*?\s(?:-[a-z]*o|--output(?:-document)?|-outfile|>)[= ]*["']?([^\s"'\x60;|&]+)`)
 	linkEnd     = regexp.MustCompile(`https?://[^\s"'\x60;|&)]+`)
-	runsAFile   = regexp.MustCompile(`(?i)(?:\b(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby|source)\s+(?:-\S+\s+)*|\bchmod\s+\S*[x7]\S*\s+|(?:^|[\s;&|])\.\s+)["']?([^\s"'\x60;|&]+)`)
+	runsAFile   = regexp.MustCompile(`(?i)(?:\b(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby|source)\s+(?:-\S+\s+)*|\bchmod\s+\S*[x7]\S*\s+|(?:^|[\s;&|])\.\s+|(?:^|[;&|])\s*(?:&\s*)?\.[\\/])["']?([^\s"'\x60;|&]+)`)
 )
 
 // runsFetched reports a line that runs a file it or a line before downloaded,

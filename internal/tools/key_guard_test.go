@@ -118,6 +118,15 @@ func TestAKeyGoesNowhereButTheEnvironment(t *testing.T) {
 		t.Errorf("an ordinary commit: %q", got)
 	}
 
+	// A commit made inside a script is not seen before it runs: it is told after.
+	script := "echo \"k='sk_live_" + "Scr1ptKey0Scr1ptKey1'\" | sed s/x9x// > conf.txt\ngit add conf.txt\ngit -c user.name=T -c user.email=t@t.test commit -qm conf\n"
+	if err := os.WriteFile(filepath.Join(p.Root, "save.sh"), []byte(strings.Replace(script, "sk_live_", "sk_x9xlive_", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := use(t, p, "run_command", map[string]any{"command": "sh save.sh"}); !strings.Contains(got, "conf.txt") || !strings.Contains(got, "the key can be in it") {
+		t.Errorf("a script committed a key and nothing was said: %q", got)
+	}
+
 	// Another session knows .env's keys without being told: a name built
 	// while the command runs prints only names.
 	fresh, err := NewProject(p.Root, p.ApproveCommand)

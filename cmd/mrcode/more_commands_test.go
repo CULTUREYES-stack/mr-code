@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	"github.com/CULTUREYES-stack/mr-code/internal/provider/openai"
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
@@ -307,5 +309,58 @@ func TestAChosenModelSaysItsProvidersLimits(t *testing.T) {
 	m.selectModel("x/silent")
 	if said := m.blocks[len(m.blocks)-1].body; !strings.Contains(said, "lists no limits") {
 		t.Fatal(said)
+	}
+}
+
+// So does choosing a team member, also one at another provider.
+func TestAChosenMemberSaysItsProvidersLimits(t *testing.T) {
+	m := testModel()
+	m.stateDir = t.TempDir()
+	here := openai.Model{ID: "x/here", ContextLength: 200000}
+	m.useCatalog([]openai.Model{here})
+	away := openai.Model{ID: "y/away", ContextLength: 1000000}
+	away.Pricing.Prompt, away.Pricing.Completion = "0.000004", "0.00002"
+	m.placeMember("y/away", "https://other.example/v1", "", away)
+	if said := m.memberGives("x/here"); !strings.Contains(said, "200,000 tokens of memory") || !strings.Contains(said, "/settings") {
+		t.Error(said)
+	}
+	if said := m.memberGives("y/away"); !strings.Contains(said, "1,000,000 tokens of memory · $4 in / $20 out per 1M.") {
+		t.Error(said)
+	}
+	if said := m.memberGives("z/unknown"); said != "" {
+		t.Error(said)
+	}
+}
+
+// Nothing changes in the turn that sent a card; a card from before does not
+// hold what the owner asks for now.
+func TestASentCardHoldsTheRestOfItsTurn(t *testing.T) {
+	m, _ := workerModel(t, "")
+	change := provider.ToolCall{Name: "write_file", Arguments: json.RawMessage(`{"path":"a.txt","content":"x"}`)}
+	send := func(text string) {
+		if err := writeState(m.beginPath("study.draft.md"), []byte(text), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := func() (*agent.Agent, func()) {
+		work := &agent.Agent{}
+		return work, m.holdWhileChanging(work)
+	}
+	work, done := turn()
+	if err := work.BeforeTool(t.Context(), change); err != nil {
+		t.Fatal(err)
+	}
+	send("# A study\n")
+	if err := work.BeforeTool(t.Context(), change); err == nil || !strings.Contains(err.Error(), "waits for the owner") {
+		t.Fatalf("a change went on while its card waits: %v", err)
+	}
+	if err := work.BeforeTool(t.Context(), provider.ToolCall{Name: "read_file"}); err != nil {
+		t.Fatal(err)
+	}
+	done()
+	work, done = turn()
+	defer done()
+	if err := work.BeforeTool(t.Context(), change); err != nil {
+		t.Fatalf("the owner's own ask was held by an older card: %v", err)
 	}
 }
