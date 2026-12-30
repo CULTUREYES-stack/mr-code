@@ -414,9 +414,9 @@ func (p *Project) mayServe(ctx context.Context, args []string, ask bool) error {
 	yes, asked := p.servers.Load(args[0])
 	if !asked {
 		if !ask || p.ApproveCommand == nil {
-			return errors.New(program + " runs the project's code, no sandbox is here to hold it, and the owner was not asked yet")
+			return errors.New(program + " runs the project's code, nothing here keeps it from your keys and the network, and the owner was not asked yet")
 		}
-		ok, err := p.ApproveCommand(ctx, "run command", fmt.Sprintf("Working directory: %s\nNetwork: open (no sandbox on this system)\nCommand: %s", p.Root, strings.Join(append([]string{program}, args[1:]...), " ")))
+		ok, err := p.ApproveCommand(ctx, "run command", fmt.Sprintf("Working directory: %s\n%s\nCommand: %s", p.Root, openReach(""), strings.Join(append([]string{program}, args[1:]...), " ")))
 		if err != nil {
 			return err
 		}

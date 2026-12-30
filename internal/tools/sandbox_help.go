@@ -71,7 +71,7 @@ var (
 	// hidNetwork is the same for a closed port, a local one included: a test run
 	// piped into tail ends well and shows only the error's last lines.
 	hidNetwork = regexp.MustCompile(`Error: (?:listen|connect) EPERM|` + closedPort)
-	needsWrite = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system)`)
+	needsWrite = regexp.MustCompile(`EPERM|EROFS|(?i:operation not permitted|read-only file system|access is denied|access to the path [^\n]* is denied)`)
 )
 
 // WebsiteBrowser says what opens a website that is not on this computer.

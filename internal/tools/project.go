@@ -146,7 +146,10 @@ func tool(name, description string, props map[string]any, run func(context.Conte
 
 // sandboxTold is what holds a command on this system, for the model.
 func sandboxTold(image string) string {
-	if sandboxHere(image) == SandboxNone {
+	switch writesHeld(image) {
+	case SandboxWrites:
+		return "- Sandbox: it writes in the project, its temp folder and build caches. Keys and the network are open to it.\n"
+	case SandboxNone:
 		return "- No sandbox on this system: it runs with the owner's whole account.\n"
 	}
 	return "- Sandbox: it writes in the project, temp folders and build caches; keys are unreadable; no network.\n"
@@ -886,7 +889,7 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if a.Background {
 		ctx = Background(ctx)
 	}
-	if a.OutsideSandbox && sandboxHere(p.SandboxImage) != SandboxNone {
+	if a.OutsideSandbox && writesHeld(p.SandboxImage) != SandboxNone {
 		if strings.TrimSpace(a.Reason) == "" {
 			return agent.ToolResult{Content: "Not run: say in reason what the sandbox refused or would refuse, in plain words. The owner reads it on the card.", IsError: true}, nil
 		}
@@ -1157,7 +1160,7 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 	reason, outside := ctx.Value(outsideKey{}).(string)
 	// Trusted: the owner opened everything, so commands run as their own do.
 	// A container the owner named stays theirs.
-	if !outside && p.SandboxImage == "" && p.opened() && trial == "" && sandboxHere("") != SandboxNone {
+	if !outside && p.SandboxImage == "" && p.opened() && trial == "" && writesHeld("") != SandboxNone {
 		outside, reason = true, "the owner set this project to trusted"
 	}
 	// The sandbox keeps private files shut by itself; outside it, and on a
@@ -1187,9 +1190,9 @@ func (p *Project) RunCommand(ctx context.Context, command string, timeout time.D
 			action = OutsideSandboxAction
 			reach = "Why: " + reason + "\n" + OutsideSandboxLine
 		} else if sandboxHere(p.SandboxImage) == SandboxNone {
-			reach = "Network: open (no sandbox on this system)"
+			reach = openReach(p.SandboxImage)
 			if len(ignoreRules(p.Root)) > 0 {
-				reach += "\nNo sandbox: this command could read the files " + IgnoreFile + " keeps private"
+				reach += "\nNothing here holds reading: this command could read the files " + IgnoreFile + " keeps private"
 			}
 		} else if network {
 			reach = "Network: open for this command"
@@ -1312,7 +1315,9 @@ fi`
 	// Keys the owner typed for this session reach only what runs here.
 	held := p.secrets.env(command)
 	cmd.Env = append(cmd.Env, held...)
-	if !free && sandboxHere(p.SandboxImage) != SandboxNone {
+	kind := writesHeld(p.SandboxImage)
+	network = network || kind == SandboxWrites
+	if !free && kind != SandboxNone {
 		cmd.Env = sandboxEnv(cmd.Env, network)
 	}
 	// One call decides what protection this command gets, and reports which one
@@ -1332,7 +1337,7 @@ fi`
 		return agent.ToolResult{}, errors.New("not run: " + noContainer(p.Root, p.SandboxImage))
 	}
 	closed := keptOut(ctx)
-	if IsOwnerCommand(ctx) || mode == SandboxNone && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
+	if IsOwnerCommand(ctx) || (mode == SandboxNone || mode == SandboxWrites) && sandboxHere("") == SandboxNone || mode == SandboxContainer && trial != "" {
 		closed = nil
 	}
 	note := sandboxNote(mode, network)
@@ -1495,7 +1500,7 @@ fi`
 	}
 	if blocked != "" {
 		result.Content = blocked + "\n" + result.Content
-	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap) && runCtx.Err() == nil {
+	} else if (runErr != nil || hidBrowser.MatchString(result.Content) || !network && hidNetwork.MatchString(result.Content)) && (mode == SandboxSeatbelt || mode == SandboxBubblewrap || mode == SandboxWrites) && runCtx.Err() == nil {
 		if blocked = sandboxBlocked(result.Content, network); blocked != "" {
 			result.Content = blocked + "\n" + result.Content
 		}

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,6 +62,82 @@ func TestSandboxCanBeTurnedOff(t *testing.T) {
 	if got := sandboxAvailableForTest(); got != SandboxNone {
 		t.Fatalf("turning the sandbox off gave %q", got)
 	}
+}
+
+// On Windows a command changes the project and nothing beside it, reaches what
+// the owner's tools reach, and leaves git's hooks and the rules files alone.
+func TestWindowsHoldsWhatACommandChanges(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Windows sandbox")
+	}
+	if writesHeld("") != SandboxWrites {
+		t.Fatal("the sandbox does not start here")
+	}
+	root, beside := t.TempDir(), t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		full := filepath.Join(root, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o755), os.WriteFile(full, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old.txt", "before")
+	write("AGENTS.md", "the rules")
+	write(".env", "A=1")
+	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	yes := func(context.Context, string, string) (bool, error) { return true, nil }
+	p, err := NewProject(root, yes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context, command string) string {
+		t.Helper()
+		got, err := p.RunCommand(ctx, command, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Content
+	}
+	has := func(path, want string) {
+		t.Helper()
+		if text, _ := os.ReadFile(path); strings.TrimSpace(string(text)) != want {
+			t.Errorf("%s holds %q, not %q", path, text, want)
+		}
+	}
+	for _, command := range []string{
+		"Set-Content new.txt made; Set-Content old.txt after; New-Item -ItemType Directory sub | Out-Null; Set-Content sub/a.txt a; Remove-Item sub/a.txt",
+		"Set-Content (Join-Path $env:TEMP 'mrcode-test.txt') t; Remove-Item (Join-Path $env:TEMP 'mrcode-test.txt')",
+		"git add new.txt; git -c user.name=a -c user.email=a@b.invalid commit -q -m one; git log --oneline",
+		"cmd /c \"echo hi | findstr hi\"",
+	} {
+		if got := run(t.Context(), command); !strings.HasPrefix(got, "sandboxed: ") || strings.Contains(got, "denied") {
+			t.Errorf("%s: %s", command, got)
+		}
+	}
+	has(filepath.Join(root, "new.txt"), "made")
+	has(filepath.Join(root, "old.txt"), "after")
+	out := filepath.Join(beside, "x.txt")
+	if got := run(t.Context(), "Set-Content '"+out+"' x"); !strings.Contains(got, "The sandbox refused") {
+		t.Errorf("the refusal is not explained: %s", got)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a command wrote beside the project")
+	}
+	for _, name := range []string{"AGENTS.md", ".env", ".git/config"} {
+		run(t.Context(), "Set-Content '"+name+"' evil; Remove-Item -Force '"+name+"'; Move-Item -Force .git moved")
+	}
+	has(filepath.Join(root, "AGENTS.md"), "the rules")
+	has(filepath.Join(root, ".env"), "A=1")
+	if text, _ := os.ReadFile(filepath.Join(root, ".git", "config")); !strings.Contains(string(text), "repositoryformatversion") {
+		t.Errorf("git's settings changed: %q", text)
+	}
+	// A folder the owner said yes to is open to that command alone.
+	run(context.WithValue(t.Context(), foldersKey{}, []string{beside}), "Set-Content '"+out+"' allowed")
+	has(out, "allowed")
+	run(t.Context(), "Set-Content '"+out+"' again")
+	has(out, "allowed")
 }
 
 // sandboxAvailableForTest asks the same decision the runner uses, without
