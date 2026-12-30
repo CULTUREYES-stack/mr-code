@@ -558,12 +558,13 @@ func (a *Agent) streamRound(ctx context.Context, messages []provider.Message, in
 	// Every request carries the current board. When the note that sent it
 	// was trimmed away, it rides at the start, like the earlier requests.
 	if board = strings.TrimSpace(board); board != "" {
+		whole := board
 		if a.Shorter != nil {
 			board = a.Shorter(board, append(slices.Clone(request), provider.Message{}))
 		}
 		carried := false
 		for _, message := range request {
-			carried = carried || message.Note && strings.Contains(message.Content, board)
+			carried = carried || message.Note && (strings.Contains(message.Content, whole) || strings.Contains(message.Content, board))
 		}
 		if !carried {
 			request = append([]provider.Message{{Role: "user", Content: NotePrefix + board, Note: true}}, request...)

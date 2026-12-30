@@ -1509,6 +1509,9 @@ func TestTheCurrentTaskIsToldWholeOnce(t *testing.T) {
 		if !strings.Contains(last, "Exact check:") {
 			t.Errorf("step %d does not hold the task", step)
 		}
+		if n := strings.Count(last, "Recorded proof:"); n > max(1, step-1) {
+			t.Errorf("step %d holds %d reports", step, n)
+		}
 		if step == 1 { // an empty reply: the next note takes this one's place
 			return &scriptStream{}, nil
 		}

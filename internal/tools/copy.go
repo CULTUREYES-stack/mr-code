@@ -94,6 +94,12 @@ func (p *Project) Copy(ctx context.Context) (dir string, done func(), err error)
 					target = filepath.Join(dir, inside)
 				}
 				if info.Mode()&os.ModeIrregular != 0 { // Windows' own link to a folder
+					if strings.HasPrefix(target, dir+string(filepath.Separator)) {
+						// It must be there, or Windows makes a link to a file.
+						if err := os.MkdirAll(target, 0o700); err != nil {
+							return err
+						}
+					}
 					if symlink(target, to) == nil || junction(target, to) == nil {
 						return nil
 					}
