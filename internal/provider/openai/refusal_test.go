@@ -12,7 +12,7 @@ import (
 )
 
 // Each provider's own words say whether waiting helps: "busy" waits, "out"
-// hands the work to the next model, "fault" is about the request itself.
+// hands the work to the next model, "request" does so for a little, "fault" is about the request itself.
 func TestWhatARefusalMeans(t *testing.T) {
 	for _, c := range []struct {
 		who, message, retry, want string
@@ -37,6 +37,8 @@ func TestWhatARefusalMeans(t *testing.T) {
 		{"openrouter settling", `{"error":{"message":"in-flight budget"}}`, "3", "busy", 402},
 		{"key", `{"error":{"message":"Incorrect API key provided"}}`, "", "out", 401},
 		{"gone", `{"error":{"code":"model_not_found"}}`, "", "out", 404},
+		{"a flagged message", `{"error":{"message":"Your input was flagged"}}`, "", "request", 403},
+		{"no images there", `{"error":{"message":"No endpoints found that support image input"}}`, "", "request", 404},
 		{"screening", `{"error":{"message":"input rejected"}}`, "", "fault", 422},
 		{"too long", `{"error":{"message":"This model's maximum context length is 65536 tokens"}}`, "", "fault", 400},
 	} {
@@ -50,6 +52,9 @@ func TestWhatARefusalMeans(t *testing.T) {
 			got = "busy"
 		} else if errors.As(err, &out) {
 			got = "out"
+			if out.Request {
+				got = "request"
+			}
 		}
 		if got != c.want {
 			t.Errorf("%s: %s, want %s", c.who, got, c.want)

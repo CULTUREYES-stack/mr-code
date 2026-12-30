@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -680,6 +681,42 @@ func TestManualAndModelUseSameProofRules(t *testing.T) {
 					t.Fatalf("unexpected proof: %s, %v", board.Summary(), err)
 				}
 			})
+		}
+	}
+}
+
+// A task's check among other commands is the task's proof all the same: no
+// question for it, its own receipt, and what else broke is not held against it.
+func TestACheckAmongOtherCommandsCounts(t *testing.T) {
+	const check = "git grep --no-index -q greeting a.txt"
+	for _, other := range []string{"echo other", "exit 3"} {
+		m, _ := workerModel(t, "- [ ] **1** Greet\n  touches a.txt\n  scope: the greeting\n  check: "+check)
+		m.project.ApproveCommand = func(_ context.Context, _, detail string) (bool, error) {
+			if strings.Contains(detail, check) {
+				t.Error("the check was asked about again")
+			}
+			return true, nil
+		}
+		registry, err := agent.NewToolRegistry(m.project.Tools()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string][]string{"commands": {other, check}})
+		p := &scriptProvider{responses: [][]provider.Event{
+			{{ToolCalls: []provider.ToolCall{{ID: "work", Name: "write_file", Arguments: []byte(`{"path":"a.txt","content":"greeting"}`)}}}},
+			{{ToolCalls: []provider.ToolCall{{ID: "proof", Name: "run_command", Arguments: args}}}},
+			{{TextDelta: "The greeting is in a.txt."}},
+		}}
+		work := &agent.Agent{Provider: p, Tools: registry}
+		m.drivePlan(work, m.readSpec())
+		if _, err := work.RunTurn(context.Background(), nil, "prove the check"); err != nil {
+			t.Fatal(err)
+		}
+		runs, err := m.taskReceipts(m.readSpec().ID, "1")
+		if err != nil || !slices.ContainsFunc(runs, func(run provider.Execution) bool {
+			return run.By == "" && run.Status == "passed" && run.Command == check && run.ProofVersion == currentProofVersion
+		}) {
+			t.Errorf("%s: no receipt of the check: %+v, %v", other, runs, err)
 		}
 	}
 }

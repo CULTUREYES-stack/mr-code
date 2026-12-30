@@ -407,7 +407,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				now, end = nil, func() {}
 				if projectChange(call) {
 					var err error
-					if task != nil && m.isCheckOf(own, call) {
+					if runs, _ := m.isCheckOf(own, call); task != nil && runs {
 						if end, err = shared.hold(ctx); err == nil {
 							if err = m.settleShared(ctx, own); err != nil {
 								end()
@@ -430,7 +430,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				ctx = context.WithValue(ctx, coderStepKey{}, now)
 				step := ctx
 				// Its own check runs on still files, in no box of this kind.
-				if task == nil || !m.isCheckOf(own, call) {
+				if _, alone := m.isCheckOf(own, call); task == nil || !alone {
 					ctx = tools.KeepOut(ctx, m.filesInWork(own.ID))
 				}
 				return tools.NotMine(gate.ToolContext(ctx, call), func(file string) bool {
@@ -1205,7 +1205,6 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 			ToolSpec: tool.Spec(),
 			Run: func(ctx context.Context, raw json.RawMessage) (agent.ToolResult, error) {
 				var args struct {
-					Command    string
 					Background bool
 					Timeout    int `json:"timeout_seconds"`
 				}
@@ -1218,8 +1217,7 @@ func (m *model) runOrchestra(ctx context.Context, work *agent.Agent, history []p
 				if markedForCheck(ctx) || tools.IsOwnerCommand(ctx) || args.Background && mainCommand == nil {
 					return tool.Call(ctx, raw)
 				}
-				command := strings.TrimSpace(m.project.PlainCommand(args.Command))
-				if command == "" {
+				if len(commandsFromArgs(raw)) == 0 {
 					return tool.Call(ctx, raw)
 				}
 				play := m.noteRun(func(ctx context.Context) (agent.ToolResult, error) { return tool.Call(ctx, raw) })

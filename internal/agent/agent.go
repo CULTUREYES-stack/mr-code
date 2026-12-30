@@ -2013,8 +2013,12 @@ func (a *Agent) endStep(step *toolStep) (ToolResult, error, error) {
 		stopErr = a.AfterTool(ctx, call, &result)
 		if stopErr != nil {
 			toolErr = errors.Join(toolErr, stopErr)
-			if result.Execution != nil && result.Execution.Status == "passed" {
-				result.Execution.Status = "unverified"
+			if result.Execution != nil {
+				for _, run := range []*provider.Execution{result.Execution, result.Execution.Check} {
+					if run != nil && run.Status == "passed" {
+						run.Status = "unverified"
+					}
+				}
 			}
 		}
 	}
@@ -2025,7 +2029,11 @@ func (a *Agent) endStep(step *toolStep) (ToolResult, error, error) {
 		// A command the owner stopped is not a result: nothing is recorded.
 		if execution.Plan != "" && a.RecordExecution != nil && ctx.Err() == nil {
 			record := execution
-			if record.Status != "passed" {
+			if execution.Check != nil {
+				record = *execution.Check
+				record.Plan = a.PlanID
+			}
+			if record.Status != "passed" && record.Said == "" {
 				record.Said = result.Content
 			}
 			if err := a.RecordExecution(record); err != nil {

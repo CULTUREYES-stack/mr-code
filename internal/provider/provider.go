@@ -37,7 +37,10 @@ func (e *Busy) Unwrap() []error { return []error{ErrTransient, e.Err} }
 // credit, a refused key, a model that is not offered. Why follows its name.
 type Out struct {
 	Why string
-	Err error
+	// Request: the request itself may be the reason, so the model rests a
+	// little only.
+	Request bool
+	Err     error
 }
 
 func (e *Out) Error() string { return e.Err.Error() }
@@ -120,6 +123,9 @@ type Execution struct {
 	Seconds int `json:"seconds,omitempty"`
 	// Said is the end of what a check that did not pass printed.
 	Said string `json:"said,omitempty"`
+	// Check is the task's own check when it ran as one of several commands:
+	// the receipt is its own, not the group's.
+	Check *Execution `json:"-"`
 }
 
 type ToolCall struct {

@@ -905,6 +905,9 @@ func (p *Project) runCommand(ctx context.Context, b json.RawMessage) (agent.Tool
 	if strings.TrimSpace(a.Command) != "" {
 		a.Commands = slices.Insert(a.Commands, 0, a.Command)
 	}
+	if len(a.Commands) == 1 {
+		return p.RunCommand(ctx, p.PlainCommand(a.Commands[0]), timeout)
+	}
 	return p.runCommands(ctx, a.Commands, timeout)
 }
 
@@ -916,8 +919,14 @@ func (p *Project) runCommands(ctx context.Context, commands []string, timeout ti
 	var broke, running []string
 	group := &provider.Execution{Command: fmt.Sprintf("%d commands: %s", len(commands), strings.Join(commands, "; ")), Status: "passed"}
 	code, done := 0, 0
+	among, _ := ctx.Value(checkAmongKey{}).(checkAmong)
 	for i, command := range commands {
-		result, err := p.RunCommand(ctx, p.PlainCommand(command), timeout)
+		plain, before, one := p.PlainCommand(command), out.Len(), ctx
+		check := among.mark != nil && strings.TrimSpace(plain) == among.command
+		if check {
+			one = among.mark(ctx)
+		}
+		result, err := p.RunCommand(one, plain, timeout)
 		if err != nil {
 			result.Content += "\n" + err.Error()
 		}
@@ -925,6 +934,12 @@ func (p *Project) runCommands(ctx context.Context, commands []string, timeout ti
 		result.Content = p.secrets.hide(result.Content)
 		fmt.Fprintf(&out, "\n\n[%d] $ %s\n%s", i+1, command, strings.TrimSpace(result.Content))
 		run := result.Execution
+		if check && run != nil {
+			if run.Status != "passed" {
+				run.Said = result.Content
+			}
+			group.Check = run
+		}
 		if ctx.Err() != nil {
 			group.Status = "interrupted"
 			return agent.ToolResult{Content: strings.TrimSpace(out.String()), Execution: group}, ctx.Err()
@@ -934,10 +949,12 @@ func (p *Project) runCommands(ctx context.Context, commands []string, timeout ti
 			if done > 0 {
 				group.Status = "failed"
 			}
+			// The refusal comes first, as for one command: it ends the turn.
+			said := fmt.Sprintf("%s\n\nThat was [%d] $ %s%s", result.Content, i+1, command, out.String()[:before])
 			if i+1 < len(commands) {
-				fmt.Fprintf(&out, "\n\nNot run after that: %d to %d.", i+2, len(commands))
+				said += fmt.Sprintf("\n\nNot run after that: %d to %d.", i+2, len(commands))
 			}
-			return agent.ToolResult{Content: strings.TrimSpace(out.String()), Execution: group, IsError: true}, nil
+			return agent.ToolResult{Content: said, Execution: group, IsError: true}, nil
 		}
 		done++
 		if run != nil && run.Status == "running" {
@@ -1039,6 +1056,24 @@ type planCheckKey struct{}
 // approved it with the plan; their deny rules are applied before it runs.
 func PlanCheck(ctx context.Context) context.Context {
 	return context.WithValue(ctx, planCheckKey{}, true)
+}
+
+type checkAmongKey struct{}
+
+type checkAmong struct {
+	command string
+	mark    func(context.Context) context.Context
+}
+
+// CheckAmong marks a task's exact check where it is one of several commands;
+// the others run as ever.
+func CheckAmong(ctx context.Context, command string, mark func(context.Context) context.Context) context.Context {
+	return context.WithValue(ctx, checkAmongKey{}, checkAmong{command, mark})
+}
+
+// HasCheckAmong reports a step whose commands hold a task's exact check.
+func HasCheckAmong(ctx context.Context) bool {
+	return ctx.Value(checkAmongKey{}) != nil
 }
 
 // IsOwnerCommand reports a command the owner typed.

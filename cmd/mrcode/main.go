@@ -1051,14 +1051,15 @@ func (m *model) Init() tea.Cmd {
 			m.status = "Waiting for model · Esc cancels"
 			resume = m.runTurn(opened + ".")
 		}
-	} else if ask := m.askToGoOn(); ask != nil {
-		resume = ask
 	}
 	if q := m.chooseQuestionWaiting(); q != nil && m.inEditor() {
 		// An editor takes questions only within a turn: the answer is written.
 		m.addBlock("notice", "Which plan waits for your answer", q.Question+"\n- "+strings.Join(q.Options, "\n- ")+"\nWrite the one you want.")
 	} else if q != nil {
+		m.goOnDue = false
 		resume = tea.Batch(resume, m.askChooseQuestion(q))
+	} else if ask := m.askToGoOn(); ask != nil {
+		resume = ask
 	}
 	var phone tea.Cmd
 	if m.rejoinPhone {
@@ -1079,6 +1080,10 @@ func (m *model) askToGoOn() tea.Cmd {
 	if !due || m.inEditor() || m.client == nil || m.modelName == "" || m.busy || m.working {
 		return nil
 	}
+	if q := m.chooseQuestionWaiting(); q != nil {
+		// Which plan is the one question: going on is among its answers.
+		return m.askChooseQuestion(q)
+	}
 	return m.putQuestion("Continue the work on the approved plan where it stopped?", []string{goOnYes, "Not now"}, func(m *model, answer string) tea.Cmd {
 		switch answer {
 		case goOnYes:
@@ -1087,7 +1092,7 @@ func (m *model) askToGoOn() tea.Cmd {
 			m.status = "Ready"
 			return nil
 		}
-		return m.sendMessage(answer)
+		return m.sayWords(answer)
 	})
 }
 

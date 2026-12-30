@@ -642,7 +642,7 @@ func (m *model) endOwnChecks() {
 // markedForCheck says whether this context carries Mr. Code's own check mark,
 // the proof or the plan check mark the project puts on a check's command.
 func markedForCheck(ctx context.Context) bool {
-	return tools.IsProofCommand(ctx) || tools.IsPlanCheck(ctx)
+	return tools.IsProofCommand(ctx) || tools.IsPlanCheck(ctx) || tools.HasCheckAmong(ctx)
 }
 
 // coderLaneActive says whether a Coder is working in a lane now.

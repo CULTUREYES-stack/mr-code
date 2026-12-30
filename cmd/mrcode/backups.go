@@ -396,7 +396,7 @@ func (m *model) addBackup(place, protocol string, entry openai.Model) {
 		m.backupMenu("")
 		return
 	}
-	m.saveBackups(append(append([]backupModel(nil), m.backupList...), backupModel{BaseURL: place, Protocol: protocol, Model: entry.ID, Context: entry.ContextLength, Reread: entry.Pricing.Cached, In: entry.Pricing.Prompt, Out: entry.Pricing.Completion, Each: entry.Pricing.Request}))
+	m.saveBackups(append(append([]backupModel(nil), m.backupList...), placedModel(entry.ID, place, protocol, entry)))
 	m.backupMenu("")
 }
 

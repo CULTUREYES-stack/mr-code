@@ -34,6 +34,10 @@ Every version of Mr. Code, newest first. Earlier versions are on the [releases p
 - A key he wrote in his own notes is taken out of MRCODE.md; your rules there stay as you wrote them.
 - The phone keeps as many lines of thinking on screen as you chose in `/settings thinking_lines`.
 - A plan whose check is a sentence, or a program this computer does not have, is told so while it is made.
+- A task's check counts, and needs no second yes, also when it runs together with other commands.
+- A chat opened again with a "which plan" question asks only that. An answer you give while work runs joins that work, and what you were typing stays in the box.
+- A request a provider refuses rests the model for two minutes at first, not thirty, when the request itself may be the reason.
+- A backup model's price per request stays in the list.
 - One that broke is not his to soften: he repairs the work, or brings it to you and you decide.
 - A Coder that needs a file outside its task tells Main, and Main asks you for it when he hands the task over.
 - When tests get weaker, Main looks first and puts them back. You are asked only for what he stands by.

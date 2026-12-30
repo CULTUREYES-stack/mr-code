@@ -239,7 +239,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if err != nil {
 			return err
 		}
-		if command, ok := commandFromArgs(call.Arguments); call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check {
+		if runs, _ := m.isCheckOf(task, call); runs {
 			checkBefore = m.project.Workspace(ctx)
 		}
 		if tools.IsOwnerCommand(ctx) {
@@ -335,14 +335,19 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		return nil
 	}
 	work.ToolContext = func(ctx context.Context, call provider.ToolCall) context.Context {
-		if command, ok := commandFromArgs(call.Arguments); work.Drive && call.Name == "run_command" && ok && m.project != nil && strings.TrimSpace(m.project.PlainCommand(command)) == task.Check {
+		if runs, alone := m.isCheckOf(task, call); work.Drive && runs {
 			// The task's own check: one path, whoever runs it. Approved
 			// with the plan, unless the owner's rules say otherwise.
 			detail := fmt.Sprintf("Working directory: %s\nCommand: %s", m.root, task.Check)
+			mark := tools.ProofCommand
 			if rule, found := m.checkRule("run command", detail); (!found || rule == "allow") && !m.mendedCheck(plan.ID, task.Check) {
-				return tools.PlanCheck(tools.ProofCommand(ctx))
+				mark = func(ctx context.Context) context.Context { return tools.PlanCheck(tools.ProofCommand(ctx)) }
 			}
-			return tools.ProofCommand(ctx)
+			if alone {
+				return mark(ctx)
+			}
+			// Among others only the check is marked, and only it is in no box.
+			return tools.CheckAmong(ctx, task.Check, func(ctx context.Context) context.Context { return mark(tools.KeepOut(ctx, nil)) })
 		}
 		return ctx
 	}
@@ -446,14 +451,23 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 				result.Content += fmt.Sprintf("\nThis command changed files outside task %s: %s. Restore them.", task.ID, strings.Join(outside, ", "))
 			}
 		}
-		if run := result.Execution; run != nil && strings.TrimSpace(run.Command) == task.Check {
+		run, judged := result.Execution, result
+		if run != nil && run.Check != nil {
+			run = run.Check
+			judged = &agent.ToolResult{Execution: run}
+		}
+		if run != nil && strings.TrimSpace(run.Command) == task.Check {
 			run.Task = task.ID
 			if tools.IsOwnerCommand(ctx) {
 				// The owner checking for themselves never spends a try.
 				run.By = "owner"
 			}
-			if err := m.assessCheck(ctx, plan, task, result, checkBefore, after, true, true); err != nil {
+			if err := m.assessCheck(ctx, plan, task, judged, checkBefore, after, true, true); err != nil {
 				return err
+			}
+			if judged != result {
+				result.Content += judged.Content
+				result.IsError = result.IsError || judged.IsError
 			}
 			if run.Status == "passed" {
 				if own, _ := ctx.Value(coderRunKey{}).(bool); own {

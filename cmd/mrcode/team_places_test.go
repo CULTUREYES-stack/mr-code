@@ -246,11 +246,13 @@ func TestMembersAndBackupsFollowTheirProvidersList(t *testing.T) {
 	m.baseURL, m.coderModel = "https://a.test/v1", "coder"
 	m.teamPlaces = map[string]backupModel{"coder": {BaseURL: place, Model: "coder", Context: 8000}}
 	m.backupList = []backupModel{{BaseURL: place, Model: "next", Context: 8000, Off: true}}
-	m.useFacts(factsMsg{place: place, models: []openai.Model{{ID: "coder", ContextLength: 1000000, MaxOutput: 64000}, {ID: "next", ContextLength: 500000}}})
+	var priced = openai.Model{}.Pricing
+	priced.Request = "0.01"
+	m.useFacts(factsMsg{place: place, models: []openai.Model{{ID: "coder", ContextLength: 1000000, MaxOutput: 64000}, {ID: "next", ContextLength: 500000, Pricing: priced}}})
 	if got := m.orchestraBudget("coder"); got != roomFor(1000000) {
 		t.Errorf("the Coder has %d bytes", got)
 	}
-	if got := m.backupList[0]; got.Context != 500000 || !got.Off {
+	if got := m.backupList[0]; got.Context != 500000 || !got.Off || got.Each != "0.01" {
 		t.Errorf("the backup: %+v", got)
 	}
 }

@@ -115,7 +115,7 @@ func (m *model) askChooseQuestion(q *chooseQuestion) tea.Cmd {
 			}
 		}
 		_ = os.Remove(m.beginPath(chooseQuestionFile))
-		return m.sendMessage(answer)
+		return m.sayWords(answer)
 	})
 }
 

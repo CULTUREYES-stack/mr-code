@@ -446,8 +446,11 @@ func TestSeveralCommandsRunInOneStep(t *testing.T) {
 		t.Fatalf("%+v", run)
 	}
 	got, _ = p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo never","echo after > c.txt"]}`))
-	if !got.IsError || read("c.txt") != "" || !strings.Contains(got.Content, "Not run after that: 2 to 2.") {
+	if !got.IsError || read("c.txt") != "" || !strings.HasPrefix(got.Content, OwnerDenied) || !strings.Contains(got.Content, "Not run after that: 2 to 2.") {
 		t.Fatal(got.Content)
+	}
+	if got, err = p.runCommand(t.Context(), json.RawMessage(`{"commands":["echo alone"]}`)); err != nil || got.Execution.Command != "echo alone" {
+		t.Fatalf("%v %+v", err, got.Execution)
 	}
 	got, err = p.runCommand(t.Context(), json.RawMessage(`{"background":true,"commands":["sleep 5","sleep 5"]}`))
 	p.StopShell(1)

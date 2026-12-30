@@ -104,6 +104,21 @@ func TestTheNextModelGoesOnWhenOneRunsOut(t *testing.T) {
 	}
 }
 
+// A refusal that may be about the request rests the model a little only.
+func TestARefusedRequestRestsALittle(t *testing.T) {
+	own := Backup{Place: "a", Model: "x"}
+	for request, most := range map[bool]time.Duration{true: restFirst, false: restMost} {
+		b := &Backups{}
+		b.Set([]Backup{{Place: "b", Model: "z"}})
+		if !b.failed(own, own, &Out{Request: request, Err: errors.New("provider returned HTTP 403: flagged")}) {
+			t.Error("the backup did not go on")
+		}
+		if rests := b.until(own); rests > most || rests < most-time.Minute {
+			t.Errorf("request %v: it rests %v", request, rests)
+		}
+	}
+}
+
 func TestTheFirstModelComesBack(t *testing.T) {
 	var asked, moves []string
 	first := &script{name: "a", asked: &asked, fails: []error{&Busy{Wait: time.Hour, Err: errors.New("HTTP 429")}}}

@@ -46,10 +46,10 @@ func (c *Client) whyRefused(status int, message string, header func(string) stri
 		return &provider.Out{Why: "has no credit or allowance left", Err: err}
 	case status == http.StatusUnauthorized:
 		return &provider.Out{Why: "was not reached: its provider refused the key", Err: err}
-	case status == http.StatusNotFound || status == http.StatusGone || closed.MatchString(message):
+	case status == http.StatusGone || closed.MatchString(message):
 		return &provider.Out{Why: "is not offered there", Err: err}
-	case status == http.StatusForbidden:
-		return &provider.Out{Why: "is not open to this key", Err: err}
+	case status == http.StatusForbidden || status == http.StatusNotFound:
+		return &provider.Out{Why: "refused this request", Request: true, Err: err}
 	}
 	return err
 }

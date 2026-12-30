@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,30 @@ func TestAResumedChatWaitsForTheOwner(t *testing.T) {
 			if m.pending != nil || m.busy != starts || m.working != (answer == goOnYes) {
 				t.Errorf("%q, phone %v: busy %v, working %v", answer, phone, m.busy, m.working)
 			}
+		}
+	}
+	// Which plan still waits: that is the one card, and an answer given while
+	// work runs joins it, never a second turn beside it.
+	for _, busy := range []bool{false, true} {
+		m := opened(true)
+		if err := writeState(m.beginPath(chooseQuestionFile), []byte(`{"question":"Which plan?","options":["Full plan","Fix","Open"]}`), false); err != nil {
+			t.Fatal(err)
+		}
+		m.goOnDue = true
+		ask := m.askToGoOn()
+		if ask == nil {
+			t.Fatal("nothing was asked")
+		}
+		ask()
+		card := <-m.approvalQueue
+		if !strings.HasSuffix(card.prompt, "Which plan?") || m.askToGoOn() != nil {
+			t.Fatalf("asked %q", card.prompt)
+		}
+		m.steer = make(chan string, 1)
+		m.input.SetValue("half a thought")
+		m.busy = busy
+		if cmd := card.then(m, "Do task 2 first."); (cmd == nil) != busy || len(m.steer) != map[bool]int{true: 1}[busy] || m.input.Value() != "half a thought" {
+			t.Errorf("busy %v: a second turn began, or the words were lost: %d, %q", busy, len(m.steer), m.input.Value())
 		}
 	}
 	// Without an open plan there is nothing to go on with, and nothing is asked.
