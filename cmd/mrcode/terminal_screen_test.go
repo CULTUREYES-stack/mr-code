@@ -3,17 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/provider"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -304,6 +308,53 @@ func TestSilenceCountsFromTheLastThingReceived(t *testing.T) {
 	m.heardAt = time.Now().Add(-2 * time.Second).UnixNano()
 	if view := ansi.Strip(m.View()); strings.Contains(view, "No response from") || !strings.Contains(view, "Thinking 5m") {
 		t.Fatal(view)
+	}
+}
+
+// Of steps that run at once, the first to end does not hand the turn back to
+// the model: it is asked when the last one has ended.
+func TestTheModelIsNotSilentWhileItsStepsRun(t *testing.T) {
+	m := demoModel()
+	m.width, m.height = 110, 30
+	m.busy, m.turnStarted = true, time.Now().Add(-5*time.Minute)
+	m.phaseStarted = m.turnStarted
+	step := func(kind, id string) {
+		m.handleEvent(uiEvent{kind: kind, text: "done", call: provider.ToolCall{ID: id, Name: "web_search", Arguments: json.RawMessage(`{"query":"a"}`)}})
+	}
+	step("tool", "1")
+	step("tool", "2")
+	step("result", "1")
+	if view := ansi.Strip(m.View()); strings.Contains(view, "No response from") || m.turnPhase() != "Running tool" {
+		t.Fatal(m.turnPhase(), view)
+	}
+	step("result", "2")
+	if m.turnPhase() != "Thinking" {
+		t.Fatal(m.turnPhase())
+	}
+}
+
+// What the system writes on the error channel stays off the open screen; Mr.
+// Code's own errors reach the terminal, and all is as before once it closes.
+func TestTheSystemDoesNotWriteOverTheScreen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nothing is written there")
+	}
+	path := filepath.Join(t.TempDir(), "terminal")
+	screen, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Close()
+	before := os.Stderr
+	defer func() { os.Stderr = before }()
+	os.Stderr = screen
+	restore := hushErrors()
+	fmt.Fprint(screen, "system ")
+	fmt.Fprint(os.Stderr, "ours ")
+	restore()
+	fmt.Fprint(screen, "after")
+	if got, _ := os.ReadFile(path); string(got) != "ours after" || os.Stderr != screen {
+		t.Fatalf("%q", got)
 	}
 }
 

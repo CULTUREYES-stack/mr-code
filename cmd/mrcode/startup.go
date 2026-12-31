@@ -947,7 +947,12 @@ func run(args []string) error {
 		m.remoteHello()
 		go p.Send(tea.WindowSizeMsg{Width: 120, Height: 40})
 	}
+	loud := func() {}
+	if term.IsTerminal(int(os.Stderr.Fd())) {
+		loud = hushErrors()
+	}
 	_, err = p.Run()
+	loud()
 	if m.cancelTurn != nil {
 		m.cancelTurn()
 	}

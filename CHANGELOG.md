@@ -2,6 +2,12 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
+## 1.8.1
+
+**Fixed**
+- On a Mac, messages of the system no longer print over the screen while commands run.
+- While several searches or other steps run at once, the header no longer says that the model does not respond.
+
 ## 1.8.0
 
 **New**

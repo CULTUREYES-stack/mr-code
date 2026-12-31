@@ -46,6 +46,8 @@ type transcriptBlock struct {
 	// folds marks a message that shows only its first lines until opened;
 	// toMain one that was said to Main, which shows as one line.
 	folds, toMain bool
+	// beside marks a step of one that works beside Main, who does not wait.
+	beside bool
 	// detail is what the step actually did, shown when it is opened: the exact
 	// command, its exit code and the files it touched.
 	detail         string
@@ -2748,7 +2750,7 @@ func (m *model) handleEvent(e uiEvent) {
 			// Readable: the command or the file, never the raw arguments.
 			toolTitle = m.shortPaths(stepTitle(e.call.Name, e.call.Arguments))
 		}
-		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", at: time.Now(), started: time.Now()}
+		block := transcriptBlock{kind: "tool", title: toolTitle, toolID: e.call.ID, toolName: e.call.Name, detail: toolDetail(e.call.Name, e.call.Arguments), toolState: "Running", beside: beside, at: time.Now(), started: time.Now()}
 		if m.coderModel != "" || len(m.judgeModels) > 0 || m.orchestraRole != "" || e.call.Role != "" {
 			m.stepBy(e.call)
 			role, model := cmp.Or(m.orchestraRole, "Main"), cmp.Or(m.orchestraModel, m.modelName)
@@ -2808,6 +2810,12 @@ func (m *model) handleEvent(e uiEvent) {
 			}
 			if !beside {
 				m.status = "Waiting for model · Esc cancels"
+				// Steps run at once: the model is asked when the last one ends.
+				for _, b := range m.blocks {
+					if b.kind == "tool" && b.toolState == "Running" && !b.beside {
+						m.status = "Running " + m.mcpDisplay(b.toolName)
+					}
+				}
 			}
 		}
 	}
