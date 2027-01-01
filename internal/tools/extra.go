@@ -207,31 +207,35 @@ func (p *Project) webSearchTool() agent.Tool {
 	return search
 }
 
-// webTransport never reaches the address where a cloud machine hands out its
-// own keys, whatever name leads there.
+// blockedAddress is one destination policy for every web caller: this
+// computer, a private network, or the place a cloud machine hands out its keys.
+var blockedAddress = func(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("fd00:ec2::254") || ip == netip.MustParseAddr("100.100.100.200")
+}
+
+const blockedAddressWords = "this address is this computer, on a private network, or hands out a cloud machine's keys; it is never read"
+
+// webTransport never reaches an address blockedAddress refuses, whatever name
+// leads there or whatever redirect asks for it.
 var webTransport = func() http.RoundTripper {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		host, _, _ := net.SplitHostPort(address)
-		if ip, err := netip.ParseAddr(host); err == nil && cloudKeys(ip) {
-			return errors.New("this address hands out a cloud machine's keys; it is never read")
+		if ip, err := netip.ParseAddr(host); err == nil && blockedAddress(ip) {
+			return errors.New(blockedAddressWords)
 		}
 		return nil
 	}}).DialContext
 	return transport
 }()
 
-// handsOutKeys is cloudKeys for a name, by where it leads now.
-func handsOutKeys(ctx context.Context, host string) bool {
+// blockedHost is blockedAddress for a name, by where it leads now.
+func blockedHost(ctx context.Context, host string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	found, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	return slices.ContainsFunc(found, cloudKeys)
-}
-
-func cloudKeys(ip netip.Addr) bool {
-	ip = ip.Unmap().WithZone("")
-	return ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("fd00:ec2::254") || ip == netip.MustParseAddr("100.100.100.200")
+	return slices.ContainsFunc(found, blockedAddress)
 }
 
 // libraryKind is one way a language keeps its libraries: the files that name a

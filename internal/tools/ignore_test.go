@@ -239,7 +239,7 @@ func TestPrivateHoweverItIsNamed(t *testing.T) {
 	if _, err := p.edit(t.Context(), raw); err == nil {
 		t.Error("an inner repository's settings were changed")
 	}
-	if !handsOutKeys(t.Context(), "169.254.169.254") || handsOutKeys(t.Context(), "127.0.0.1") {
-		t.Error("the address of a cloud machine's keys")
+	if !blockedHost(t.Context(), "169.254.169.254") || !blockedHost(t.Context(), "127.0.0.1") {
+		t.Error("the address of a cloud machine's keys and this computer's own")
 	}
 }

@@ -125,6 +125,7 @@ func TestTheExtensionInARealBrowser(t *testing.T) {
 		t.Fatal("the extension never reached its helper")
 	}
 	defer w.close()
+	localPages(t)
 	site := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(rw, `<title>Mr. Code was here</title><input id=name aria-label=Name><button onclick="document.querySelector('p').textContent='Hello '+document.querySelector('#name').value">Greet</button><p>nobody yet`)
 	}))

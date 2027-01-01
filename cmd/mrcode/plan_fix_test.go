@@ -667,6 +667,101 @@ func TestAPlanIsCorrectedByItsLines(t *testing.T) {
 	}
 }
 
+// A set of changes with one bad line: what fits goes in and shows in the
+// owner's card, the bad line comes back with its reason, and the next
+// correction is accepted against what the owner sees. The same for the study
+// and the design, and a piece refused whole is never the base of a change.
+func TestWhatFitsOfAChangeGoesIn(t *testing.T) {
+	changesOf := func(changes ...[2]string) []map[string]string {
+		var list []map[string]string
+		for _, one := range changes {
+			list = append(list, map[string]string{"old": one[0], "new": one[1]})
+		}
+		return list
+	}
+	m, _ := workerModel(t, fullPlan(twoTasks))
+	m.setProjectKind("app", "owner", "")
+	judged(t, m)
+	if err := m.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	plan := m.proposePlanTool(func(int) {})
+	change := func(changes ...[2]string) agent.ToolResult {
+		return callTool(t, plan, map[string]any{"changes": changesOf(changes...), "why": "She speaks and does not type.", "unknown": []string{}, "can_undo": true, "undo": "git"})
+	}
+	if got := change([2]string{"the second note", "a spoken note"}, [2]string{"not in the plan", "x"}); !got.IsError || !strings.Contains(got.Content, `"not in the plan"`) {
+		t.Fatalf("the bad line is not named: %s", got.Content)
+	}
+	card, waiting := m.waitingDraft()
+	if !waiting || !strings.Contains(string(card.blueprint), "a spoken note") || strings.Contains(string(card.blueprint), "the second note") {
+		t.Fatalf("what fits is not on the card: %s", card.blueprint)
+	}
+	if got := change([2]string{"the first note", "a typed note"}); got.IsError {
+		t.Fatalf("the next correction was refused: %s", got.Content)
+	}
+	if card, _ = m.waitingDraft(); !strings.Contains(string(card.blueprint), "a spoken note") || !strings.Contains(string(card.blueprint), "a typed note") {
+		t.Fatalf("the next correction did not build on the card: %s", card.blueprint)
+	}
+	whole := map[string]any{"plan": strings.Replace(fullPlan(twoTasks), "touches: a.txt", "touches: ../a.txt", 1), "why": "She speaks.", "unknown": []string{}, "can_undo": true, "undo": "git"}
+	if got := callTool(t, plan, whole); !got.IsError || !strings.Contains(got.Content, "outside the project") {
+		t.Fatalf("%s", got.Content)
+	}
+	if got := change([2]string{"Note b", "Note two"}); got.IsError {
+		t.Fatalf("a plan refused whole became the base: %s", got.Content)
+	}
+	if card, _ = m.waitingDraft(); !strings.Contains(string(card.blueprint), "Note two") || strings.Contains(string(card.blueprint), "../a.txt") {
+		t.Fatalf("the refused plan was kept: %s", card.blueprint)
+	}
+
+	m2, _ := workerModel(t, "")
+	m2.setProjectKind("app", "owner", "")
+	judged(t, m2)
+	if err := m2.saveSession(nil); err != nil {
+		t.Fatal(err)
+	}
+	begin := m2.proposeBeginTools(true, func(string) {})
+	study, design := begin[0], begin[1]
+	if got := callTool(t, study, map[string]string{"text": sampleStudy}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if got := callTool(t, study, map[string]any{"changes": changesOf([2]string{"the slow voice was settled", "the slow voice was chosen"}, [2]string{"not in the study", "x"})}); !got.IsError || !strings.Contains(got.Content, `"not in the study"`) {
+		t.Fatalf("the study's bad line is not named: %s", got.Content)
+	}
+	if text := m2.beginText("study.draft.md"); !strings.Contains(text, "the slow voice was chosen") || strings.Contains(text, "the slow voice was settled") {
+		t.Fatalf("what fits is not in the study the owner sees: %s", text)
+	}
+	if got := callTool(t, study, map[string]any{"changes": changesOf([2]string{"the day still shows", "the day still stands"})}); got.IsError {
+		t.Fatalf("the study's next correction was refused: %s", got.Content)
+	}
+	if text := m2.beginText("study.draft.md"); !strings.Contains(text, "the slow voice was chosen") || !strings.Contains(text, "the day still stands") {
+		t.Fatalf("the study's next correction did not build on the draft: %s", text)
+	}
+	card, waiting = m2.waitingDraft()
+	if !waiting || card.Kind != "study" {
+		t.Fatalf("%+v", card)
+	}
+	m2.specCard, m2.draftReady = &card, true
+	m2.approvePlanCard(false)
+	if _, err := m2.choose(fullPlanKind); err != nil {
+		t.Fatal(err)
+	}
+	if got := callTool(t, design, map[string]string{"text": sampleDesign}); got.IsError {
+		t.Fatal(got.Content)
+	}
+	if got := callTool(t, design, map[string]any{"changes": changesOf([2]string{"Black on white.", "White on black."}, [2]string{"not in the design", "x"})}); !got.IsError || !strings.Contains(got.Content, `"not in the design"`) {
+		t.Fatalf("the design's bad line is not named: %s", got.Content)
+	}
+	if text := m2.beginText("design.draft.md"); !strings.Contains(text, "White on black.") || strings.Contains(text, "Black on white.") {
+		t.Fatalf("what fits is not in the design the owner sees: %s", text)
+	}
+	if got := callTool(t, design, map[string]any{"changes": changesOf([2]string{"The one page.", "The one page, and its voice."})}); got.IsError {
+		t.Fatalf("the design's next correction was refused: %s", got.Content)
+	}
+	if text := m2.beginText("design.draft.md"); !strings.Contains(text, "White on black.") || !strings.Contains(text, "The one page, and its voice.") {
+		t.Fatalf("the design's next correction did not build on the draft: %s", text)
+	}
+}
+
 // A task the final proof opened only for what ships has nothing to build once
 // the plan tells that differently; one whose own check failed stays open.
 func TestAShippingLineSendsNoCoder(t *testing.T) {

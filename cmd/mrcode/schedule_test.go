@@ -76,9 +76,9 @@ func TestScheduleAddAndRemove(t *testing.T) {
 	if len(list) != 1 || list[0].Task != "run the tests and tell me what fails" || list[0].Root != m.root || len(ran) == 0 {
 		t.Fatalf("list %v ran %v: %s", list, ran, m.blocks[len(m.blocks)-1].body)
 	}
-	root, task, err := scheduledRun(list[0].ID)
-	if err != nil || root != m.root || task != list[0].Task {
-		t.Fatalf("run: %q %q %v", root, task, err)
+	root, task, trusted, err := scheduledRun(list[0].ID)
+	if err != nil || root != m.root || task != list[0].Task || trusted {
+		t.Fatalf("run: %q %q %v %v", root, task, trusted, err)
 	}
 	m.handleSchedule("/schedule")
 	if body := m.blocks[len(m.blocks)-1].body; !strings.Contains(body, list[0].ID) || !strings.Contains(body, "not run yet") {
@@ -179,5 +179,142 @@ func TestAScheduleKeepsThePathThatLasts(t *testing.T) {
 	}
 	if got := stableBinary(); got != link {
 		t.Errorf("the link on PATH: %s", got)
+	}
+}
+
+// Unattended runs do not inherit a project's saved trusted level: a headless
+// run and a schedule stay at most auto, and stop at a step that would ask,
+// unless trusted was asked for with --trusted or the word trusted at
+// /schedule add. A window stays at the saved level.
+func TestUnattendedRunsDoNotInheritTrusted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("writes a file with sh syntax")
+	}
+	for _, c := range []struct {
+		saved             string
+		asked, unattended bool
+		want              string
+	}{
+		{"trusted", false, false, "trusted"},
+		{"trusted", false, true, "auto"},
+		{"trusted", true, true, "trusted"},
+		{"auto", false, true, "auto"},
+		{"edits", false, true, "edits"},
+		{"", false, true, ""},
+	} {
+		if got := launchLevel(c.saved, c.asked, c.unattended); got != c.want {
+			t.Errorf("launchLevel(%q, asked=%v, unattended=%v) = %q, want %q", c.saved, c.asked, c.unattended, got, c.want)
+		}
+	}
+	const plan = "- [ ] **1** Make a file\n  touches: a.txt\n  scope: one file\n  check: git hash-object a.txt\n"
+	reply := func(n int, _ string) []frame {
+		switch n {
+		case 1:
+			return callsTool("s", "start_work", frame{})
+		case 2:
+			return callsTool("c", "run_command", frame{"command": "echo made > a.txt", "outside_sandbox": true, "reason": "The plan needs this command outside the sandbox."})
+		case 4:
+			return triesFile()
+		}
+		return saysText("Done.")
+	}
+	_, root := projectWithPlan(t, plan)
+	box, err := sessionDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markFolder(box, root)
+	if err := writeState(filepath.Join(box, "permission"), []byte("trusted"), false); err != nil {
+		t.Fatal(err)
+	}
+	out := runProgram(t, root, localModel(t, reply), nil, "run", "continue the work")
+	if out.code != 2 || !strings.Contains(out.stderr, "needed your approval") {
+		t.Fatalf("headless without --trusted: %+v", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a.txt")); err == nil {
+		t.Fatal("a command outside the sandbox ran at the capped auto level")
+	}
+	out = runProgram(t, root, localModel(t, reply), nil, "run", "--trusted", "continue the work")
+	if data, err := os.ReadFile(filepath.Join(root, "a.txt")); out.code != 0 || err != nil || string(data) != "made\n" {
+		t.Fatalf("headless with --trusted: %+v %q %v", out, data, err)
+	}
+
+	_, scheduledRoot := projectWithPlan(t, plan)
+	sbox, err := sessionDir(scheduledRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markFolder(sbox, scheduledRoot)
+	if err := writeState(filepath.Join(sbox, "permission"), []byte("trusted"), false); err != nil {
+		t.Fatal(err)
+	}
+	keep := loadSchedules()
+	t.Cleanup(func() { _ = saveSchedules(keep) })
+	_ = os.Remove(scheduleLog("e2e55001"))
+	_ = os.Remove(scheduleLog("e2e55002"))
+	t.Cleanup(func() {
+		_ = os.Remove(scheduleLog("e2e55001"))
+		_ = os.Remove(scheduleLog("e2e55002"))
+	})
+	if err := saveSchedules(append(keep,
+		schedule{ID: "e2e55001", Root: scheduledRoot, When: "daily 09:00", Task: "continue the work"},
+		schedule{ID: "e2e55002", Root: scheduledRoot, When: "daily 09:00", Task: "continue the work", Trusted: true},
+	)); err != nil {
+		t.Fatal(err)
+	}
+	out = runProgram(t, t.TempDir(), localModel(t, reply), nil, "--scheduled", "e2e55001")
+	log, _ := os.ReadFile(scheduleLog("e2e55001"))
+	if out.code != 2 || !strings.Contains(string(log), "needed your approval") {
+		t.Fatalf("schedule without trusted: %+v\nlog: %s", out, log)
+	}
+	if _, err := os.Stat(filepath.Join(scheduledRoot, "a.txt")); err == nil {
+		t.Fatal("a command outside the sandbox ran in a schedule at the capped auto level")
+	}
+	out = runProgram(t, t.TempDir(), localModel(t, reply), nil, "--scheduled", "e2e55002")
+	if data, err := os.ReadFile(filepath.Join(scheduledRoot, "a.txt")); out.code != 0 || err != nil || string(data) != "made\n" {
+		t.Fatalf("schedule with trusted: %+v %q %v", out, data, err)
+	}
+}
+
+// A schedule says trusted in its confirmation and in the list only when the
+// owner wrote the word before the time.
+func TestAScheduleTrustedOptInIsShown(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("no scheduler here")
+	}
+	ownSettings(t)
+	defer func(f func([]string) error, g func() bool) { runScheduler, systemdHere = f, g }(runScheduler, systemdHere)
+	runScheduler = func([]string) error { return nil }
+	systemdHere = func() bool { return true }
+	m := testModel()
+	m.root = t.TempDir()
+	m.handleSchedule("/schedule add trusted daily 09:00 continue")
+	list := loadSchedules()
+	if len(list) != 1 || !list[0].Trusted || list[0].Task != "continue" {
+		t.Fatalf("line %v: %s", list, m.blocks[len(m.blocks)-1].body)
+	}
+	if body := m.blocks[len(m.blocks)-1].body; !strings.Contains(body, "trusted") || !strings.Contains(body, "whole account") {
+		t.Fatalf("the confirmation does not say trusted: %s", body)
+	}
+	m.handleSchedule("/schedule add daily 08:00 say hello")
+	list = loadSchedules()
+	if len(list) != 2 || list[1].Trusted || list[1].Task != "say hello" {
+		t.Fatalf("line %v", list)
+	}
+	if body := m.blocks[len(m.blocks)-1].body; strings.Contains(body, "whole account") {
+		t.Fatalf("a plain schedule says trusted: %s", body)
+	}
+	m.handleSchedule("/schedule")
+	body := m.blocks[len(m.blocks)-1].body
+	lines := map[string]string{}
+	for _, line := range strings.Split(body, "\n") {
+		for _, s := range list {
+			if strings.HasPrefix(line, s.ID+" · ") {
+				lines[s.ID] = line
+			}
+		}
+	}
+	if !strings.Contains(lines[list[0].ID], "trusted") || !strings.Contains(lines[list[1].ID], list[1].When) || strings.Contains(lines[list[1].ID], "trusted") {
+		t.Fatalf("the list hides or repeats the level: %s", body)
 	}
 }

@@ -531,8 +531,8 @@ var checkLook, stuckUnit = 30 * time.Second, time.Minute
 
 // waitCheck waits for a check to end, however long it works. Working is
 // output, processor or graphics card use; a check with none of them for StuckMinutes is told to
-// the owner once, and again if it works and goes quiet again. It is never
-// stopped here.
+// the owner once, and again if it works and goes quiet again. When it works
+// again it is told with quiet zero. It is never stopped here.
 func (p *Project) waitCheck(cmd *exec.Cmd, command string, output *limitedBuffer, finished <-chan error) error {
 	if p.OnCheckStuck == nil {
 		return <-finished
@@ -551,11 +551,23 @@ func whileQuiet(cmd *exec.Cmd, output *limitedBuffer, finished <-chan error, tel
 	defer look.Stop()
 	used, _, _ := treeCPU(cmd.Process.Pid)
 	active, told, cardSeen := time.Now(), false, false
+	resume := false
 	for {
 		select {
 		case err := <-finished:
 			return err
 		case <-look.C:
+		}
+		if resume {
+			// Its last line and its end are not working again: tell zero only
+			// while it still runs.
+			select {
+			case err := <-finished:
+				return err
+			default:
+			}
+			tell(0, false)
+			resume = false
 		}
 		looked := time.Now()
 		output.mu.Lock()
@@ -565,6 +577,9 @@ func whileQuiet(cmd *exec.Cmd, output *limitedBuffer, finished <-chan error, tel
 		// sight here, so only its output counts; a quiet one is told.
 		now, pids, ok := treeCPU(cmd.Process.Pid)
 		if printed.After(active) {
+			if told {
+				resume = true
+			}
 			active, told = printed, false
 		}
 		working := ok && now-used > every/100
@@ -572,6 +587,9 @@ func whileQuiet(cmd *exec.Cmd, output *limitedBuffer, finished <-chan error, tel
 			working, cardSeen = gpuUse(pids)
 		}
 		if working {
+			if told {
+				tell(0, false)
+			}
 			active, told = time.Now(), false
 		}
 		used = now

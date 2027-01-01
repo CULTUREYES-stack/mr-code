@@ -40,7 +40,8 @@ type bgLane struct {
 	err     error
 	sent    bool
 	claimed bool
-	open    bool // a command of Main's with no time limit, which may never end
+	open    bool      // a command of Main's with no time limit, which may never end
+	stuckAt time.Time // own check: when it last stood still; zero while it works
 	set     *laneSet
 	doneCh  chan struct{}
 }

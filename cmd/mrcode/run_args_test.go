@@ -148,6 +148,41 @@ func projectWithPlan(t *testing.T, plan string) (*model, string) {
 	return &m, root
 }
 
+// Help is made from the same option table the parser reads: every visible
+// option appears with its words, hidden internal modes stay out, and the
+// value forms the table advertises are accepted.
+func TestHelpComesFromTheParserTable(t *testing.T) {
+	out, err := captureStdout(t, func() error { return run([]string{"mrcode", "--help"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Usage: mrcode") {
+		t.Fatalf("--help lacks usage:\n%s", out)
+	}
+	if strings.Contains(out, "nod-daemon") {
+		t.Fatalf("--help lists the hidden mode:\n%s", out)
+	}
+	for _, o := range cliOptions {
+		if o.hidden {
+			continue
+		}
+		if !strings.Contains(out, o.names[0]) || !strings.Contains(out, o.help) {
+			t.Errorf("--help lacks %q with %q:\n%s", o.names[0], o.help, out)
+		}
+	}
+	for _, want := range []string{"--chat", "--self-check", "--scheduled", "--sandbox-image", "--json", "--trusted"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--help omits %s:\n%s", want, out)
+		}
+	}
+	for _, args := range [][]string{{"--sandbox-image=img", "--version"}, {"--sandbox-image", "img", "--version"}} {
+		got, err := captureStdout(t, func() error { return run(append([]string{"mrcode"}, args...)) })
+		if err != nil || !strings.HasPrefix(got, "mrcode ") {
+			t.Errorf("%v: %v %q", args, err, got)
+		}
+	}
+}
+
 // Flags between the run word and the task are honored, never taken as the task.
 func TestRunFlagsComeInAnyOrder(t *testing.T) {
 	for _, args := range [][]string{{"run"}, {"run", "--json"}, {"exec", "--trusted"}, {"-p", "--json", "--trusted"}} {
@@ -437,6 +472,74 @@ func TestRunReservedWords(t *testing.T) {
 	}
 	if out := runProgram(t, t.TempDir(), model, nil, "--exec=version"); out.code != 0 || !strings.Contains(out.stdout, "Heard.") {
 		t.Errorf("--exec=version: %+v", out)
+	}
+}
+
+// A task that begins with a dash is a task when the flags are stopped or when
+// the word is not one of Mr. Code's flags; flags still work around it.
+func TestAHeadlessTaskBeginningWithDash(t *testing.T) {
+	var mu sync.Mutex
+	var tasks []string
+	model := localModel(t, func(_ int, body string) []frame {
+		mu.Lock()
+		defer mu.Unlock()
+		var request struct {
+			Messages []struct {
+				Role    string
+				Content any
+			}
+		}
+		_ = json.Unmarshal([]byte(body), &request)
+		for _, message := range request.Messages {
+			if message.Role == "user" {
+				tasks = append(tasks, fmt.Sprint(message.Content))
+			}
+		}
+		return saysText("Heard.")
+	})
+	for _, args := range [][]string{{"run", "--", "-foo"}, {"-p", "-foo"}, {"exec", "--", "--json"}} {
+		mu.Lock()
+		tasks = nil
+		mu.Unlock()
+		out := runProgram(t, t.TempDir(), model, nil, args...)
+		want := args[len(args)-1]
+		mu.Lock()
+		got := slices.Clone(tasks)
+		mu.Unlock()
+		if out.code != 0 || !strings.Contains(out.stdout, "Heard.") || !slices.Contains(got, want) {
+			t.Errorf("%v: model heard %q: %+v", args, got, out)
+		}
+	}
+}
+
+// A headless task reads its @file#lines the way a turn does and sends a key
+// only by its name.
+func TestAHeadlessTaskIsPreparedLikeATurn(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "notes.md"), []byte("line one\nthe notes are here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const key = "sk_live_FaKe0FaKe1FaKe2FaKe3"
+	var mu sync.Mutex
+	var bodies []string
+	model := localModel(t, func(_ int, body string) []frame {
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		return saysText("Heard.")
+	})
+	out := runProgram(t, root, model, nil, "run", "read @notes.md#1-20 and use "+key)
+	mu.Lock()
+	all := strings.Join(bodies, "\n")
+	mu.Unlock()
+	if out.code != 0 || !strings.Contains(out.stdout, "Heard.") {
+		t.Fatalf("run: %+v", out)
+	}
+	if !strings.Contains(all, "[File: notes.md]") || !strings.Contains(all, "the notes are here") {
+		t.Errorf("the task's file was not inlined: %s", all)
+	}
+	if strings.Contains(all, key) || !strings.Contains(all, "FOUND_KEY_") {
+		t.Errorf("the pasted key reached the model as typed: %s", all)
 	}
 }
 

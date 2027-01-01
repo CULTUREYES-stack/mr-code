@@ -117,8 +117,8 @@ func (p *Project) browse(ctx context.Context, raw json.RawMessage) (agent.ToolRe
 		if !website(site) {
 			return "The open page is " + site.Scheme + "://" + site.Host + ", not a website. Give the address of a website.", nil
 		}
-		if handsOutKeys(ctx, site.Hostname()) {
-			return "Not opened: this address hands out a cloud machine's keys; it is never read.", nil
+		if blockedHost(ctx, site.Hostname()) {
+			return "Not opened: " + blockedAddressWords + ".", nil
 		}
 		action, detail := siteStep(site, owner, steps)
 		host := strings.TrimPrefix(site.Host, "www.")

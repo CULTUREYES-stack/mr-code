@@ -36,153 +36,241 @@ const headlessRetries = 10
 // nothing at all, when the silence_minutes setting is left at 0.
 const headlessSilence = 10
 
+type cliOption struct {
+	names   []string
+	value   string
+	help    string
+	id      string
+	missing string
+	hidden  bool
+}
+
+// cliOptions is the one list of command-line flags and commands: the parser
+// matches args against it and --help prints its visible entries.
+var cliOptions = []cliOption{
+	{names: []string{"run", "-p", "exec"}, help: `runs a task headlessly and prints the result.`, id: "headless"},
+	{names: []string{"--exec"}, value: "TASK", help: `runs the task after it headlessly.`, id: "exec"},
+	{names: []string{"-C", "--project"}, value: "FOLDER", help: `opens a workspace folder.`, id: "project", missing: "requires a project folder"},
+	{names: []string{"-c", "--continue"}, help: `resumes the folder's last conversation.`, id: "continue"},
+	{names: []string{"-r", "--resume"}, help: `picks a conversation to resume.`, id: "resume"},
+	{names: []string{"--chat"}, value: "CHAT", help: `reopens the chat with this id.`, id: "chat"},
+	{names: []string{"--inline"}, help: `keeps native terminal scrollback.`, id: "inline"},
+	{names: []string{"--json"}, help: `emits JSON event lines with a headless run.`, id: "json"},
+	{names: []string{"--trusted"}, help: `lets every step go ahead for this launch; commands run outside the sandbox.`, id: "trusted"},
+	{names: []string{"--sandbox-image"}, value: "IMAGE", help: `runs commands and a plan's checks in a local Docker image without network access.`, id: "sandbox"},
+	{names: []string{"--scheduled"}, value: "ID", help: `runs the schedule with this id.`, id: "scheduled", missing: "needs a schedule's id"},
+	{names: []string{"--self-check"}, value: "NAME", help: `runs one self-check by name.`, id: "self-check", missing: "needs the name of a check"},
+	{names: []string{"--editor"}, value: "CHAT", help: `opens the editor chat link.`, id: "editor"},
+	{names: []string{"--demo"}, help: `shows him with no model.`, id: "demo"},
+	{names: []string{"--demo-plain"}, help: `prints the demo with no model.`, id: "demo-plain"},
+	{names: []string{"acp"}, help: `is what a code editor starts to show Mr. Code inside it (Agent Client Protocol).`, id: "acp"},
+	{names: []string{"version", "--version", "-v"}, help: `prints the version.`, id: "version"},
+	{names: []string{"help", "--help", "-h"}, help: `prints this help.`, id: "help"},
+	{names: []string{"doctor"}, help: `looks at your setup.`, id: "doctor"},
+	{names: []string{"verify"}, help: `tries him on this computer.`, id: "verify"},
+	{names: []string{"update"}, help: `installs the newest version.`, id: "update"},
+	{names: []string{"licenses"}, help: `prints the licenses.`, id: "licenses"},
+	{names: []string{"mcp"}, help: `add|list|remove manages MCP servers; with no word it shows how.`, id: "mcp"},
+	{names: []string{"uninstall"}, help: `removes the program and its schedules (--dry-run shows it, --purge takes chats, plans and settings too).`, id: "uninstall"},
+	{names: []string{"--"}, id: "stop", hidden: true},
+	{names: []string{"nod-daemon"}, id: "nod-daemon", hidden: true},
+}
+
 func run(args []string) error {
-	// mrcode nod-daemon ... is the hidden phone-remote daemon that
-	// /remote-control starts from this same binary. It is not listed in
-	// --help.
-	if len(args) > 1 && args[1] == "nod-daemon" {
-		return runNodDaemon(args[2:])
-	}
 	var resume, inline, trusted, jsonOut, sessionPicker, doctor bool
-	if len(args) > 1 && args[1] == "uninstall" {
-		var dryRun, purge bool
-		for _, arg := range args[2:] {
-			switch arg {
-			case "--dry-run":
-				dryRun = true
-			case "--purge":
-				purge = true
-			default:
-				return fmt.Errorf("unknown uninstall option %q", arg)
-			}
-		}
-		return uninstall(dryRun, purge)
-	}
-	if len(args) > 1 && args[1] == "mcp" {
-		moveToHome()
-		var ask func(string) (string, error)
-		if term.IsTerminal(int(os.Stdin.Fd())) {
-			ask = func(prompt string) (string, error) {
-				fmt.Fprint(os.Stderr, prompt)
-				value, err := term.ReadPassword(int(os.Stdin.Fd()))
-				fmt.Fprintln(os.Stderr)
-				return string(value), err
-			}
-		}
-		out, err := mcpCLI(args[2:], ask)
-		if out != "" {
-			fmt.Println(out)
-		}
-		return err
-	}
 	var sandboxImage, execTask, directory, chatID, editorChat string
 	acp := false
 	// headless is run, -p or exec: the task is the first argument after it
-	// that is not a flag, wherever the flags are and whatever it says.
+	// that is not one of Mr. Code's flags; -- stops the flags so the next
+	// argument is the task whatever it says.
 	headless := ""
+	stopFlags := false
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
-		if headless != "" && !strings.HasPrefix(arg, "-") {
+		if stopFlags || headless != "" && !strings.HasPrefix(arg, "-") {
 			if execTask != "" {
 				return fmt.Errorf("mrcode %s takes one task; put all of it in quotes: mrcode %s \"task\"", headless, headless)
 			}
 			execTask = arg
 			continue
 		}
-		switch {
-		case arg == "version" || arg == "--version" || arg == "-v":
+		opt, value := -1, ""
+		for k := range cliOptions {
+			o := &cliOptions[k]
+			for _, name := range o.names {
+				if arg == name {
+					opt = k
+					if o.value != "" {
+						if i+1 == len(args) {
+							if o.missing != "" {
+								return fmt.Errorf("%s %s", arg, o.missing)
+							}
+							return fmt.Errorf("%s needs a value", arg)
+						}
+						i++
+						value = args[i]
+					}
+					break
+				}
+				if o.value != "" && strings.HasPrefix(name, "--") && strings.HasPrefix(arg, name+"=") {
+					opt, value = k, strings.TrimPrefix(arg, name+"=")
+					break
+				}
+			}
+			if opt >= 0 {
+				break
+			}
+		}
+		if opt < 0 {
+			if headless != "" && execTask == "" {
+				// A dash-word that is not one of Mr. Code's flags is the task.
+				execTask = arg
+				continue
+			}
+			return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
+		}
+		switch cliOptions[opt].id {
+		case "version":
 			fmt.Printf("mrcode %s\n", version)
 			if tools.HasCopyleft() {
 				fmt.Println("Built without -tags gotreesitter_no_copyleft: it holds grammars with licenses that bind whoever hands it out.")
 			}
 			return nil
-		case arg == "help" || arg == "--help" || arg == "-h":
-			fmt.Print("Mr. Code — terminal coding agent\n\nUsage: mrcode [-C FOLDER] [-c | -r] [--inline] [--trusted] [--sandbox-image=IMAGE]\n       mrcode run \"task\" | mrcode -p \"task\" | mrcode --exec=\"task\"\n-C opens a workspace folder. -c resumes its last conversation; -r picks one.\n--inline keeps native terminal scrollback.\nrun / -p / --exec run a task headlessly and print the result.\nmrcode acp is what a code editor starts to show Mr. Code inside it (Agent Client Protocol).\n--json emits JSON event lines with a headless run.\n--sandbox-image runs commands and a plan's checks in a local Docker image without network access.\n--trusted lets every step go ahead for this launch; commands run outside the sandbox.\nmrcode mcp add|list|remove manages MCP servers; mrcode mcp shows how.\nmrcode doctor looks at your setup; mrcode verify tries him on this computer; mrcode --demo shows him with no model; mrcode --version.\nmrcode update installs the newest version; mrcode uninstall removes the program and its schedules (--dry-run shows it, --purge takes chats, plans and settings too); mrcode licenses prints the licenses.\nA headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
+		case "help":
+			fmt.Println("Mr. Code — terminal coding agent\n\nUsage: mrcode [options] [command]")
+			for _, o := range cliOptions {
+				if o.hidden {
+					continue
+				}
+				use := strings.Join(o.names, ", ")
+				if o.value != "" {
+					use += " " + o.value
+				}
+				fmt.Printf("  %-34s %s\n", use, o.help)
+			}
+			fmt.Print("A headless run exits 0 when done, 1 on an error or when the work needs you, 2 when a step needed approval, 3 when stopped, 4 when a study, design or plan waits for your approval, and 5 when the plan is not finished.\nUse /connect or set MR_CODE_MODEL, MR_CODE_BASE_URL and MR_CODE_API_KEY.\n")
 			return nil
-		case arg == "licenses":
+		case "licenses":
 			fmt.Print(legal.License, "\n\n", legal.Notices)
 			return nil
-		case (arg == "update" || arg == "verify") && i+1 < len(args):
-			return fmt.Errorf("mrcode %s takes nothing after it", arg)
-		case arg == "update":
-			output, err := installUpdate()
-			fmt.Print(output)
-			return err
-		case strings.HasPrefix(arg, "--self-check="):
-			return selfCheck(strings.TrimPrefix(arg, "--self-check="))
-		case arg == "--self-check":
-			if i+1 == len(args) {
-				return errors.New("--self-check needs the name of a check")
+		case "update", "verify":
+			if i+1 < len(args) {
+				return fmt.Errorf("mrcode %s takes nothing after it", arg)
 			}
-			return selfCheck(args[i+1])
-		case arg == "verify":
+			if cliOptions[opt].id == "update" {
+				output, err := installUpdate()
+				fmt.Print(output)
+				return err
+			}
 			if directory != "" {
 				if err := os.Chdir(directory); err != nil {
 					return err
 				}
 			}
 			return verify()
-		case arg == "--demo":
+		case "self-check":
+			return selfCheck(value)
+		case "demo":
 			return runDemo()
-		case arg == "--demo-plain":
+		case "demo-plain":
 			return printDemo()
-		case arg == "doctor":
+		case "doctor":
 			doctor = true
-		case arg == "-r", arg == "--resume":
+		case "continue":
 			resume = true
-			sessionPicker = true
-		case arg == "exec", arg == "run", arg == "-p":
+		case "resume":
+			resume, sessionPicker = true, true
+		case "headless":
 			headless = arg
-		case strings.HasPrefix(arg, "--exec="):
-			execTask = arg[7:]
-		case arg == "--json":
+		case "exec":
+			execTask = value
+		case "json":
 			jsonOut = true
-		case arg == "-c" || arg == "--continue":
-			resume = true
-		case strings.HasPrefix(arg, "--chat="):
-			// /restart reopens the very chat it closed.
-			chatID = arg[7:]
-		case arg == "-C" || arg == "--project":
-			i++
-			if i == len(args) || args[i] == "" {
+		case "chat":
+			chatID = value
+		case "project":
+			if value == "" {
 				return fmt.Errorf("%s requires a project folder", arg)
 			}
-			directory = args[i]
-		case arg == "--inline":
+			directory = value
+		case "inline":
 			inline = true
-		case arg == "--trusted":
+		case "trusted":
 			trusted = true
-		case arg == "acp":
+		case "acp":
 			acp = true
-		case strings.HasPrefix(arg, "--editor="):
-			editorChat = arg[9:]
-		case arg == "--scheduled":
-			// The system's scheduler starts a schedule by its id.
-			if i+1 == len(args) {
-				return errors.New("--scheduled needs a schedule's id")
+		case "editor":
+			editorChat = value
+		case "sandbox":
+			if value == "" {
+				return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
 			}
-			i++
-			root, task, err := scheduledRun(args[i])
+			sandboxImage = value
+		case "scheduled":
+			root, task, scheduleTrusted, err := scheduledRun(value)
 			if err != nil {
 				return err
 			}
+			trusted = trusted || scheduleTrusted
 			// The run writes its own log, on every system, starting with when
 			// and what.
-			if err := os.MkdirAll(filepath.Dir(scheduleLog(args[i])), 0o700); err == nil {
-				if info, err := os.Stat(scheduleLog(args[i])); err == nil && info.Size() > 1<<20 {
-					_ = os.Rename(scheduleLog(args[i]), scheduleLog(args[i])+".1")
+			if err := os.MkdirAll(filepath.Dir(scheduleLog(value)), 0o700); err == nil {
+				if info, err := os.Stat(scheduleLog(value)); err == nil && info.Size() > 1<<20 {
+					_ = os.Rename(scheduleLog(value), scheduleLog(value)+".1")
 				}
-				if log, err := os.OpenFile(scheduleLog(args[i]), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+				if log, err := os.OpenFile(scheduleLog(value), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 					os.Stdout, os.Stderr = log, log
 				}
 			}
 			fmt.Printf("\n=== %s · %s\n", time.Now().Format(time.RFC3339), task)
 			directory, execTask, headless = root, task, "run"
-		default:
-			if image, ok := strings.CutPrefix(arg, "--sandbox-image="); ok && image != "" {
-				sandboxImage = image
+		case "mcp":
+			if i != 1 {
+				return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
+			}
+			moveToHome()
+			var ask func(string) (string, error)
+			if term.IsTerminal(int(os.Stdin.Fd())) {
+				ask = func(prompt string) (string, error) {
+					fmt.Fprint(os.Stderr, prompt)
+					value, err := term.ReadPassword(int(os.Stdin.Fd()))
+					fmt.Fprintln(os.Stderr)
+					return string(value), err
+				}
+			}
+			out, err := mcpCLI(args[i+1:], ask)
+			if out != "" {
+				fmt.Println(out)
+			}
+			return err
+		case "uninstall":
+			if i != 1 {
+				return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
+			}
+			var dryRun, purge bool
+			for _, a := range args[i+1:] {
+				switch a {
+				case "--dry-run":
+					dryRun = true
+				case "--purge":
+					purge = true
+				default:
+					return fmt.Errorf("unknown uninstall option %q", a)
+				}
+			}
+			return uninstall(dryRun, purge)
+		case "nod-daemon":
+			if i != 1 {
+				return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
+			}
+			return runNodDaemon(args[i+1:])
+		case "stop":
+			if headless != "" && execTask == "" {
+				stopFlags = true
 				continue
 			}
+			return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
+		default:
 			return fmt.Errorf("unknown command %q (try mrcode --help)", arg)
 		}
 	}
@@ -283,7 +371,7 @@ func run(args []string) error {
 	trustedNow, decided = m.trustProject()
 	m.projectTrusted = trustedNow
 	level, set := m.savedLevel()
-	m.permissionMode = level
+	m.permissionMode = launchLevel(level, trusted, execTask != "")
 	if doctor {
 		fmt.Println(m.doctorReport())
 		return nil
@@ -396,14 +484,10 @@ func run(args []string) error {
 	project.AutoBackground = time.Duration(backgroundMinutes) * time.Minute
 	project.CheckEdits = editErrors
 	project.OnCheckStuck = func(command string, quiet time.Duration, cardSeen bool) {
-		if m.notify != nil {
+		if quiet > 0 && m.notify != nil {
 			m.notify(quietCheck(command, quiet, cardSeen))
 		}
-		for _, l := range m.lanesActive() {
-			if l.label == ownCheckLane {
-				m.lanes.say(agent.NotePrefix + fmt.Sprintf("The check of task %s (%s) has done nothing for %d minutes and has not ended. stop_lane with \"%s\" ends it; then find what it waits for.", l.task, command, int(quiet.Minutes()), l.id))
-			}
-		}
+		m.checkStuck(quiet)
 	}
 	project.OnServerStart = func(program string) {
 		m.step("Started " + program + ", the language server for this project.")
@@ -418,9 +502,6 @@ func run(args []string) error {
 	project.KeepPicture = m.keepPicture
 	project.ShowOwner = openBrowser
 	project.Launch = m.launch
-	if trusted {
-		m.permissionMode = "trusted"
-	}
 	project.SandboxImage = sandboxImage
 	project.Trusted = func() bool { return m.permissionMode == "trusted" }
 	project.KeepSandbox = m.keepsSandbox
@@ -723,6 +804,7 @@ func run(args []string) error {
 		} else if added != "" {
 			execTask += "\n\n[The project's message hook added]\n" + added
 		}
+		execTask = m.ownerText(execTask)
 		if work.Images = m.imagesIn(execTask); len(work.Images) > 0 && !m.modelReadsImages() {
 			return fmt.Errorf("%s cannot read images; set MR_CODE_MODEL to a model that can", m.modelName)
 		}
@@ -1076,6 +1158,18 @@ func carriedLevel(launch bool, level string) string {
 		return level
 	}
 	return ""
+}
+
+// launchLevel is the permission level a launch runs at: trusted only when
+// asked for, and an unattended run never rises above auto by a saved level.
+func launchLevel(saved string, asked, unattended bool) string {
+	if asked {
+		return "trusted"
+	}
+	if unattended && saved == "trusted" {
+		return "auto"
+	}
+	return saved
 }
 
 // quietCheck tells the owner about a check that shows no work.

@@ -108,15 +108,9 @@ func (m *model) runTurn(text string, action ...string) tea.Cmd {
 	m.resetReading()
 	return func() tea.Msg {
 		defer cancel()
-		// Expand @file#lines references so the model can see the referenced
-		// content. Only files inside the project are readable.
-		text = m.expandFileRefs(text)
-		if m.project != nil {
-			// A key in an @file the owner added reaches the model by name.
-			text = m.project.Hide(text)
-			if !m.launch {
-				m.project.ReadAhead()
-			}
+		text = m.ownerText(text)
+		if m.project != nil && !m.launch {
+			m.project.ReadAhead()
 		}
 		work := *m.agent
 		work.Images = m.imagesIn(text)
@@ -536,6 +530,17 @@ func (m *model) notesFor(kind string, notes ...string) string {
 func (m *model) resetReading() {
 	m.reading, m.readingBuffer = "", ""
 	m.readingCaptured = false
+}
+
+// ownerText prepares the owner's words the same way on screen and in a
+// headless task: @file#lines references are read in, and keys reach the model
+// by name. Only files inside the project are readable.
+func (m *model) ownerText(text string) string {
+	text = m.expandFileRefs(text)
+	if m.project != nil {
+		text = m.project.Hide(text)
+	}
+	return text
 }
 
 // expandFileRefs replaces @path and @path#start-end references in the owner's

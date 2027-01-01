@@ -2,7 +2,7 @@ const { execFileSync, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
-const { createHash } = require("crypto");
+const { createHash, X509Certificate, verify } = require("crypto");
 
 const repo = "CULTUREYES-stack/mr-code";
 const arch = process.arch === "x64" ? "amd64" : process.arch;
@@ -35,13 +35,32 @@ async function main() {
   // and the program's version are the same.
   const tag = "v" + require("../package.json").version;
   const from = `https://github.com/${repo}/releases/download/${tag}/`;
+  const raw = `https://raw.githubusercontent.com/${repo}/main/`;
   const name = `mrcode_${platform}_${arch}${ext}`;
   const binDir = __dirname;
   const tmp = path.join(binDir, "mrcode" + ext);
+  const checksums = await get(from + "checksums.txt");
+  let signature = null;
+  try { signature = await get(from + "checksums.txt.sig"); } catch (e) { signature = null; }
+  if (signature) {
+    const cert = new X509Certificate(await get(raw + "scripts/release-cert.pem"));
+    if (!verify("sha256", checksums, cert.publicKey, signature)) {
+      throw new Error("Release checksums signature verification failed");
+    }
+  } else {
+    const pins = (await get(raw + "scripts/checksums.pin")).toString().split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .map((line) => line.split(/\s+/));
+    const pinned = pins.find(([version]) => version === tag)?.[1];
+    if (!pinned || createHash("sha256").update(checksums).digest("hex") !== pinned.toLowerCase()) {
+      throw new Error("Release checksums pin verification failed");
+    }
+  }
+  const lines = checksums.toString().split(/\r?\n/);
+  const expected = lines.map((line) => line.trim().split(/\s+/)).find(([, listed]) => listed?.replace(/^\*/, "") === name)?.[0];
   console.log("Downloading " + name + "...");
   const buf = await get(from + name);
-  const lines = (await get(from + "checksums.txt")).toString().split(/\r?\n/);
-  const expected = lines.map((line) => line.trim().split(/\s+/)).find(([, listed]) => listed?.replace(/^\*/, "") === name)?.[0];
   if (createHash("sha256").update(buf).digest("hex") !== expected) {
     throw new Error("Release checksum verification failed");
   }

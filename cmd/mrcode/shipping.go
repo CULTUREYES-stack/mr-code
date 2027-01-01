@@ -178,7 +178,7 @@ func (m *model) privateShipped(ctx context.Context, plan spec.Spec) ([]string, e
 	if len(leaks) > 0 {
 		return m.sayWhatStaysOut(ctx, b, leaks, spare)
 	}
-	why, note, err := m.received(ctx, b, dir, done)
+	why, note, err := m.received(ctx, b, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -276,14 +276,15 @@ func (m *model) without(ctx context.Context, b spec.Blueprint, files []string) (
 			return "it made no " + name, nil
 		}
 	}
-	why, _, err := m.received(ctx, b, dir, done)
+	why, _, err := m.received(ctx, b, dir)
 	return why, err
 }
 
-// received uses what ships the way who gets it would: in a new folder with
-// nothing else, once the copy it was built in is gone, and with the rights any
-// other account has. why is what stops them; note is what could not be tried.
-func (m *model) received(ctx context.Context, b spec.Blueprint, from string, gone func()) (why, note string, err error) {
+// received uses what ships the way who gets it would: in the same copy it was
+// built in, cut down to what ships and its installed packages, and with the
+// rights any other account has. why is what stops them; note is what could not
+// be tried.
+func (m *model) received(ctx context.Context, b spec.Blueprint, from string) (why, note string, err error) {
 	if b.UsedBy == "" {
 		return "", "What ships was built, and not used the way who gets it would: the plan's Ships line has no 'used by' command.", nil
 	}
@@ -292,7 +293,6 @@ func (m *model) received(ctx context.Context, b spec.Blueprint, from string, gon
 		return "", "", err
 	}
 	defer done()
-	gone()
 	worked, out, err := m.release(ctx, dir, b.UsedBy)
 	switch {
 	case err != nil:

@@ -843,7 +843,11 @@ func (m *model) proposeBeginTools(chat bool, saved func(kind string)) []agent.To
 				Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string","description":"A new ` + kind + `, the first time it is sent: whole, in the shape from the instructions. After that, refused or not: changes"},` + asReadField + `,` + changesField + `,` + answerField + more[kind] + `},"required":[],"additionalProperties":false}`),
 			},
 			Run: func(ctx context.Context, raw json.RawMessage) (out agent.ToolResult, _ error) {
+				var missed error
 				refuse := func(why string) (agent.ToolResult, error) {
+					if missed != nil {
+						why += "\n" + missed.Error()
+					}
 					return agent.ToolResult{Content: "The " + kind + " was not saved: " + why, IsError: true}, nil
 				}
 				var args struct {
@@ -853,8 +857,11 @@ func (m *model) proposeBeginTools(chat bool, saved func(kind string)) []agent.To
 				}
 				err := json.Unmarshal(raw, &args)
 				if err == nil {
-					if args.Text, err = m.pieceSent(kind, args.Text, args.AsRead, args.Changes); err != nil {
-						return refuse(err.Error())
+					args.Text, missed = m.pieceSent(kind, args.Text, args.AsRead, args.Changes)
+					if args.Text == "" && missed != nil {
+						why := missed.Error()
+						missed = nil
+						return refuse(why)
 					}
 					defer func() { out.Content += m.stillSaid(kind, args.Text, args.Changes) }()
 				}
@@ -914,8 +921,13 @@ func (m *model) proposeBeginTools(chat bool, saved func(kind string)) []agent.To
 					m.forgetAdvised(kind)
 					m.markAdvised(kind + "-changed")
 				}
+				_, open, _, _ := m.openPlan()
+				m.keepSent(kind, sentPiece{m.sessionPath, open.ID, text})
 				if result, waits := m.advisorsFirst(ctx, kind, text, args.Answer, "- Clear: you close it. propose_"+kind+" without \"answer\", "+again+ask+apart); waits {
 					result.Content += m.notesFor(kind, note)
+					if missed != nil {
+						result.Content += "\n" + missed.Error() + "\nCorrect only those once it is saved: propose_" + kind + " with changes."
+					}
 					return result, nil
 				}
 				if kind == "study" && m.advised(kind) && strings.TrimSpace(studyParts(text, append([]string{advisorsSaid}, part.sections...))[advisorsSaid]) == "" {
@@ -930,6 +942,9 @@ func (m *model) proposeBeginTools(chat bool, saved func(kind string)) []agent.To
 				m.forgetAdvised(kind + "-changed")
 				saved(kind)
 				notes := m.notesFor(kind, note)
+				if missed != nil {
+					return agent.ToolResult{Content: part.title + " saved with the changes that fit; its card opens under your reply with them.\n" + missed.Error() + "\nCorrect only those: propose_" + kind + " with changes.", IsError: true}, nil
+				}
 				return agent.ToolResult{Content: part.title + " saved. Its card opens under your reply, where the owner approves it or keeps talking. End your reply now with two or three plain sentences: what matters most in it." + apart + notes, AwaitOwner: notes == ""}, nil
 			},
 		})

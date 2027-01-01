@@ -383,12 +383,13 @@ func signInEnded(login mcpLogin, err error) bool {
 func (m *model) mcpSignIn(name, address, account string, browser bool) (auth.OAuthHandler, error) {
 	dir := mcpAccountDir(address, account)
 	var mine atomic.Value // the ID of the kept sign-in this connection uses
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	// One listener from the start: the redirect names its port, and it stays
+	// bound until the callback comes back.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	port := probe.Addr().(*net.TCPAddr).Port
-	probe.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
 	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
 	config := &auth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{Metadata: &oauthex.ClientRegistrationMetadata{
@@ -428,7 +429,7 @@ func (m *model) mcpSignIn(name, address, account string, browser bool) (auth.OAu
 				q.Set("prompt", "select_account") // ask which account, where the service can
 				page.RawQuery = q.Encode()
 			}
-			return m.browserSignIn(ctx, name, port, page)
+			return m.browserSignIn(ctx, name, listener, page)
 		},
 	}
 	if login, ok := keptLogin(dir); ok {
@@ -438,16 +439,16 @@ func (m *model) mcpSignIn(name, address, account string, browser bool) (auth.OAu
 			mine.Store(login.ID)
 		}
 	}
-	return auth.NewAuthorizationCodeHandler(config)
+	handler, err := auth.NewAuthorizationCodeHandler(config)
+	if err != nil || !browser {
+		listener.Close()
+	}
+	return handler, err
 }
 
 // browserSignIn opens the sign-in page and waits for the server's answer on
-// this computer only.
-func (m *model) browserSignIn(ctx context.Context, name string, port int, page *url.URL) (*auth.AuthorizationResult, error) {
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		return nil, err
-	}
+// this computer only, on the listener already bound for its redirect.
+func (m *model) browserSignIn(ctx context.Context, name string, listener net.Listener, page *url.URL) (*auth.AuthorizationResult, error) {
 	state := page.Query().Get("state")
 	answer := make(chan *auth.AuthorizationResult, 1)
 	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -367,7 +367,7 @@ func (m *model) plant(ctx context.Context, b spec.Blueprint, used string, mistak
 			return nil, false, err
 		}
 		if ran && without != "" {
-			why, _, err := m.received(ctx, b, dir, done)
+			why, _, err := m.received(ctx, b, dir)
 			return nil, why != "" || b.UsedBy == "", err
 		}
 		leaks, _, err = m.project.Leaks(ctx, dir, b.Ships, nil, []string{mark}, nil)

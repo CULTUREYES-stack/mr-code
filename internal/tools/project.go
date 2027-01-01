@@ -71,7 +71,8 @@ type Project struct {
 	// nothing runs without the owner knowing.
 	OnServerStart func(program string)
 	// OnCheckStuck is told once when a check Mr. Code runs to its end has
-	// printed nothing and used no processor for stuck_check_minutes.
+	// printed nothing and used no processor for stuck_check_minutes, and
+	// with quiet zero when it works again.
 	OnCheckStuck func(command string, quiet time.Duration, cardSeen bool)
 	// OnShellQuiet is told once of a background command that stopped working
 	// and did not end.
@@ -1334,7 +1335,7 @@ fi`
 	if !free {
 		root, open := p.sandboxFolders(ctx, folders)
 		hidden := ""
-		if trial != "" {
+		if _, copy := ctx.Value(copyKey{}).(string); copy || trial != "" {
 			hidden = p.Root
 		}
 		mode, container = sandboxHidden(cmd, root, hidden, p.SandboxImage, network, open...)

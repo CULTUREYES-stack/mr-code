@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -420,5 +421,71 @@ func TestWhatSendsSomethingOut(t *testing.T) {
 		if got := sends(command); got != want {
 			t.Errorf("%q: %t", command, got)
 		}
+	}
+}
+
+// A copy cannot write the project's installed packages: a release step such as
+// npm ci leaves the project's node_modules exactly as it was.
+func TestTheReleaseStepCannotWriteTheProjectsPackages(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm is not installed")
+	}
+	ownGoCache(t)
+	m, root := workerModel(t, "")
+	for rel, text := range map[string]string{
+		".gitignore":             "dist/\nnode_modules/\n",
+		"package.json":           "{\"name\":\"app\",\"version\":\"1.0.0\",\"dependencies\":{}}\n",
+		"package-lock.json":      "{\"name\":\"app\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{\"\":{\"name\":\"app\",\"version\":\"1.0.0\"}}}\n",
+		"node_modules/pkg/a.txt": "keep\n",
+		"release.go":             "package main\n\nimport \"os\"\n\nfunc main() {\n\tos.MkdirAll(\"dist\", 0o755)\n\tos.WriteFile(\"dist/app.js\", []byte(\"ok\"), 0o644)\n}\n",
+	} {
+		putFile(t, root, rel, text)
+	}
+	snapshot := func() string {
+		var entries []string
+		_ = filepath.WalkDir(filepath.Join(root, "node_modules"), func(full string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, _ := filepath.Rel(root, full)
+			data, _ := os.ReadFile(full)
+			entries = append(entries, filepath.ToSlash(rel)+"="+string(data))
+			return nil
+		})
+		slices.Sort(entries)
+		return strings.Join(entries, "\n")
+	}
+	before := snapshot()
+	if !strings.Contains(before, "node_modules/pkg/a.txt=keep") {
+		t.Fatalf("the project's packages were not there before: %q", before)
+	}
+	plan := strings.Replace(shippingPlan("nothing"),
+		"made by `go run release.go`", "made by `npm ci --offline --audit=false --fund=false && go run release.go`", 1)
+	if err := m.approveSpec([]byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.privateShipped(context.Background(), m.readSpec())
+	if after := snapshot(); after != before {
+		t.Fatalf("the release step changed the project's packages:\nwas: %q\nnow: %q", before, after)
+	}
+}
+
+// A product is used in the same copy it was built in, with the packages the
+// build installed there: a product that needs them starts.
+func TestAProductThatNeedsItsInstalledPackagesStarts(t *testing.T) {
+	ownGoCache(t)
+	m, root := workerModel(t, "")
+	putFile(t, root, "install.sh", "mkdir -p node_modules/dep\nprintf 'dep' > node_modules/dep/index.js\n")
+	putFile(t, root, "release.go", "package main\n\nimport \"os\"\n\nfunc main() {\n\tos.MkdirAll(\"dist\", 0o755)\n\tos.WriteFile(\"dist/app.js\", []byte(\"ok\"), 0o644)\n}\n")
+	plan := strings.Replace(shippingPlan("nothing"),
+		"made by `go run release.go`", "made by `sh install.sh && go run release.go`", 1)
+	plan = strings.Replace(plan,
+		"used by `git hash-object dist/app.js`", "used by `git hash-object dist/app.js node_modules/dep/index.js`", 1)
+	if err := m.approveSpec([]byte(plan)); err != nil {
+		t.Fatal(err)
+	}
+	found, err := m.privateShipped(context.Background(), m.readSpec())
+	if err != nil || len(found) != 0 {
+		t.Fatalf("the product did not start where it was built: found %q %v", found, err)
 	}
 }

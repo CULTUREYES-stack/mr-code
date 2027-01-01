@@ -2,11 +2,23 @@
 
 Every version of Mr. Code, newest first. Earlier versions are on the [releases page](https://github.com/CULTUREYES-stack/mr-code/releases).
 
-## 1.8.1
+## Unreleased
 
 **Fixed**
+- `mrcode --help` now prints every command and flag from the same table the parser reads, so `--chat`, `--self-check`, `--scheduled`, `--sandbox-image` and the rest can no longer be missing from it; `--sandbox-image IMAGE` works with a space as well as `=IMAGE`. The internal `nod-daemon` mode stays hidden.
+- Each installer (macOS/Linux script, Windows script, npm and `/update`) now checks the release's `checksums.txt` against a trust anchor from the repository before unpacking anything: an RSA-SHA256 signature verified with `scripts/release-cert.pem`, or when a release has no signature, the `checksums.txt` hash pinned in `scripts/checksums.pin`. A tampered archive or checksums file is rejected before extraction.
+- Unattended runs (`mrcode run` and schedules) no longer inherit a project saved as `trusted`: they run at most at `auto`, commands inside the sandbox, and stop at a step that would ask. `--trusted` raises one headless run, `/schedule add trusted …` raises one schedule, and a window keeps the saved level. Docs and schedule messages say so.
 - On a Mac, messages of the system no longer print over the screen while commands run.
 - While several searches or other steps run at once, the header no longer says that the model does not respond.
+- A correction to a plan, a study or a design with one line that does not fit no longer comes back whole: what fits goes in the card, and only the lines that do not fit come back with their reason. Later corrections are made in the plan you see, never in one that was refused.
+- Mr. Code's own check that stands still is told as standing still in every message while it does, with how to end it and that the task is checked again after that. Before, only the first message said so and the next one said the check was running, so the work waited on.
+- MCP sign-in holds its callback port from choosing the redirect until the answer arrives, on one listener; another program taking the port can no longer make the sign-in fail.
+- `web_fetch` and Mr. Code's browser no longer reach this computer, a private network or a cloud machine's key address at any port: the same address policy refuses the connection at the dialer, after a redirect or a new DNS answer too.
+- `mrcode run` now prepares the task the same way as a message in the window: `@file#lines` references are read in, and a key pasted into the task is shown to the model only by name. A task that begins with `-` is given after `--` (`mrcode run -- "-foo"`).
+- A command or check in a copy can no longer change the project: linked build folders such as `node_modules` stay the project's, so an install step like `npm ci` cannot empty them. The final proof now uses what it built in the same copy, cut down to what ships and the packages built there, so a product that needs those packages starts.
+
+**To know**
+- Env files are kept from the file tools, while a command inside the sandbox can read the project's own `.env` files, as apps and their tests load it; a command cannot change them, and a key a command prints is shown by name.
 
 ## 1.8.0
 

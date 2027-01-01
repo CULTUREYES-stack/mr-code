@@ -73,6 +73,27 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ needs.version.outputs.new }}
           MR_WATCH_NOTE_SECRET: ${{ secrets.MR_WATCH_NOTE_SECRET }}
+      # The checksums are signed when a release key is set; without one, the
+      # hash of checksums.txt is pinned in the repository this release comes from.
+      - name: Sign or pin checksums
+        run: |
+          if [ -n "$MRCODE_RELEASE_KEY" ]; then
+            printf '%s\n' "$MRCODE_RELEASE_KEY" > "$RUNNER_TEMP/release-key.pem"
+            openssl dgst -sha256 -sign "$RUNNER_TEMP/release-key.pem" -out dist/checksums.txt.sig dist/checksums.txt
+            rm -f "$RUNNER_TEMP/release-key.pem"
+            gh release upload "$VERSION" dist/checksums.txt.sig --clobber
+          else
+            sum=$(sha256sum dist/checksums.txt | awk '{print $1}')
+            git fetch origin main
+            git show origin/main:scripts/checksums.pin 2>/dev/null | grep -vF -- "${VERSION} " | grep -v '^#' > "$RUNNER_TEMP/pin" || true
+            { echo "# Mr. Code release checksums pins: tag sha256"; cat "$RUNNER_TEMP/pin"; echo "$VERSION $sum"; } > scripts/checksums.pin
+            git add scripts/checksums.pin
+            git -c user.name="Mohamed Al Hajeri" -c user.email="250108847+culturesouq@users.noreply.github.com" commit -m "Pin checksums for $VERSION"
+            git push origin HEAD:main
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MRCODE_RELEASE_KEY: ${{ secrets.MRCODE_RELEASE_KEY }}
       # One formula and one npm package, filled from this release's checksums.
       - name: Package for Homebrew and npm
         run: |

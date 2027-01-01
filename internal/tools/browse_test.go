@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,9 +17,18 @@ import (
 	"time"
 )
 
+// localPages lets a test browse this computer's test servers, which web
+// callers never reach.
+func localPages(t *testing.T) {
+	old := blockedAddress
+	blockedAddress = func(netip.Addr) bool { return false }
+	t.Cleanup(func() { blockedAddress = old })
+}
+
 // Mr. Code's own browser opens a site, uses it, follows the tab a click opens,
 // keeps its sign-in, and asks for each site before it reads or uses it.
 func TestHisOwnBrowserIsUsedAndStaysOpen(t *testing.T) {
+	localPages(t)
 	if findBrowser() == "" {
 		t.Skip("no browser on this computer")
 	}
@@ -254,6 +264,7 @@ func TestEveryProjectSharesHisBrowserProfile(t *testing.T) {
 
 // Two Mr. Code windows each have a browser: the second takes its own profile.
 func TestTwoWindowsEachHaveABrowser(t *testing.T) {
+	localPages(t)
 	if findBrowser() == "" {
 		t.Skip("no browser here")
 	}

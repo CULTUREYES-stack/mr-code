@@ -10,6 +10,9 @@ import (
 // A page that sends the reader to another port leads to another program,
 // which needs a yes of its own.
 func TestAnotherPortIsAnotherSite(t *testing.T) {
+	old := webTransport
+	webTransport = http.DefaultTransport
+	defer func() { webTransport = old }()
 	inner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("inner page")) }))
 	defer inner.Close()
 	outer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, inner.URL, http.StatusFound) }))

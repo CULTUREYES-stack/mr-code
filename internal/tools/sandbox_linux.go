@@ -153,8 +153,12 @@ func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSett
 			args = append(args, "--ro-bind", place, place)
 		}
 	}
-	// A trial's box is the copy: the real project's private files are hidden too.
+	// A copy's box keeps the real project read-only, even under a temp folder,
+	// and its private files hidden.
 	if hiddenRoot != "" && hiddenRoot != projectRoot {
+		if _, err := os.Stat(hiddenRoot); err == nil {
+			args = append(args, "--ro-bind", hiddenRoot, hiddenRoot)
+		}
 		for _, rel := range IgnoredPaths(hiddenRoot) {
 			path := filepath.Join(hiddenRoot, filepath.FromSlash(rel))
 			info, err := os.Lstat(path)

@@ -231,41 +231,36 @@ var (
 	pathBefore = regexp.MustCompile(`[\w./\\-]$`)
 )
 
-// Received puts only what ships from a copy in a new folder, where the account
-// that made it has no more rights than any other: what others cannot read there
-// cannot be read. locked are those files. rights is false where this system
-// cannot show that.
-func (p *Project) Received(from string, ships []string) (dir string, done func(), locked []string, rights bool, err error) {
-	if dir, err = os.MkdirTemp("", copyPrefix); err != nil {
-		return "", nil, nil, false, err
-	}
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
-		return "", nil, nil, false, err
-	}
-	done = func() { Unlock(dir); _ = os.RemoveAll(dir) }
-	rights = p.othersRights()
+// Received keeps in a copy only what ships and the installed packages a build
+// made or linked there, where the account that made it has no more rights than
+// any other: what others cannot read there cannot be read. locked are those
+// files. rights is false where this system cannot show that.
+func (p *Project) Received(dir string, ships []string) (string, func(), []string, bool, error) {
+	done := func() { Unlock(dir); _ = os.RemoveAll(dir) }
+	rights := p.othersRights()
+	var locked []string
 	folders := map[string]os.FileMode{}
-	err = filepath.WalkDir(from, func(full string, d os.DirEntry, err error) error {
-		if err != nil || full == from {
+	kept := map[string]bool{}
+	err := filepath.WalkDir(dir, func(full string, d os.DirEntry, err error) error {
+		if err != nil || full == dir {
 			return err
 		}
-		rel, _ := filepath.Rel(from, full)
-		slash, to := filepath.ToSlash(rel), filepath.Join(dir, rel)
-		if d.IsDir() || !NamedBy(ships, slash) {
+		rel, _ := filepath.Rel(dir, full)
+		slash := filepath.ToSlash(rel)
+		if slices.Contains(linkedDirs, d.Name()) {
+			kept[slash] = true
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		for up := filepath.Dir(rel); up != "."; up = filepath.Dir(up) {
-			if info, err := os.Stat(filepath.Join(from, up)); err == nil {
-				folders[up] = info.Mode().Perm()
-			}
-		}
-		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-			return err
+		if d.IsDir() || !NamedBy(ships, slash) {
+			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			// A link to a place on this computer leads nowhere for who gets it.
 			if target, err := os.Readlink(full); err == nil && !filepath.IsAbs(target) {
-				return os.Symlink(target, to)
+				kept[slash] = true
 			}
 			return nil
 		}
@@ -273,14 +268,59 @@ func (p *Project) Received(from string, ships []string) (dir string, done func()
 		if err != nil || !info.Mode().IsRegular() {
 			return err
 		}
-		if err := copyFile(full, to, 0o600); err != nil || !rights {
-			return err
+		kept[slash] = true
+		for up := filepath.Dir(rel); up != "."; up = filepath.Dir(up) {
+			if info, err := os.Stat(filepath.Join(dir, up)); err == nil {
+				folders[up] = info.Mode().Perm()
+			}
+		}
+		if !rights {
+			return nil
 		}
 		if info.Mode().Perm()&0o004 == 0 {
 			locked = append(locked, slash)
 		}
-		return os.Chmod(to, info.Mode().Perm()&0o007<<6)
+		return os.Chmod(full, info.Mode().Perm()&0o007<<6)
 	})
+	if err == nil {
+		err = filepath.WalkDir(dir, func(full string, d os.DirEntry, err error) error {
+			if err != nil || full == dir {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, full)
+			slash := filepath.ToSlash(rel)
+			if kept[slash] {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.IsDir() {
+				if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	var empty []string
+	if err == nil {
+		err = filepath.WalkDir(dir, func(full string, d os.DirEntry, err error) error {
+			if err != nil || full == dir || !d.IsDir() {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, full)
+			slash := filepath.ToSlash(rel)
+			if kept[slash] {
+				return filepath.SkipDir
+			}
+			empty = append(empty, full)
+			return nil
+		})
+	}
+	for i := len(empty) - 1; err == nil && i >= 0; i-- {
+		_ = os.Remove(empty[i])
+	}
 	if err != nil {
 		done()
 		return "", nil, nil, false, err
@@ -352,13 +392,8 @@ func (p *Project) sandboxFolders(ctx context.Context, folders []string) (string,
 	if dir == "" {
 		return p.Root, folders
 	}
-	if _, trial := ctx.Value(trialKey{}).(string); trial || p.SandboxImage != "" {
-		// A trial is boxed around the copy alone: the project stays out of reach.
-		return dir, folders
-	}
-	// A check Mr. Code runs in a copy keeps the project's own folders (linked
-	// packages in it) writable.
-	return p.Root, append(slices.Clone(folders), dir)
+	// A check in a copy is boxed around the copy alone: the project stays out of reach.
+	return dir, folders
 }
 
 // linkVolumes show a container the installed packages a copy links to, read

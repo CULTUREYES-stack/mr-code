@@ -23,6 +23,40 @@ import (
 	"github.com/CULTUREYES-stack/mr-code/internal/tools"
 )
 
+// checkNote tells Main what Mr. Code's own check is doing now: running, or
+// standing still for how long and how to end it so the task is checked again.
+func (m *model) checkNote() string {
+	for _, l := range m.lanesActive() {
+		if l.label != ownCheckLane {
+			continue
+		}
+		l.mu.Lock()
+		stuck := l.stuckAt
+		l.mu.Unlock()
+		if stuck.IsZero() {
+			return "\nMr. Code's own check is running. Its result comes to you; until then no file changes."
+		}
+		return fmt.Sprintf("\nMr. Code's own check has done nothing for %d minutes and has not ended. stop_lane with \"%s\" ends it; the task is checked again after that.", max(1, int(time.Since(stuck).Minutes())), l.id)
+	}
+	return ""
+}
+
+// checkStuck records on the check's lane that it has stood still for quiet,
+// or works again when quiet is zero.
+func (m *model) checkStuck(quiet time.Duration) {
+	var at time.Time
+	if quiet > 0 {
+		at = time.Now().Add(-quiet)
+	}
+	for _, l := range m.lanesActive() {
+		if l.label == ownCheckLane {
+			l.mu.Lock()
+			l.stuckAt = at
+			l.mu.Unlock()
+		}
+	}
+}
+
 // prepareProjectFlow gives every work route the same lock and the same proof
 // gate: work turns, the owner's own commands and headless runs.
 func (m *model) prepareProjectFlow(work *agent.Agent, j *job, history []provider.Message) ([]provider.Message, io.Closer, error) {
@@ -139,9 +173,8 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 		if err != nil {
 			return "", true, err
 		}
-		const beside = "\nMr. Code's own check is running. Its result comes to you; until then no file changes."
 		if board.Pending && m.checkLaneActive() {
-			return "Recorded proof:\n" + board.Summary() + beside, true, nil
+			return "Recorded proof:\n" + board.Summary() + m.checkNote(), true, nil
 		}
 		if board.FinalDue && len(work.Steer) > 0 {
 			return "Recorded proof:\n" + board.Summary(), true, nil // what waits for Main is read first
@@ -152,7 +185,7 @@ func (m *model) drivePlan(work *agent.Agent, plan spec.Spec) {
 			// plan on one set of files.
 			whole, ended := plan, false
 			if final, ended, err = m.ownCheck(ctx, "", work.Steer, func(ctx context.Context) (string, error) { return m.finalProof(ctx, whole) }); !ended {
-				return "Recorded proof:\n" + board.Summary() + beside, true, nil
+				return "Recorded proof:\n" + board.Summary() + m.checkNote(), true, nil
 			}
 			if final != "" {
 				final = "\n" + final

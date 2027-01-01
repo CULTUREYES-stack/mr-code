@@ -497,6 +497,32 @@ func TestAQuietCheckIsToldNeverStopped(t *testing.T) {
 	}
 }
 
+// A check that stood still and works again is told so (quiet zero), so a
+// note about it that says it stands still stops being said.
+func TestACheckWorkingAgainIsToldSo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	defer func(look, unit time.Duration, n int) { checkLook, stuckUnit, Limits.StuckMinutes = look, unit, n }(checkLook, stuckUnit, Limits.StuckMinutes)
+	checkLook, stuckUnit, Limits.StuckMinutes = 50*time.Millisecond, 200*time.Millisecond, 1
+	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.CloseShells()
+	var mu sync.Mutex
+	var told []time.Duration
+	p.OnCheckStuck = func(_ string, quiet time.Duration, _ bool) { mu.Lock(); told = append(told, quiet); mu.Unlock() }
+	if _, err := p.runCommand(PlanCheck(context.Background()), json.RawMessage(`{"command":"sleep 0.6; echo working; sleep 0.6"}`)); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) < 2 || told[0] <= 0 || told[1] != 0 {
+		t.Fatalf("told %v, want stood still then works again", told)
+	}
+}
+
 // With no command in the background, shell_output says so.
 func TestNoShellsSaysSo(t *testing.T) {
 	p, err := NewProject(t.TempDir(), func(context.Context, string, string) (bool, error) { return true, nil })

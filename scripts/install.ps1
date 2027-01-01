@@ -24,12 +24,37 @@ $Checksums = $Release.assets | Where-Object { $_.name -eq 'checksums.txt' } | Se
 if (-not $Checksums) { throw 'Release has no checksums.txt.' }
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $Temp | Out-Null
+$Raw = "https://raw.githubusercontent.com/$Repo/main"
 $Staged = $null
 try {
   $Archive = Join-Path $Temp 'release.zip'
   $ChecksumFile = Join-Path $Temp 'checksums.txt'
-  Invoke-WebRequest $Asset.browser_download_url -OutFile $Archive
   Invoke-WebRequest $Checksums.browser_download_url -OutFile $ChecksumFile
+  $Signature = $Release.assets | Where-Object { $_.name -eq 'checksums.txt.sig' } | Select-Object -First 1
+  if ($Signature) {
+    $SigFile = Join-Path $Temp 'checksums.txt.sig'
+    $CertFile = Join-Path $Temp 'release-cert.pem'
+    Invoke-WebRequest $Signature.browser_download_url -OutFile $SigFile
+    Invoke-WebRequest "$Raw/scripts/release-cert.pem" -OutFile $CertFile
+    $Cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $CertFile
+    $Rsa = $Cert.PublicKey.Key -as [System.Security.Cryptography.RSACryptoServiceProvider]
+    if (-not $Rsa -or -not $Rsa.VerifyData([IO.File]::ReadAllBytes($ChecksumFile), [System.Security.Cryptography.SHA256]::Create(), [IO.File]::ReadAllBytes($SigFile))) {
+      throw 'Release checksums signature verification failed.'
+    }
+  } else {
+    $PinFile = Join-Path $Temp 'checksums.pin'
+    Invoke-WebRequest "$Raw/scripts/checksums.pin" -OutFile $PinFile
+    if ($Version -eq 'latest') {
+      $Pin = (Get-Content $PinFile | Where-Object { $_ -match '^[^\s#]+\s+[a-fA-F0-9]{64}\s*$' } | Select-Object -Last 1)
+    } else {
+      $Pin = (Get-Content $PinFile | Where-Object { $_ -match ("^" + [regex]::Escape($Version) + "\s+[a-fA-F0-9]{64}\s*$") } | Select-Object -Last 1)
+    }
+    if ($Pin) { $Pin = ($Pin -replace '^[^\s#]+\s+', '').Trim() }
+    if (-not $Pin -or (Get-FileHash $ChecksumFile -Algorithm SHA256).Hash -ne $Pin) {
+      throw 'Release checksums pin verification failed.'
+    }
+  }
+  Invoke-WebRequest $Asset.browser_download_url -OutFile $Archive
   $Name = [regex]::Escape($Asset.name)
   $Expected = Get-Content $ChecksumFile | ForEach-Object {
     if ($_ -match "^([a-fA-F0-9]{64})\s+\*?$Name$") { $Matches[1] }

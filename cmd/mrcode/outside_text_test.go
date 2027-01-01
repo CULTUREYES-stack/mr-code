@@ -236,12 +236,11 @@ func TestAnAddressIsNotAFileReference(t *testing.T) {
 // Another program on this computer cannot end a sign-in with an answer of its
 // own: only the page Mr. Code opened knows the state.
 func TestAStrangersAnswerDoesNotEndASignIn(t *testing.T) {
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := probe.Addr().(*net.TCPAddr).Port
-	probe.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
 	back := fmt.Sprintf("http://127.0.0.1:%d/callback?", port)
 	t.Cleanup(func() { openPage = openBrowser })
 	openPage = func(string) {
@@ -254,7 +253,35 @@ func TestAStrangersAnswerDoesNotEndASignIn(t *testing.T) {
 		}()
 	}
 	m := testModel()
-	got, err := m.browserSignIn(t.Context(), "notes", port, &url.URL{Scheme: "https", Host: "sign.example", Path: "/in", RawQuery: "state=ours"})
+	got, err := m.browserSignIn(t.Context(), "notes", listener, &url.URL{Scheme: "https", Host: "sign.example", Path: "/in", RawQuery: "state=ours"})
+	if err != nil || got.Code != "mine" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// A sign-in keeps the one listener its redirect was built from until the
+// answer arrives: its port is never free for another program to take.
+func TestASignInKeepsItsPortFromStartToFinish(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	back := fmt.Sprintf("http://127.0.0.1:%d/callback?code=mine&state=ours", port)
+	t.Cleanup(func() { openPage = openBrowser })
+	openPage = func(string) {
+		go func() {
+			if other, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+				other.Close()
+				t.Errorf("the sign-in's port was free before the callback")
+			}
+			if resp, err := http.Get(back); err == nil {
+				resp.Body.Close()
+			}
+		}()
+	}
+	m := testModel()
+	got, err := m.browserSignIn(t.Context(), "notes", listener, &url.URL{Scheme: "https", Host: "sign.example", Path: "/in", RawQuery: "state=ours"})
 	if err != nil || got.Code != "mine" {
 		t.Fatalf("%+v %v", got, err)
 	}

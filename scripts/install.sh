@@ -22,20 +22,35 @@ else
   VERSION="v${VERSION#v}"
   RELEASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
+RAW="https://raw.githubusercontent.com/${REPO}/main"
 ARCHIVE_NAME="mrcode_${OS}_${ARCH}.tar.gz"
+sum_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
 
 TMP=$(mktemp -d)
 STAGED=
 trap 'rm -rf "$TMP"; if [ -n "$STAGED" ]; then rm -f "$STAGED"; fi' EXIT
 trap 'exit 1' HUP INT TERM
-curl --connect-timeout 15 --max-time 180 -fsSL "$RELEASE_URL/$ARCHIVE_NAME" -o "$TMP/$ARCHIVE_NAME"
 curl --connect-timeout 15 --max-time 30 -fsSL "$RELEASE_URL/checksums.txt" -o "$TMP/checksums.txt"
-EXPECTED=$(awk -v name="$ARCHIVE_NAME" '$2 == name || $2 == "*" name {print $1; exit}' "$TMP/checksums.txt")
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL=$(sha256sum "$TMP/$ARCHIVE_NAME" | awk '{print $1}')
+if curl --connect-timeout 15 --max-time 30 -fsSL "$RELEASE_URL/checksums.txt.sig" -o "$TMP/checksums.txt.sig" 2>/dev/null; then
+  curl --connect-timeout 15 --max-time 30 -fsSL "$RAW/scripts/release-cert.pem" -o "$TMP/release-cert.pem" || { echo "mrcode installer: release signing certificate could not be fetched" >&2; exit 1; }
+  openssl x509 -in "$TMP/release-cert.pem" -pubkey -noout > "$TMP/release-key.pem" 2>/dev/null || { echo "mrcode installer: release signing certificate could not be read" >&2; exit 1; }
+  openssl dgst -sha256 -verify "$TMP/release-key.pem" -signature "$TMP/checksums.txt.sig" "$TMP/checksums.txt" >/dev/null 2>&1 || { echo "mrcode installer: checksums signature verification failed" >&2; exit 1; }
 else
-  ACTUAL=$(shasum -a 256 "$TMP/$ARCHIVE_NAME" | awk '{print $1}')
+  curl --connect-timeout 15 --max-time 30 -fsSL "$RAW/scripts/checksums.pin" -o "$TMP/checksums.pin" || { echo "mrcode installer: release checksums pin could not be fetched" >&2; exit 1; }
+  if [ "$VERSION" = latest ]; then
+    PIN=$(awk '!/^#/ && NF == 2 {h=$2} END {print h}' "$TMP/checksums.pin")
+  else
+    PIN=$(awk -v tag="$VERSION" '$1 == tag {print $2; exit}' "$TMP/checksums.pin")
+  fi
+  ACTUAL=$(sum_of "$TMP/checksums.txt")
+  [ -n "$PIN" ] && [ "$PIN" = "$ACTUAL" ] || { echo "mrcode installer: checksums pin verification failed" >&2; exit 1; }
 fi
+EXPECTED=$(awk -v name="$ARCHIVE_NAME" '$2 == name || $2 == "*" name {print $1; exit}' "$TMP/checksums.txt")
+curl --connect-timeout 15 --max-time 180 -fsSL "$RELEASE_URL/$ARCHIVE_NAME" -o "$TMP/$ARCHIVE_NAME"
+ACTUAL=$(sum_of "$TMP/$ARCHIVE_NAME")
 [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ] || { echo "mrcode installer: checksum verification failed" >&2; exit 1; }
 tar -xzf "$TMP/$ARCHIVE_NAME" -C "$TMP"
 [ -x "$TMP/mrcode" ] || { echo "mrcode installer: release archive did not contain executable mrcode" >&2; exit 1; }

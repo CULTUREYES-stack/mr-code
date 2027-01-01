@@ -285,6 +285,9 @@ func TestOneReadPathAndAbsoluteEdits(t *testing.T) {
 // web_fetch follows a redirect on the same site, reports a move to another
 // site, and returns a page as readable text.
 func TestWebFetchFollowsTheSiteAndReadsText(t *testing.T) {
+	old := webTransport
+	webTransport = http.DefaultTransport
+	defer func() { webTransport = old }()
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("elsewhere")) }))
 	defer other.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -309,9 +312,31 @@ func TestWebFetchFollowsTheSiteAndReadsText(t *testing.T) {
 	if err != nil || !strings.Contains(got.Content, "moved to another site") {
 		t.Fatalf("another site: %q %v", got.Content, err)
 	}
-	for _, page := range []string{"http://169.254.169.254/latest/meta-data", "http://[::ffff:169.254.169.254]/", "http://100.100.100.200/"} {
-		if _, err := fetch.Call(context.Background(), []byte(`{"url":"`+page+`"}`)); err == nil || !strings.Contains(err.Error(), "hands out a cloud machine's keys") {
+}
+
+// A web request never reaches this computer, a private network or the place a
+// cloud machine hands out its keys: the dialer refuses each address it would
+// connect to, so a redirect or a fresh DNS answer cannot slip past.
+func TestAWebPageOnThisComputerOrAPrivateNetworkIsNeverRead(t *testing.T) {
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("local")) }))
+	defer local.Close()
+	p := &Project{Root: t.TempDir(), ApproveCommand: func(context.Context, string, string) (bool, error) { return true, nil }}
+	fetch := p.webFetchTool()
+	for _, page := range []string{local.URL, strings.Replace(local.URL, "127.0.0.1", "localhost", 1), "http://169.254.169.254/latest/meta-data", "http://[::ffff:169.254.169.254]/", "http://100.100.100.200/"} {
+		if _, err := fetch.Call(context.Background(), []byte(`{"url":"`+page+`"}`)); err == nil || !strings.Contains(err.Error(), "never read") {
 			t.Errorf("%s: %v", page, err)
+		}
+	}
+	dial := webTransport.(*http.Transport).DialContext
+	for _, at := range []string{"127.0.0.1:80", "localhost:80", "[::1]:80", "10.0.0.1:80", "192.168.1.1:80", "172.16.0.1:80", "172.31.255.255:80", "169.254.169.254:80", "100.100.100.200:80", "[fd00:ec2::254]:80"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		conn, err := dial(ctx, "tcp", at)
+		cancel()
+		if conn != nil {
+			conn.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "never read") {
+			t.Errorf("dial %s: %v", at, err)
 		}
 	}
 }

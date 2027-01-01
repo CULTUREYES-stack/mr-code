@@ -1452,7 +1452,7 @@ func TestNewWorkLeavesWhatIsBuilt(t *testing.T) {
 	if said := send(map[string]any{"changes": []map[string]string{{"old": text[at:next], "new": other}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
 		t.Fatalf("another task took its number: %s", said)
 	}
-	if said := send(map[string]any{"changes": []map[string]string{{"old": other, "new": ""}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
+	if said := send(map[string]any{"changes": []map[string]string{{"old": text[at:next], "new": ""}}, "why": "new", "unknown": []string{}, "can_undo": true, "undo": "git"}); !strings.Contains(said, "task 1 is built and stays") {
 		t.Fatal(said)
 	}
 }

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/CULTUREYES-stack/mr-code/internal/agent"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -34,6 +36,49 @@ func TestAQuietCheckIsToldInWords(t *testing.T) {
 			t.Errorf("%t: %s", card, got)
 		}
 	}
+}
+
+// A check Mr. Code runs itself that stands still is told to Main as standing
+// still, with how to end it, in every note until it ends; when it works again
+// the note says running, and after it is ended the task is checked again.
+func TestACheckThatStandsStillIsToldSoToMain(t *testing.T) {
+	m := testModel()
+	m.laneInit()
+	start := func() *bgLane {
+		return m.openLane(context.Background(), ownCheckLane, "1", true, func(ctx context.Context) (agent.ToolResult, error) {
+			<-ctx.Done()
+			return agent.ToolResult{}, ctx.Err()
+		})
+	}
+	l := start()
+	if got := m.checkNote(); !strings.Contains(got, "own check is running") || strings.Contains(got, "done nothing") {
+		t.Fatalf("a running check is noted as %q", got)
+	}
+	m.checkStuck(4 * time.Minute)
+	for i := 0; i < 3; i++ {
+		got := m.checkNote()
+		if !strings.Contains(got, "done nothing for 4 minutes") || !strings.Contains(got, `stop_lane with "`+l.id+`"`) || strings.Contains(got, "is running") {
+			t.Fatalf("note %d to Main about a standing check: %q", i+1, got)
+		}
+	}
+	m.checkStuck(0)
+	if got := m.checkNote(); !strings.Contains(got, "is running") {
+		t.Fatalf("a check working again is noted as %q", got)
+	}
+	l.stop()
+	<-l.doneCh
+	m.lanes.drop(l.id)
+	if got := m.checkNote(); got != "" {
+		t.Fatalf("after the check ended the note is %q", got)
+	}
+	// The task is still open, so its check runs again: the new one is noted
+	// as running.
+	l = start()
+	if got := m.checkNote(); !strings.Contains(got, "is running") {
+		t.Fatalf("the check run again is noted as %q", got)
+	}
+	l.stop()
+	<-l.doneCh
 }
 
 // Work that ends with a task open did not fail, and is not called a failure.

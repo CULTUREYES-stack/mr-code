@@ -37,9 +37,9 @@ func sandbox(cmd *exec.Cmd, projectRoot, image string, network bool, writable ..
 	return sandboxWith(cmd, projectRoot, "", image, network, true, writable)
 }
 
-// sandboxHidden is sandbox with a second root whose private files stay out of
-// reach: a trial is boxed around its copy, while the project's own private
-// files are still the project's.
+// sandboxHidden is sandbox with a second root that stays unchangeable and
+// whose private files stay out of reach: a check in a copy is boxed around the
+// copy, while the project's own state and private files are still the project's.
 func sandboxHidden(cmd *exec.Cmd, projectRoot, hiddenRoot, image string, network bool, writable ...string) (SandboxMode, string) {
 	return sandboxWith(cmd, projectRoot, hiddenRoot, image, network, true, writable)
 }

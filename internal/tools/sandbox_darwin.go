@@ -97,10 +97,9 @@ func wrapNative(cmd *exec.Cmd, projectRoot, hiddenRoot string, network, keepSett
 			profile += `(allow file-write* (regex #"^` + git + `(/modules/.+)?/hooks/[^/]+\.sample$"))` + "\n"
 		}
 	}
-	// A trial's box is the copy: the real project's private files stay out of reach too.
+	// A copy's box keeps the real project unchangeable, even under a temp folder
+	// every sandboxed command may write, and its private files out of reach too.
 	if hiddenRoot != "" && hiddenRoot != projectRoot {
-		// The real project is never written by a trial, even under a temp folder
-		// every sandboxed command may write.
 		for _, root := range []string{hiddenRoot, resolvedPath(hiddenRoot)} {
 			profile += `(deny file-write* (subpath ` + sbplString(root) + `))` + "\n"
 		}

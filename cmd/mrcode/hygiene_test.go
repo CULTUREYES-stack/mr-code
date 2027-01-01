@@ -198,7 +198,9 @@ func TestInstallerFinalLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			write(filepath.Join(served, "checksums.txt"), fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), system), 0o644)
+			checksums := []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), system))
+			write(filepath.Join(served, "checksums.txt"), string(checksums), 0o644)
+			write(filepath.Join(served, "checksums.pin"), fmt.Sprintf("# pins\nv9.9.9 %x\n", sha256.Sum256(checksums)), 0o644)
 			write(filepath.Join(bin, "curl"), "#!/bin/sh\nfor a; do case \"$a\" in https://*) from=${a##*/};; esac; to=$a; done\nexec cp '"+served+"'/\"$from\" \"$to\"\n", 0o755)
 			if c.stuck {
 				mv, err := exec.LookPath("mv")
@@ -254,6 +256,217 @@ func TestInstallerFinalLaunch(t *testing.T) {
 				t.Errorf("the program's permissions: %v %v", info, err)
 			}
 		})
+	}
+}
+
+// A release whose checksums or archive do not match the trust anchor is
+// refused before anything is unpacked.
+func TestInstallerRefusesTamperedReleases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this installer is for macOS and Linux")
+	}
+	installer, err := filepath.Abs("../../scripts/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := "#!/bin/sh\nif [ \"$1\" = nod-daemon ] && [ \"$2\" = --version ]; then echo 'mrcode nod 0.1.0'; exit 0; fi\necho 'mrcode 9.9.9'\n"
+	fixture := t.TempDir()
+	key, cert := filepath.Join(fixture, "key.pem"), filepath.Join(fixture, "release-cert.pem")
+	haveKey := exec.Command("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=mrcode test", "-days", "1").Run() == nil
+	system := fmt.Sprintf("mrcode_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	for _, c := range []struct {
+		name, want              string
+		signed, badSums, badZip bool
+	}{
+		{"tampered checksums with a pin", "checksums pin verification failed", false, true, false},
+		{"tampered archive with a pin", "checksum verification failed", false, false, true},
+		{"tampered checksums with a signature", "checksums signature verification failed", true, true, false},
+		{"a signed release", "Installed Mr. Code", true, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.signed && !haveKey {
+				t.Skip("openssl is needed to make a test signing key")
+			}
+			served, bin, inst := t.TempDir(), t.TempDir(), t.TempDir()
+			write := func(path, text string, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(text), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(served, "mrcode"), program, 0o755)
+			if out, err := exec.Command("tar", "-czf", filepath.Join(served, system), "-C", served, "mrcode").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			archive, err := os.ReadFile(filepath.Join(served, system))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sums := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), system)
+			write(filepath.Join(served, "checksums.txt"), sums, 0o644)
+			if c.signed {
+				certBytes, err := os.ReadFile(cert)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(served, "release-cert.pem"), string(certBytes), 0o644)
+				if out, err := exec.Command("openssl", "dgst", "-sha256", "-sign", key, "-out", filepath.Join(served, "checksums.txt.sig"), filepath.Join(served, "checksums.txt")).CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			} else {
+				write(filepath.Join(served, "checksums.pin"), fmt.Sprintf("# pins\nv9.9.9 %x\n", sha256.Sum256([]byte(sums))), 0o644)
+			}
+			if c.badSums {
+				write(filepath.Join(served, "checksums.txt"), fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("another release")), system), 0o644)
+			}
+			if c.badZip {
+				write(filepath.Join(served, system), string(archive)+"tampered", 0o644)
+			}
+			write(filepath.Join(bin, "curl"), "#!/bin/sh\nfor a; do case \"$a\" in https://*) from=${a##*/};; esac; to=$a; done\nexec cp '"+served+"'/\"$from\" \"$to\"\n", 0o755)
+			cmd := exec.Command("sh", installer)
+			cmd.Env = append(cmd.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "MRCODE_INSTALL_DIR="+inst, "MRCODE_VERSION=", "MRCODE_REPOSITORY=", "MRCODE_UPDATE=")
+			out, err := cmd.CombinedOutput()
+			good := strings.HasPrefix(c.want, "Installed")
+			if (err == nil) != good || !strings.Contains(string(out), c.want) {
+				t.Errorf("%v, said:\n%s", err, out)
+			}
+			_, statErr := os.Stat(filepath.Join(inst, "mrcode"))
+			if (statErr == nil) != good {
+				t.Errorf("installed=%v after %q", statErr == nil, c.want)
+			}
+		})
+	}
+}
+
+// The npm installer checks the release against the same trust anchor before
+// unpacking.
+func TestNpmInstallerRefusesTamperedReleases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the npm installer test uses the Unix archive")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	source, err := filepath.Abs("../../npm/bin/install.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := "#!/bin/sh\nif [ \"$1\" = nod-daemon ] && [ \"$2\" = --version ]; then echo 'mrcode nod 0.1.0'; exit 0; fi\necho 'mrcode 9.9.9'\n"
+	fixture := t.TempDir()
+	key, cert := filepath.Join(fixture, "key.pem"), filepath.Join(fixture, "release-cert.pem")
+	haveKey := exec.Command("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=mrcode test", "-days", "1").Run() == nil
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	name := fmt.Sprintf("mrcode_%s_%s.tar.gz", runtime.GOOS, arch)
+	for _, c := range []struct {
+		name, want              string
+		signed, badSums, badZip bool
+	}{
+		{"tampered checksums with a pin", "Release checksums pin verification failed", false, true, false},
+		{"tampered archive with a pin", "Release checksum verification failed", false, false, true},
+		{"tampered checksums with a signature", "Release checksums signature verification failed", true, true, false},
+		{"a signed release", "Installed mrcode", true, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.signed && !haveKey {
+				t.Skip("openssl is needed to make a test signing key")
+			}
+			served, pkg, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			write := func(path, text string, mode os.FileMode) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(text), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(pkg, "package.json"), `{"version":"9.9.9"}`, 0o644)
+			write(filepath.Join(pkg, "bin", "install.js"), string(installer), 0o644)
+			write(filepath.Join(bin, "preload.js"), `
+const https = require("https"), fs = require("fs"), path = require("path");
+const { EventEmitter } = require("events");
+https.get = function (url, options, cb) {
+  if (typeof options === "function") { cb = options; }
+  const req = new EventEmitter();
+  req.setTimeout = () => req;
+  req.destroy = () => {};
+  const file = path.join(process.env.MRCODE_TEST_SERVED, new URL(String(url)).pathname.split("/").pop());
+  process.nextTick(() => {
+    const res = new EventEmitter();
+    res.headers = {};
+    res.resume = () => {};
+    res.statusCode = fs.existsSync(file) ? 200 : 404;
+    cb(res);
+    if (res.statusCode === 200) process.nextTick(() => { res.emit("data", fs.readFileSync(file)); res.emit("end"); });
+  });
+  return req;
+};
+`, 0o644)
+			write(filepath.Join(served, "mrcode"), program, 0o755)
+			if out, err := exec.Command("tar", "-czf", filepath.Join(served, name), "-C", served, "mrcode").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			archive, err := os.ReadFile(filepath.Join(served, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sums := fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), name)
+			write(filepath.Join(served, "checksums.txt"), sums, 0o644)
+			if c.signed {
+				certBytes, err := os.ReadFile(cert)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(served, "release-cert.pem"), string(certBytes), 0o644)
+				if out, err := exec.Command("openssl", "dgst", "-sha256", "-sign", key, "-out", filepath.Join(served, "checksums.txt.sig"), filepath.Join(served, "checksums.txt")).CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			} else {
+				write(filepath.Join(served, "checksums.pin"), fmt.Sprintf("# pins\nv9.9.9 %x\n", sha256.Sum256([]byte(sums))), 0o644)
+			}
+			if c.badSums {
+				write(filepath.Join(served, "checksums.txt"), fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("another release")), name), 0o644)
+			}
+			if c.badZip {
+				write(filepath.Join(served, name), string(archive)+"tampered", 0o644)
+			}
+			cmd := exec.Command(node, filepath.Join(pkg, "bin", "install.js"))
+			cmd.Env = append(os.Environ(), "NODE_OPTIONS=--require="+filepath.Join(bin, "preload.js"), "MRCODE_TEST_SERVED="+served)
+			out, err := cmd.CombinedOutput()
+			good := strings.HasPrefix(c.want, "Installed")
+			if (err == nil) != good || !strings.Contains(string(out), c.want) {
+				t.Errorf("%v, said:\n%s", err, out)
+			}
+			_, statErr := os.Stat(filepath.Join(pkg, "bin", "mrcode"))
+			if (statErr == nil) != good {
+				t.Errorf("installed=%v after %q", statErr == nil, c.want)
+			}
+		})
+	}
+}
+
+// The Windows installer checks the release against the trust anchor before it
+// downloads the archive and unpacks it.
+func TestWindowsInstallerChecksTrustBeforeUnpacking(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("../../scripts", "install.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(data)
+	sig := strings.Index(ps, "Release checksums signature verification failed.")
+	pin := strings.Index(ps, "Release checksums pin verification failed.")
+	archive := strings.Index(ps, "Invoke-WebRequest $Asset.browser_download_url -OutFile $Archive")
+	expand := strings.Index(ps, "Expand-Archive $Archive")
+	if sig < 0 || pin < 0 || archive < 0 || expand < 0 || sig > archive || pin > archive || archive > expand {
+		t.Fatalf("the Windows installer does not verify the checksums before unpacking")
 	}
 }
 

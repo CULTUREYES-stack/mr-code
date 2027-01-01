@@ -22,11 +22,12 @@ import (
 // open. Mr. Code's own list is the truth; the system's scheduler holds one
 // small entry per schedule that only starts mrcode with its id.
 type schedule struct {
-	ID    string    `json:"id"`
-	Root  string    `json:"root"`
-	When  string    `json:"when"`
-	Task  string    `json:"task"`
-	Added time.Time `json:"added"`
+	ID      string    `json:"id"`
+	Root    string    `json:"root"`
+	When    string    `json:"when"`
+	Task    string    `json:"task"`
+	Trusted bool      `json:"trusted,omitempty"`
+	Added   time.Time `json:"added"`
 }
 
 // when is a schedule's time: daily, weekdays or weekly at a time, or hourly.
@@ -269,17 +270,25 @@ func (m *model) handleSchedule(text string) {
 		var lines []string
 		for _, s := range list {
 			if s.Root == m.root {
-				lines = append(lines, fmt.Sprintf("%s · %s · %s\n  %s", s.ID, s.When, s.Task, lastRun(s.ID)))
+				level := ""
+				if s.Trusted {
+					level = " · trusted"
+				}
+				lines = append(lines, fmt.Sprintf("%s · %s%s · %s\n  %s", s.ID, s.When, level, s.Task, lastRun(s.ID)))
 			}
 		}
 		if len(lines) == 0 {
 			lines = append(lines, "No schedule in this project.")
 		}
-		show("Schedules", strings.Join(lines, "\n")+"\n\n/schedule add weekdays 09:00 <task> runs a task at set times, also while Mr. Code is closed; /schedule add daily 02:00 continue works on the approved plan. /schedule remove <id> ends one. Each run is a chat of its own in this project, at your permission level here: a run stops at a step that would ask you, and its log names it.")
+		show("Schedules", strings.Join(lines, "\n")+"\n\n/schedule add weekdays 09:00 <task> runs a task at set times, also while Mr. Code is closed; /schedule add daily 02:00 continue works on the approved plan. /schedule remove <id> ends one. Each run is a chat of its own in this project, at the saved permission level capped at auto: a run stops at a step that would ask you, and its log names it. Add trusted before the time (/schedule add trusted daily 02:00 continue) to let that schedule run in your whole account, commands outside the sandbox.")
 	case "add":
 		if m.launch {
 			show("Schedules", "Open a project first: a schedule runs in its project.")
 			return
+		}
+		trusted := false
+		if word, after, ok := strings.Cut(strings.TrimSpace(rest), " "); ok && strings.EqualFold(word, "trusted") {
+			trusted, rest = true, strings.TrimSpace(after)
 		}
 		w, task, err := parseWhen(rest)
 		if err != nil || strings.TrimSpace(task) == "" {
@@ -288,7 +297,7 @@ func (m *model) handleSchedule(text string) {
 		}
 		id := make([]byte, 4)
 		_, _ = rand.Read(id)
-		s := schedule{ID: hex.EncodeToString(id), Root: m.root, When: w.String(), Task: task, Added: time.Now()}
+		s := schedule{ID: hex.EncodeToString(id), Root: m.root, When: w.String(), Task: task, Trusted: trusted, Added: time.Now()}
 		home, _ := os.UserHomeDir()
 		entry, err := entryFor(runtime.GOOS, home, s, w, stableBinary(), os.Getenv("PATH"), scheduleLog(s.ID))
 		for file, content := range entry.files {
@@ -322,7 +331,11 @@ func (m *model) handleSchedule(text string) {
 			show("Schedules", "Not saved: "+err.Error())
 			return
 		}
-		said := fmt.Sprintf("Scheduled %s: %s · %s\nIt runs also while Mr. Code is closed, here, at your permission level in this project. Each run is a chat of its own (/sessions); /schedule shows how the last one ended.", s.ID, s.When, s.Task)
+		where := "at the permission level saved for this project, capped at auto"
+		if s.Trusted {
+			where = "trusted: every step goes ahead in your whole account, commands outside the sandbox"
+		}
+		said := fmt.Sprintf("Scheduled %s: %s · %s\nIt runs also while Mr. Code is closed, here, %s. Each run is a chat of its own (/sessions); /schedule shows how the last one ended.", s.ID, s.When, s.Task, where)
 		if os.Getenv("MR_CODE_MODEL") != "" || os.Getenv("MR_CODE_API_KEY") != "" || os.Getenv("MR_CODE_BASE_URL") != "" {
 			said += "\nYour model is set in this terminal (MR_CODE_…), which a scheduled run does not see: /connect saves one it can use."
 		}
@@ -392,12 +405,13 @@ func lastRun(id string) string {
 }
 
 // scheduledRun is what the system starts: the schedule's task, headless, in
-// its project, at the project's saved permission level.
-func scheduledRun(id string) (root, task string, err error) {
+// its project, at the saved permission level capped at auto unless the
+// schedule asks for trusted.
+func scheduledRun(id string) (root, task string, trusted bool, err error) {
 	for _, s := range loadSchedules() {
 		if s.ID == id {
-			return s.Root, s.Task, nil
+			return s.Root, s.Task, s.Trusted, nil
 		}
 	}
-	return "", "", fmt.Errorf("no schedule %s: it was removed; remove its entry with /schedule remove %s", id, id)
+	return "", "", false, fmt.Errorf("no schedule %s: it was removed; remove its entry with /schedule remove %s", id, id)
 }
